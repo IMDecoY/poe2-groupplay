@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import pytest
 
-from poe2gp.research.urls import canonical_url, classify_kind
+from poe2gp.research.urls import canonical_url, classify_kind, is_search_page
 
 
 @pytest.mark.parametrize(
@@ -51,8 +51,78 @@ def test_tracking_and_fragment_stripped() -> None:
         ("https://poe2wiki.net/wiki/Party", "wiki"),
         ("https://poe2db.tw/us/Party", "wiki"),
         ("https://poe.ninja/poe2/builds", "ninja"),
+        ("https://www.bilibili.com/video/BV1i4jCzrEg2", "bilibili"),
+        ("https://www.bilibili.com/video/av170001", "bilibili"),
+        ("https://www.bilibili.com/video/AV170001", "bilibili"),
+        ("https://www.bilibili.com/bangumi/play/ep123", "other"),
+        ("https://tieba.baidu.com/p/1234567890", "tieba"),
+        ("https://tieba.baidu.com/f?kw=poe2", "other"),
         ("https://example.com/", "other"),
     ],
 )
 def test_classify_kind(url: str, kind: str) -> None:
     assert classify_kind(url) == kind
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://www.bilibili.com/video/BV1i4jCzrEg2/?spm_id_from=x",
+        "https://bilibili.com/video/BV1i4jCzrEg2",
+        "https://www.bilibili.com/ru/video/BV1i4jCzrEg2",
+        "https://www.bilibili.com/tr/video/BV1i4jCzrEg2?spm=a",
+    ],
+)
+def test_bilibili_canonical(raw: str) -> None:
+    assert canonical_url(raw) == "https://www.bilibili.com/video/BV1i4jCzrEg2"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://tieba.baidu.com/p/1234567890?fid=1",
+        "http://tieba.baidu.com/p/1234567890/",
+    ],
+)
+def test_tieba_canonical(raw: str) -> None:
+    assert canonical_url(raw) == "https://tieba.baidu.com/p/1234567890"
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "https://www.bilibili.com/video/av170001?p=3",
+        "https://www.bilibili.com/video/AV170001/?spm_id_from=x",
+        "https://bilibili.com/video/av170001",
+    ],
+)
+def test_bilibili_av_canonical(raw: str) -> None:
+    # ?p= is dropped on purpose: multi-part videos share description/date
+    assert canonical_url(raw) == "https://www.bilibili.com/video/av170001"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected"),
+    [
+        ("https://www.douyin.com/search/poe2%20party", True),
+        ("https://search.bilibili.com/all?keyword=poe2", True),
+        ("https://www.baidu.com/s?wd=poe2+party", True),
+        ("https://www.sogou.com/web?query=poe2", True),
+        ("https://www.so.com/s?q=poe2", True),
+        ("https://www.so.com/s/?q=poe2", True),
+        ("https://www.bing.com/search?q=poe2", True),
+        ("https://www.bing.com/search/x?q=poe2", True),
+        ("https://www.bing.com/videos/search?q=poe2", True),
+        ("https://www.douyin.com/root/search/poe2", True),
+        ("https://tieba.baidu.com/f/search/res?kw=poe2", True),
+        ("https://www.baidu.com/link?url=abc", True),
+        ("https://www.so.com/sites/x", False),
+        ("https://www.bing.com/searchx", False),
+        ("https://www.douyin.com/video/123", False),
+        ("https://www.bilibili.com/video/BV1i4jCzrEg2", False),
+        ("https://tieba.baidu.com/p/123", False),
+        ("https://www.bing.com/", False),
+    ],
+)
+def test_is_search_page(url: str, expected: bool) -> None:
+    assert is_search_page(url) is expected

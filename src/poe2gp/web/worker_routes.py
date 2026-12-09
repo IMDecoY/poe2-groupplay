@@ -27,6 +27,7 @@ from poe2gp.research import plan as plan_mod
 from poe2gp.research import rank as rank_mod
 from poe2gp.research import score as score_mod
 from poe2gp.research.extract import DocResult, ExtractedItem, process_extraction
+from poe2gp.research.glossary import load_glossary
 from poe2gp.research.pipeline import (
     Deps,
     _merge_items,
@@ -367,6 +368,7 @@ def ingest(
         by_url.setdefault(canonical_url(url), []).append(item)
 
     result = DocResult()
+    glossary = load_glossary() if run.settings.research_chinese else None
     for url, items in by_url.items():
         extracted: list[ExtractedItem] = []
         relevant = False
@@ -382,6 +384,7 @@ def ingest(
                 other_leagues=run.others,
                 unverifiable=_quote_cap(it.quote_verified),
                 result=result,
+                glossary=glossary,
             )
         published = next((_norm_ts(i.published_at) for i in items if i.published_at), None)
         source_id = _source_id(conn, url, items, published, run.now_iso)

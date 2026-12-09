@@ -38,7 +38,7 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 def test_migrate_fresh(tmp_path: Path) -> None:
     conn = connect(tmp_path / "test.db")
     try:
-        assert migrate(conn) == [1, 2, 3, 4, 5, 6]
+        assert migrate(conn) == [1, 2, 3, 4, 5, 6, 7]
         tables = _tables(conn)
         assert EXPECTED_TABLES <= tables, f"missing: {EXPECTED_TABLES - tables}"
     finally:
@@ -50,6 +50,74 @@ def test_migrate_idempotent(tmp_path: Path) -> None:
     try:
         migrate(conn)
         assert migrate(conn) == []
+    finally:
+        conn.close()
+
+
+def test_migration_007_keeps_sources_and_accepts_cn_kinds(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "test.db")
+    try:
+        migrate(conn)
+        conn.execute("INSERT INTO sources (url, kind, title) VALUES ('https://x/1', 'reddit', 'T')")
+        before = conn.execute("SELECT * FROM sources").fetchone()
+        # simulate a pre-007 DB: drop 007's version row and its old-shaped table
+        conn.execute("DELETE FROM schema_version WHERE version = 7")
+        conn.execute("DROP TABLE sources")
+        conn.execute(
+            """CREATE TABLE sources (
+                id INTEGER PRIMARY KEY,
+                url TEXT NOT NULL UNIQUE,
+                kind TEXT NOT NULL DEFAULT 'other'
+                    CHECK(kind IN ('reddit','youtube','forum','guide','wiki','ninja','other')),
+                title TEXT,
+                author TEXT,
+                published_at TEXT,
+                fetched_at TEXT,
+                content_hash TEXT,
+                status TEXT NOT NULL DEFAULT 'ok'
+                    CHECK(status IN ('ok','blocked','error','snippet')),
+                text_excerpt TEXT
+            )"""
+        )
+        conn.execute(
+            "INSERT INTO sources (id, url, kind, title) VALUES (?, ?, ?, ?)",
+            (before["id"], before["url"], before["kind"], before["title"]),
+        )
+        assert migrate(conn) == [7]
+        after = conn.execute("SELECT * FROM sources").fetchone()
+        assert dict(after) == dict(before)
+        conn.execute("INSERT INTO sources (url, kind) VALUES ('https://b/2', 'bilibili')")
+        conn.execute("INSERT INTO sources (url, kind) VALUES ('https://b/3', 'tieba')")
+        kinds = {
+            r["url"]: r["kind"]
+            for r in conn.execute("SELECT url, kind FROM sources WHERE id > 1").fetchall()
+        }
+        assert kinds == {"https://b/2": "bilibili", "https://b/3": "tieba"}
+    finally:
+        conn.close()
+
+
+def test_migration_007_rebuild_keeps_claims(tmp_path: Path) -> None:
+    # regression: DROP TABLE sources with foreign keys ON cascade-deleted every claim
+    conn = connect(tmp_path / "test.db")
+    try:
+        migrate(conn)
+        conn.execute(
+            "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
+        )
+        conn.execute("INSERT INTO sources (id, url, kind) VALUES (1, 'https://x/1', 'reddit')")
+        conn.execute(
+            "INSERT INTO claims (source_id, league_id, entity_type, entity_id, quote)"
+            " VALUES (1, 1, 'build', 1, 'q')"
+        )
+        conn.execute("DELETE FROM schema_version WHERE version = 7")
+        assert migrate(conn) == [7]
+        assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        # the claims FK still points at the rebuilt table, so cascades keep working
+        conn.execute("DELETE FROM sources WHERE id = 1")
+        assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
     finally:
         conn.close()
 
@@ -135,3 +203,18 @@ def test_connection_usable_across_threads(tmp_path):
     t.start()
     t.join()
     assert errors == []
+
+
+def test_rebuild_migration_tolerates_unrelated_orphans(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "test.db")
+    try:
+        migrate(conn)
+        conn.execute("PRAGMA foreign_keys=OFF")
+        # an orphan in a table the migration does not rebuild (league 999 does not exist)
+        conn.execute("INSERT INTO research_runs (league_id, backend) VALUES (999, 'local')")
+        conn.execute("PRAGMA foreign_keys=ON")
+        conn.execute("DELETE FROM schema_version WHERE version = 7")
+        assert migrate(conn) == [7]
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    finally:
+        conn.close()

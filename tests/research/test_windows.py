@@ -476,3 +476,30 @@ def test_agent_backtest_prompt_and_date_gating(conn: sqlite3.Connection) -> None
     w1 = stats["windows"]["week-1"]
     assert w1["off_window"] >= 1 and w1["undated"] >= 1 and w1["items"] == 2
     assert stats["claude_sessions"] == 3
+
+
+def test_window_candidates_let_undated_bilibili_through_for_page_date_check() -> None:
+    from collections import defaultdict
+    from datetime import UTC, datetime
+
+    from poe2gp.research.pipeline import _window_candidates
+    from poe2gp.research.windows import Window
+
+    class _Stub:
+        def __init__(self) -> None:
+            self.stats: dict[str, Any] = defaultdict(int)
+
+        def wstat(self, _w: Window) -> dict[str, Any]:
+            return self.stats
+
+    w = Window("week-1", datetime(2026, 5, 1, tzinfo=UTC), datetime(2026, 5, 8, tzinfo=UTC), True)
+    hits = [
+        make_result("https://www.bilibili.com/video/BV1a", "v"),  # undated, date on page
+        make_result("https://tieba.baidu.com/p/1", "t"),  # undated, no reliable page date
+        make_result("https://www.reddit.com/r/x/comments/abc/", "r", kind="reddit"),
+    ]
+    run = _Stub()
+    kept = _window_candidates(run, w, hits)  # type: ignore[arg-type]
+    assert [h.url for h in kept] == ["https://www.bilibili.com/video/BV1a"]
+    assert kept[0].extra["window"] == "week-1"
+    assert run.stats["dropped_by_date"] == 2

@@ -8,7 +8,12 @@ import pytest
 
 from poe2gp.research._http import Throttle
 from poe2gp.research.fetch import Fetcher
-from poe2gp.research.search import RedditSearch, SearxngSearch, YoutubeSearch
+from poe2gp.research.search import (
+    ChineseSearch,
+    RedditSearch,
+    SearxngSearch,
+    YoutubeSearch,
+)
 
 from .conftest import FakeClock
 
@@ -61,6 +66,76 @@ def test_searxng_skips_hostless_urls() -> None:
 def test_searxng_failure_returns_empty() -> None:
     s = SearxngSearch(_client(lambda r: httpx.Response(500)), "http://searx.test")
     assert s.search("q") == []
+
+
+def test_chinese_search_sends_zh_cn_and_engines() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(
+            200,
+            json={"results": [{"url": "https://example.com/a", "title": "t", "content": "s"}]},
+        )
+
+    searxng = SearxngSearch(_client(handler), "http://searx.test")
+    cn = ChineseSearch(searxng)
+    res = cn.search("流放之路2")
+    assert [r.url for r in res] == ["https://example.com/a"]
+    params = seen[0].url.params
+    assert params["language"] == "zh-CN"
+    assert params["engines"] == "yandex,quark,bing,360search"
+
+    # default SearxngSearch call unchanged: language=en, no engines param
+    searxng.search("q")
+    assert seen[-1].url.params["language"] == "en"
+    assert "engines" not in seen[-1].url.params
+
+
+def test_chinese_search_with_dates_keeps_caller_engines() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={"results": []})
+
+    cn = ChineseSearch(SearxngSearch(_client(handler), "http://searx.test"))
+    cn.search("流放之路2", after="2026-01-01", before="2026-02-01")
+    params = seen[0].url.params
+    assert params["engines"] == "yandex,quark,bing,360search"
+    assert "%B" not in params["q"] and "January" not in params["q"]
+    assert "after:2026-01-01" not in params["q"]  # date operators only apply to date engines
+
+
+def test_empty_general_search_retries_with_fallback_engines() -> None:
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        if req.url.path == "/config":
+            return httpx.Response(200, json={"engines": [{"name": "google", "enabled": True}]})
+        if req.url.params.get("engines") == "bing,yahoo,yandex":
+            return httpx.Response(
+                200, json={"results": [{"url": "https://x.test/a", "title": "A", "content": ""}]}
+            )
+        # default engines rate-limited: SearXNG answers but lists them as unresponsive
+        return httpx.Response(
+            200, json={"results": [], "unresponsive_engines": [["brave", "too many requests"]]}
+        )
+
+    s = SearxngSearch(_client(handler), "http://searx.test")
+    out = s.search("poe2 party", after="2026-01-01", before="2026-02-01")
+    assert [r.url for r in out] == ["https://x.test/a"]
+    retry = [r for r in seen if r.url.path == "/search"][-1].url.params
+    assert retry["engines"] == "bing,yahoo,yandex"
+    assert "January 2026" in retry["q"] and "after:" not in retry["q"]
+    assert out[0].extra["date_pinned"] is False
+    # an explicit engine list is never second-guessed, and the fallback can be switched off
+    seen.clear()
+    assert ChineseSearch(s).search("流放之路2") == []
+    assert len([r for r in seen if r.url.path == "/search"]) == 1
+    off = SearxngSearch(_client(handler), "http://searx.test", fallback_engines=())
+    assert off.search("poe2 party") == []
 
 
 def test_reddit_parse(load_json: Callable[[str], Any], clock: FakeClock) -> None:
@@ -215,3 +290,32 @@ def test_reddit_blocked_memory(
     # a fresh instance tries reddit again
     RedditSearch(client, SearxngSearch(client, "http://searx.test")).search("party")
     assert reddit_calls == 2
+
+
+def test_fallback_only_for_failed_engines_and_stops_after_misses() -> None:
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(req.url.params.get("engines", "default"))
+        failed = req.url.params.get("q") != "quiet"
+        body: dict[str, Any] = {"results": []}
+        if failed:
+            body["unresponsive_engines"] = [["duckduckgo", "CAPTCHA"]]
+        return httpx.Response(200, json=body)
+
+    s = SearxngSearch(_client(handler), "http://searx.test")
+    s.search("quiet")  # no engine failed: a genuinely empty result is not retried
+    assert calls == ["default"]
+    calls.clear()
+    for _ in range(5):
+        s.search("poe2 party")
+    # three empty fallbacks in a row, then the fallback is left alone
+    assert calls.count("bing,yahoo,yandex") == 3 and calls.count("default") == 5
+
+    def down(req: httpx.Request) -> httpx.Response:
+        calls.append("down")
+        return httpx.Response(502)
+
+    calls.clear()
+    SearxngSearch(_client(down), "http://searx.test").search("poe2 party")
+    assert calls == ["down"]  # SearXNG itself down: no second request

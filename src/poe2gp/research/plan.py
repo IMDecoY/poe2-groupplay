@@ -21,6 +21,7 @@ GENERAL = "searxng-general"
 VIDEOS = "searxng-videos"
 YOUTUBE = "youtube"
 REDDIT = "reddit"
+CHINESE = "chinese"
 
 # Most valuable first: truncation keeps the head of each family.
 TEMPLATES: tuple[str, ...] = (
@@ -75,6 +76,15 @@ PATCH_TOPICS: tuple[str, ...] = (
     "duo farm",
 )
 REDDIT_TERMS: tuple[str, ...] = ("party", "group play", "aurabot", "culler", "duo", "6 man")
+CN_TOPICS: tuple[str, ...] = (
+    "组队 刷图 攻略",
+    "组队 MF 辅助 BD",
+    "多人 组队 收益",
+    "光环辅助 组队 BD",
+    "带刷 组队",
+    "组队 掉宝 稀有度 机制",
+)
+CN_SITES: tuple[str, ...] = ("bilibili.com", "tieba.baidu.com")
 RECHECK_TOP = 5
 LLM_EXPAND_MAX = 10
 _MAX_QUERY_LEN = 140
@@ -135,6 +145,7 @@ def plan_queries(
     *,
     mode: str = "normal",
     extra: Sequence[PlannedQuery] = (),
+    chinese: bool = True,
 ) -> list[PlannedQuery]:
     """Deduped queries (<= max_queries) interleaved over sources and categories.
 
@@ -166,6 +177,20 @@ def plan_queries(
         PlannedQuery(f"{name} {t}", REDDIT, "reddit", reddit_range) for t in REDDIT_TERMS[:3]
     ]
     family(reddit)
+    cn_patch = f" {patch}" if patch else ""
+    if chinese:  # skipped when no Chinese searcher is configured, so no slots are wasted
+        # site-specific queries alternate with the general ones: a run only reaches the first
+        # few Chinese queries, and Tieba threads rarely surface without site:
+        cn: list[PlannedQuery] = []
+        for i, t in enumerate(CN_TOPICS):
+            cn.append(PlannedQuery(f"流放之路2 {t}{cn_patch}", CHINESE, "chinese"))
+            if i < 3:  # both sites for the first topics, the leading site rotating
+                for k in range(len(CN_SITES)):
+                    site = CN_SITES[(i + k) % len(CN_SITES)]
+                    cn.append(
+                        PlannedQuery(f"site:{site} 流放之路2 {t}{cn_patch}", CHINESE, "chinese")
+                    )
+        family(cn)
     family([PlannedQuery(f"site:{s} {q(t)}", GENERAL, "site") for t in SITE_TOPICS for s in SITES])
     family([PlannedQuery(q(f"{m} party farm"), GENERAL, "mechanic") for m in MECHANICS])
     if patch:
@@ -230,7 +255,12 @@ def archetype_terms(limit: int = WINDOW_ARCHETYPES) -> list[str]:
 
 
 def plan_window_queries(
-    league: Any, window_name: str, max_queries: int, *, archetypes: Sequence[str] | None = None
+    league: Any,
+    window_name: str,
+    max_queries: int,
+    *,
+    archetypes: Sequence[str] | None = None,
+    chinese: bool = True,
 ) -> list[PlannedQuery]:
     """Queries pinned to one backtest window (the dates are applied by the search sources).
 
@@ -261,10 +291,12 @@ def plan_window_queries(
     youtube = [pq(q(t), YOUTUBE, "youtube") for t in (*terms[:6], *extra_terms[:2])]
     reddit = [pq(t, REDDIT, "reddit") for t in REDDIT_TERMS]
     reddit += [pq(f"{name} {t}", REDDIT, "reddit") for t in REDDIT_TERMS[:3]]
+    cn_patch = f" {patch}" if patch else ""
+    cn = [pq(f"流放之路2 {t}{cn_patch}", CHINESE, "chinese") for t in CN_TOPICS] if chinese else []
 
     seen: set[tuple[str, str]] = set()
     out: list[PlannedQuery] = []
-    for item in _interleave([general, youtube, videos, reddit, forum]):
+    for item in _interleave([general, youtube, videos, reddit, forum, cn]):
         key = (item.source, item.text.casefold())
         if key in seen or not item.text or len(out) >= max_queries:
             continue

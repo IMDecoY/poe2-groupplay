@@ -63,12 +63,28 @@ def _has_host(url: str) -> bool:
 DATE_ENGINES = ("google",)
 
 
+FALLBACK_MAX_MISSES = 3
+
+
 class SearxngSearch:
-    def __init__(self, client: httpx.Client, base_url: str, *, timeout: float = 30.0) -> None:
+    def __init__(
+        self,
+        client: httpx.Client,
+        base_url: str,
+        *,
+        timeout: float = 30.0,
+        fallback_engines: Sequence[str] = ("bing", "yahoo", "yandex"),
+    ) -> None:
         self._client = client
         self._base = base_url.rstrip("/")
         self._timeout = timeout
         self._date_engines: list[str] | None = None
+        # engines retried when the default (or date-pinned) set returns nothing: SearXNG's
+        # default engines get rate-limited/CAPTCHA'd and suspended during research bursts
+        self._fallback = tuple(fallback_engines)
+        self._fallback_misses = 0  # consecutive fallbacks that found nothing either
+        self._last_unresponsive = False
+        self._last_ok = False
 
     def date_engines(self) -> list[str]:
         """Enabled SearXNG engines that understand date operators (cached; [] if unknown)."""
@@ -99,11 +115,62 @@ class SearxngSearch:
         categories: str = "general",
         after: str | None = None,
         before: str | None = None,
+        language: str = "en",
+        engines: Sequence[str] | None = None,
+    ) -> list[SearchResult]:
+        out = self._search(
+            query,
+            limit=limit,
+            time_range=time_range,
+            categories=categories,
+            after=after,
+            before=before,
+            language=language,
+            engines=engines,
+        )
+        if out or engines is not None or categories != "general" or not self._fallback:
+            return out
+        # only when SearXNG answered but some engines failed (rate limit/CAPTCHA/suspended):
+        # not when SearXNG itself is down, and not for queries that simply have no results;
+        # stop after FALLBACK_MAX_MISSES empty fallbacks so Bing is not hammered as well
+        if not (self._last_ok and self._last_unresponsive):
+            return out
+        if self._fallback_misses >= FALLBACK_MAX_MISSES:
+            return out
+        logger.info("SearXNG returned nothing for %r; retrying with %s", query, self._fallback)
+        if after:  # the fallback engines ignore date operators: bias towards the month instead
+            try:
+                query = f"{query} {datetime.strptime(after, '%Y-%m-%d'):%B %Y}"
+            except ValueError:
+                pass
+        retried = self._search(
+            query,
+            limit=limit,
+            time_range=time_range,
+            categories=categories,
+            language=language,
+            engines=self._fallback,
+        )
+        self._fallback_misses = 0 if retried else self._fallback_misses + 1
+        return retried
+
+    def _search(
+        self,
+        query: str,
+        *,
+        limit: int,
+        time_range: str | None,
+        categories: str,
+        after: str | None = None,
+        before: str | None = None,
+        language: str,
+        engines: Sequence[str] | None,
     ) -> list[SearchResult]:
         pinned = False
-        if (after or before) and categories == "general":
-            engines = self.date_engines()
-            if engines:
+        date_engs: Sequence[str] = ()
+        if (after or before) and categories == "general" and engines is None:
+            date_engs = self.date_engines()
+            if date_engs:
                 pinned = True
                 operators = " ".join(
                     x
@@ -120,11 +187,19 @@ class SearxngSearch:
                     query = f"{query} {datetime.strptime(after, '%Y-%m-%d'):%B %Y}"
                 except ValueError:
                     pass
-        params = {"q": query, "format": "json", "categories": categories, "language": "en"}
+        params = {
+            "q": query,
+            "format": "json",
+            "categories": categories,
+            "language": language,
+        }
         if pinned:
-            params["engines"] = ",".join(self.date_engines())
+            params["engines"] = ",".join(date_engs)
+        elif engines:
+            params["engines"] = ",".join(engines)
         if time_range:
             params["time_range"] = time_range
+        self._last_ok = self._last_unresponsive = False
         try:
             resp = self._client.get(f"{self._base}/search", params=params, timeout=self._timeout)
             resp.raise_for_status()
@@ -132,6 +207,10 @@ class SearxngSearch:
         except (httpx.HTTPError, ValueError) as exc:
             logger.warning("SearXNG search failed for %r: %s", query, exc)
             return []
+        if not isinstance(data, dict):
+            return []
+        self._last_ok = True
+        self._last_unresponsive = bool(data.get("unresponsive_engines"))
         out: list[SearchResult] = []
         for item in data.get("results", []):
             raw_url = item.get("url")
@@ -158,6 +237,37 @@ class SearxngSearch:
             if len(out) >= limit:
                 break
         return out
+
+
+class ChineseSearch:
+    """Chinese-language web search through SearXNG with CN-capable engines."""
+
+    def __init__(
+        self,
+        searxng: SearxngSearch,
+        engines: Sequence[str] = ("yandex", "quark", "bing", "360search"),
+    ) -> None:
+        self._searxng = searxng
+        self.engines = tuple(engines)
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        time_range: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> list[SearchResult]:
+        return self._searxng.search(
+            query,
+            limit=limit,
+            time_range=time_range,
+            after=after,
+            before=before,
+            language="zh-CN",
+            engines=list(self.engines),
+        )
 
 
 def _api_plans(time_range: str | None, after: str | None, today: date) -> list[tuple[str, str]]:

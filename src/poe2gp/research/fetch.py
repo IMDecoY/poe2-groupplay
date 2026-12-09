@@ -6,7 +6,7 @@ import logging
 import re
 import time
 from collections.abc import Callable
-from datetime import UTC, datetime
+from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
 from urllib.parse import urljoin, urlsplit
 
@@ -103,6 +103,10 @@ def _firecrawl_date(meta: dict[str, Any]) -> str | None:
         "article:published_time",
         "og:article:published_time",
         "datePublished",
+        "uploadDate",
+        "itemprop:uploadDate",
+        "og:video:release_date",
+        "pubdate",
         "dcterms.created",
         "date",
     ):
@@ -110,6 +114,142 @@ def _firecrawl_date(meta: dict[str, Any]) -> str | None:
         if isinstance(value, str) and value.strip():
             return value.strip()
     return None
+
+
+_BILIBILI_UPLOADDATE = re.compile(
+    r"""["'](?:uploadDate|datePublished)["']\s*:\s*["']([^"']{4,60})["']""", re.IGNORECASE
+)
+# Bounded quantifiers keep the scan linear on hostile input (e.g. a 30k-char attribute).
+_BILIBILI_META = re.compile(r"<meta\b[^>]{0,2048}>", re.IGNORECASE)
+_BILIBILI_ATTR = re.compile(
+    r"""([a-zA-Z_:.\-]{1,64})\s*=\s*(?:"([^"]{0,2048})"|'([^']{0,2048})')"""
+)
+_BILIBILI_TZ = timezone(timedelta(hours=8))  # a naive Bilibili timestamp is China time
+
+
+_BILIBILI_VIDEO = re.compile(r"/video/(BV[0-9A-Za-z]+|av\d+)", re.IGNORECASE)
+
+
+_KEYWORDS_META = re.compile(r"<meta\b[^>]{0,200}\bname=[\"']keywords[\"'][^>]{0,2048}>", re.I)
+_CONTENT_ATTR = re.compile(r"\bcontent=(?:\"([^\"]{0,2048})\"|'([^']{0,2048})')", re.I)
+
+
+def _ld_json_blocks(head: str, limit: int = 20) -> list[str]:
+    """Bodies of the first `limit` JSON-LD script tags, found with str.find (linear: a regex
+    re-scans the tail for every unclosed tag on hostile pages)."""
+    lower = head.lower()
+    out: list[str] = []
+    pos = 0
+    for _ in range(limit):
+        at = lower.find("application/ld+json", pos)
+        if at < 0:
+            break
+        open_end = lower.find(">", at)
+        if open_end < 0:
+            break
+        close = lower.find("</script>", open_end, open_end + 20_001)
+        if close >= 0:
+            out.append(head[open_end + 1 : close])
+            pos = close + 9
+        else:
+            pos = open_end + 1
+    return out
+
+
+def _video_object(parsed: Any) -> dict[str, Any] | None:
+    """The schema.org VideoObject in a JSON-LD value (object, list or @graph), if any."""
+    items = parsed if isinstance(parsed, list) else [parsed]
+    for item in items[:20]:
+        if not isinstance(item, dict):
+            continue
+        kind = item.get("@type")
+        if kind == "VideoObject" or (isinstance(kind, list) and "VideoObject" in kind):
+            return item
+        graph = item.get("@graph")
+        if isinstance(graph, list):
+            found = _video_object(graph[:20])
+            if found is not None:
+                return found
+    return None
+
+
+def _bilibili_video(raw: str) -> dict[str, Any] | None:
+    """Title, description, tags, author and upload date of a Bilibili video page, from its
+    schema.org VideoObject (server-rendered). Subtitles and comments are only reachable through
+    api.bilibili.com, which robots.txt disallows, so they are never fetched. None if absent."""
+    head = raw[:400_000]
+    for block in _ld_json_blocks(head):
+        try:
+            parsed = json.loads(block)
+        except ValueError:
+            continue
+        data = _video_object(parsed)
+        if data is None:
+            continue
+        name = data.get("name")
+        title = name.strip() if isinstance(name, str) else ""
+        description = data.get("description")
+        desc = description.strip() if isinstance(description, str) else ""
+        if not title:
+            return None
+        lines = [title]
+        if desc and desc != title:
+            lines.append(desc)
+        tags = _KEYWORDS_META.search(head)
+        if tags:
+            m = _CONTENT_ATTR.search(tags.group(0))
+            words = (m.group(1) or m.group(2) or "") if m else ""
+            junk = {title, "哔哩哔哩", "bilibili", "B站", "弹幕"}
+            kept = [w for w in (x.strip() for x in words.split(",")) if w and w not in junk]
+            if kept:
+                lines.append("标签: " + ", ".join(kept[:20]))
+        author = data.get("author")
+        name = author.get("name") if isinstance(author, dict) else None
+        published = _bilibili_date(raw)
+        return {
+            "title": title,
+            "author": str(name) if name else None,
+            "published_at": published,
+            "text": "\n".join(lines),
+        }
+    return None
+
+
+def _bilibili_date(raw: str) -> str | None:
+    """Upload date from a Bilibili video page: JSON-LD uploadDate/datePublished or meta tag.
+
+    Returns an ISO string when parseable, else None; never raises on malformed HTML.
+    """
+    candidate: str | None = None
+    try:
+        head = raw[:200_000]
+        for tag in _BILIBILI_META.finditer(head):
+            attrs = {
+                m.group(1).lower(): (m.group(2) or m.group(3) or "")
+                for m in _BILIBILI_ATTR.finditer(tag.group(0))
+            }
+            key = (attrs.get("itemprop") or attrs.get("name") or "").lower()
+            if key in ("uploaddate", "pubdate") and attrs.get("content"):
+                candidate = attrs["content"]
+                break
+        else:
+            m = _BILIBILI_UPLOADDATE.search(head)
+            candidate = m.group(1) if m else None
+        if not candidate:
+            return None
+        text = candidate.strip()
+        if text.endswith(("Z", "z")):
+            text = text[:-1] + "+00:00"
+        dt = datetime.fromisoformat(text)
+    except (ValueError, TypeError):
+        return None
+    if dt.tzinfo is None:
+        # date-only values stay plain dates; a naive clock time is China time (+08:00)
+        if dt.time() == datetime.min.time():
+            return dt.date().isoformat()
+        dt = dt.replace(tzinfo=_BILIBILI_TZ)
+    dt = dt.astimezone(UTC)
+    return dt.date().isoformat() if dt.time() == datetime.min.time() else dt.isoformat()
 
 
 def _is_login_redirect(requested: str, final: str) -> bool:
@@ -221,8 +361,10 @@ class Fetcher:
     def _fetch_web(self, canon: str, kind: str) -> FetchedDoc:
         if not self._robots.allowed(canon):
             return self._doc(canon, canon, kind, status="blocked", error="disallowed by robots.txt")
-        if self._firecrawl:
+        if self._firecrawl and kind != "bilibili":
             # Firecrawl is only a renderer for JS-heavy pages; a block it reports is final.
+            # Bilibili is read directly: its server HTML carries the video's JSON-LD, while the
+            # rendered page is mostly site navigation.
             doc = self._firecrawl_scrape(canon, kind)
             if doc is not None:
                 return doc
@@ -365,12 +507,23 @@ class Fetcher:
         )
         if _looks_blocked(raw, text):
             return self._doc(canon, final, kind, status="blocked", error="bot-check page")
+        video = _bilibili_video(raw) if classify_kind(final) == "bilibili" else None
+        if video is not None:
+            return self._doc(canon, final, kind, status="ok", **video)
         if not text:
             return self._doc(canon, final, kind, status="error", error="no extractable text")
         meta = trafilatura.extract_metadata(raw, default_url=final)
         title = getattr(meta, "title", None)
         author = getattr(meta, "author", None)
-        published = extract_published_date(raw) or getattr(meta, "date", None)
+        if classify_kind(final) == "bilibili":  # host-checked, not just a /video/ path
+            # On Bilibili video pages the page's own uploadDate wins over trafilatura's guess.
+            published = (
+                _bilibili_date(raw) or extract_published_date(raw) or getattr(meta, "date", None)
+            )
+        else:
+            published = (
+                extract_published_date(raw) or getattr(meta, "date", None) or _bilibili_date(raw)
+            )
         return self._doc(
             canon,
             final,

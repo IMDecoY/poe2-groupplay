@@ -63,7 +63,7 @@ def _league(conn: sqlite3.Connection) -> dict:
 def test_migration_003_tables(tmp_path: Path) -> None:
     c = db.connect(tmp_path / "test.db")
     try:
-        assert db.migrate(c) == [1, 2, 3, 4, 5, 6]
+        assert db.migrate(c) == [1, 2, 3, 4, 5, 6, 7]
         rows = c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         tables = {row["name"] for row in rows}
         assert NEW_TABLES <= tables, f"missing: {NEW_TABLES - tables}"

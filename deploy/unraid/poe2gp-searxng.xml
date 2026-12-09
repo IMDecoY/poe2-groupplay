@@ -1,0 +1,15 @@
+<?xml version="1.0"?>
+<Container version="2">
+  <Name>poe2gp-searxng</Name>
+  <Repository>docker.io/searxng/searxng:latest</Repository>
+  <Registry>https://hub.docker.com/r/searxng/searxng</Registry>
+  <Network>dockernet</Network>
+  <Privileged>false</Privileged>
+  <Support>https://docs.searxng.org/</Support>
+  <Project>https://github.com/searxng/searxng</Project>
+  <Overview>Private SearXNG metasearch for the poe2-groupplay site (JSON API, no published port). The site reaches it on the dockernet network as http://poe2gp-searxng:8080. Copy deploy/searxng/settings.yml to the Settings path before the first start.</Overview>
+  <Category>Tools:</Category>
+  <ExtraParams>--user 977:977 --read-only --tmpfs /tmp:mode=1777 --tmpfs /var/cache/searxng:mode=1777 --cap-drop ALL --security-opt no-new-privileges</ExtraParams>
+  <Config Name="Settings" Target="/etc/searxng/settings.yml" Default="/mnt/user/appdata/poe2-groupplay/searxng/settings.yml" Mode="ro" Description="settings.yml from deploy/searxng/ (engine list tuned for blocked/rate-limited engines)" Type="Path" Display="always" Required="true" Mask="0"/>
+  <Config Name="Secret" Target="SEARXNG_SECRET" Default="" Mode="" Description="Random secret, e.g. openssl rand -hex 32" Type="Variable" Display="always" Required="true" Mask="8"/>
+</Container>

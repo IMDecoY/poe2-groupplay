@@ -12,16 +12,19 @@ from poe2gp.leagues import PERMANENT
 from poe2gp.research.netguard import is_public_url  # noqa: F401 - re-exported
 from poe2gp.research.score import parse_ts
 from poe2gp.research.types import SearchResult
-from poe2gp.research.urls import canonical_url
+from poe2gp.research.urls import canonical_url, is_search_page
 
 logger = logging.getLogger(__name__)
 
 _KEYWORDS = re.compile(
     r"party|parties|group|duo|trio|squad|6[- ]?man|aura ?bot|culler|support|carry|rarity"
-    r"|iiq|iir|juic",
+    r"|iiq|iir|juic"
+    # Chinese community terms: party play, multi-player, loot group, carry runs, aura support,
+    # rarity, profit, mapping
+    r"|组队|多人|打宝团|带刷|光环|辅助|稀有度|收益|刷图|掉落",
     re.IGNORECASE,
 )
-_POE2 = re.compile(r"poe ?2|path of exile 2", re.IGNORECASE)
+_POE2 = re.compile(r"poe ?2|path of exile 2|流放之路\s*2|流放2", re.IGNORECASE)
 TITLE_WEIGHT = 1.5
 SNIPPET_WEIGHT = 1.0
 KEYWORD_CAP = 6.0
@@ -117,6 +120,8 @@ def rank_results(
     """
     seen: dict[str, SearchResult] = {}
     for r in results:
+        if is_search_page(r.url):  # search-result pages are not sources
+            continue
         key = canonical_url(r.url)
         prev = seen.get(key)
         if prev is None:

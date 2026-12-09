@@ -19,7 +19,7 @@
   <Config Name="Admin User" Target="POE2GP_ADMIN_USER" Default="admin" Mode="" Description="First-run admin login" Type="Variable" Display="always" Required="false" Mask="0">admin</Config>
   <Config Name="Admin Password" Target="POE2GP_ADMIN_PASSWORD" Default="" Mode="" Description="First-run admin password" Type="Variable" Display="always" Required="false" Mask="8"/>
   <Config Name="Trust Proxy" Target="POE2GP_TRUST_PROXY" Default="1" Mode="" Description="Read client IP from CF-Connecting-IP header (Cloudflare Tunnel)" Type="Variable" Display="always" Required="false" Mask="0">1</Config>
-  <Config Name="SearXNG URL" Target="POE2GP_SEARXNG_URL" Default="" Mode="" Description="SearXNG base URL for web search" Type="Variable" Display="advanced" Required="false" Mask="0"/>
+  <Config Name="SearXNG URL" Target="POE2GP_SEARXNG_URL" Default="http://poe2gp-searxng:8080" Mode="" Description="SearXNG base URL for web search (the poe2gp-searxng container on dockernet, deploy/unraid/poe2gp-searxng.xml)" Type="Variable" Display="advanced" Required="false" Mask="0">http://poe2gp-searxng:8080</Config>
   <Config Name="Qwen URL" Target="POE2GP_QWEN_URL" Default="" Mode="" Description="Ollama-compatible LLM base URL" Type="Variable" Display="advanced" Required="false" Mask="0"/>
   <Config Name="Firecrawl URL" Target="POE2GP_FIRECRAWL_URL" Default="" Mode="" Description="Firecrawl base URL for page extraction" Type="Variable" Display="advanced" Required="false" Mask="0"/>
   <Config Name="Schedule" Target="POE2GP_SCHEDULE" Default="league-start" Mode="" Description="Research schedule preset: league-start | steady | off" Type="Variable" Display="advanced" Required="false" Mask="0">league-start</Config>

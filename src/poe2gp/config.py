@@ -45,6 +45,8 @@ class Settings:
     # Fetch budget of the local dated-sources run (YouTube, Reddit API) done on the site before
     # an agent run is queued for the worker (0 = no supplement).
     research_supplement_fetches: int = 20
+    research_chinese: bool = True
+    searxng_fallback_engines: tuple[str, ...] = ("bing", "yahoo", "yandex")
     schedule: str = "off"
     worker_token: str | None = field(default=None, repr=False)
     site_url: str | None = None
@@ -134,6 +136,12 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         research_max_videos=get_int("RESEARCH_MAX_VIDEOS", 25),
         research_agent_youtube_fetches=get_int("RESEARCH_AGENT_YOUTUBE_FETCHES", 15),
         research_supplement_fetches=get_int("RESEARCH_SUPPLEMENT_FETCHES", 20),
+        research_chinese=get_bool("RESEARCH_CHINESE", True),
+        searxng_fallback_engines=tuple(
+            e.strip()
+            for e in get("SEARXNG_FALLBACK_ENGINES", "bing,yahoo,yandex").split(",")
+            if e.strip()
+        ),
         research_max_claude_sessions=get_int("RESEARCH_MAX_CLAUDE_SESSIONS", 6),
         schedule=get_choice("SCHEDULE", "off", _SCHEDULES),
         worker_token=e.get("POE2GP_WORKER_TOKEN") or None,

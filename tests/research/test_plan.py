@@ -6,6 +6,9 @@ from poe2gp import kb
 from poe2gp.research import plan as plan_mod
 from poe2gp.research.errors import ExtractionError
 from poe2gp.research.plan import (
+    CHINESE,
+    CN_SITES,
+    CN_TOPICS,
     GENERAL,
     REDDIT,
     VIDEOS,
@@ -14,6 +17,7 @@ from poe2gp.research.plan import (
     expand_queries,
     kb_snapshot,
     plan_queries,
+    plan_window_queries,
 )
 
 from .helpers import FakeLlm, league_id
@@ -79,15 +83,24 @@ def test_plan() -> None:
     assert any("blood witch lich build party" in t for t in texts)
     assert any("rarity in party" in t for t in texts)
     # every source is used; reddit uses short terms
-    assert {q.source for q in queries} == {GENERAL, VIDEOS, YOUTUBE, REDDIT}
+    assert {q.source for q in queries} == {GENERAL, VIDEOS, YOUTUBE, REDDIT, CHINESE}
     reddit = {q.text for q in queries if q.source == REDDIT}
     assert {"party", "group play", "aurabot", "culler", "duo", "6 man"} <= reddit
+    # Chinese family: plain + site-scoped queries, patch number appended
+    chinese = {q.text: q for q in queries if q.source == CHINESE}
+    assert chinese
+    for t in CN_TOPICS:
+        assert any("流放之路2" in text and t in text for text in chinese)
+    for s in CN_SITES:
+        assert any(text.startswith(f"site:{s} 流放之路2") for text in chinese), s
+    for text, q in chinese.items():
+        assert "0.5" in text
+        assert q.category == "chinese"
 
 
 def test_plan_truncation_keeps_diversity() -> None:
     queries = plan_queries(CURRENT, SNAP, 12, mode="normal")
     assert len(queries) == 12
-    assert {q.source for q in queries} == {GENERAL, VIDEOS, YOUTUBE, REDDIT}
     cats = {q.category for q in queries}
     assert {"template", "site", "mechanic", "recheck", "patch"} <= cats
     assert len(plan_queries(CURRENT, SNAP, 0, mode="normal")) == 0
@@ -119,10 +132,15 @@ def test_plan_legacy_adds_date_window() -> None:
         "status": "legacy",
     }
     queries = plan_queries(legacy, None, 300, mode="normal")
-    assert all("2026" in q.text for q in queries if q.source != REDDIT)
+    # every query carries the league start year as a date hint, except short reddit terms
+    # Chinese titles rarely carry a year, so Chinese queries get the patch but no year hint
+    assert all("2026" in q.text for q in queries if q.source not in (REDDIT, CHINESE))
+    assert any("流放之路2" in q.text and "0.4" in q.text for q in queries if q.source == CHINESE)
+    assert not any("2026" in q.text for q in queries if q.source == CHINESE)
     assert all(q.time_range == "year" for q in queries if q.source == REDDIT)
     assert all(
-        "Runes of Aldur" in q.text or q.source == REDDIT or "patch" in q.text for q in queries
+        "Runes of Aldur" in q.text or q.source == REDDIT or q.source == CHINESE or "patch" in q.text
+        for q in queries
     )
     backtest = plan_queries(CURRENT, None, 300, mode="backtest")
     assert any("2026" in q.text for q in backtest)
@@ -151,3 +169,19 @@ def test_kb_snapshot_and_expansion(conn: sqlite3.Connection) -> None:
 
     failing = FakeLlm(lambda cls, user: ExtractionError("bad json"))
     assert expand_queries(failing, "Forbidden Rites", snap) == []
+
+
+def test_plan_skips_chinese_when_disabled() -> None:
+    off = plan_queries(CURRENT, None, 300, chinese=False)
+    assert off and all(q.source != CHINESE for q in off)
+    assert any(q.source == CHINESE for q in plan_queries(CURRENT, None, 300))
+    window = plan_window_queries(CURRENT, "week-1", 300, chinese=False)
+    assert window and all(q.source != CHINESE for q in window)
+
+
+def test_chinese_family_has_unique_site_queries() -> None:
+    cn = [q.text for q in plan_queries(CURRENT, None, 300) if q.source == CHINESE]
+    assert len(cn) == len(set(cn))
+    assert sum("site:bilibili.com" in t for t in cn) == 3
+    assert sum("site:tieba.baidu.com" in t for t in cn) == 3
+    assert "site:" in cn[1] and "site:" in cn[2]  # site queries come early

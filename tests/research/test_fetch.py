@@ -7,7 +7,13 @@ from typing import Any
 import httpx
 
 from poe2gp.research._http import Throttle
-from poe2gp.research.fetch import Fetcher, parse_vtt
+from poe2gp.research.fetch import (
+    Fetcher,
+    _bilibili_date,
+    _bilibili_video,
+    _firecrawl_date,
+    parse_vtt,
+)
 
 from .conftest import FakeClock
 
@@ -265,3 +271,117 @@ def test_blocked_host_memory() -> None:
     assert hits["bad.test"] == 2  # third fetch short-circuited, no request made
     f.fetch("https://fine.test/a")
     assert hits["fine.test"] == 1  # other hosts unaffected
+
+
+def test_firecrawl_date_meta_uploaddate() -> None:
+    assert _firecrawl_date({"uploadDate": "2026-12-01"}) == "2026-12-01"
+    assert (
+        _firecrawl_date({"itemprop:uploadDate": "2026-12-01T08:00:00Z"}) == "2026-12-01T08:00:00Z"
+    )
+    assert _firecrawl_date({"og:video:release_date": "2026-12-01"}) == "2026-12-01"
+    assert _firecrawl_date({"pubdate": "2026-12-01"}) == "2026-12-01"
+
+
+def _bilibili_html(body: str) -> str:
+    return f"<html><head><title>V</title></head><body><p>hello video page</p>{body}</body></html>"
+
+
+def _bilibili_fetcher(page: str) -> Fetcher:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, text=page, headers=HTML)
+
+    return _fetcher(handler)
+
+
+def test_bilibili_jsonld_uploaddate() -> None:
+    page = _bilibili_html(
+        '<script type="application/ld+json">{"uploadDate": "2026-11-30T10:00:00+08:00"}</script>'
+    )
+    doc = _bilibili_fetcher(page).fetch("https://www.bilibili.com/video/BV1xx")
+    assert doc.status == "ok"
+    # on bilibili video URLs _bilibili_date runs first: 10:00 +08:00 == 02:00 UTC
+    assert doc.published_at == "2026-11-30T02:00:00+00:00"
+
+
+def test_bilibili_meta_itemprop_uploaddate() -> None:
+    page = _bilibili_html('<meta itemprop="uploadDate" content="2026-11-30">')
+    doc = _bilibili_fetcher(page).fetch("https://www.bilibili.com/video/BV1xx")
+    assert doc.status == "ok"
+    assert doc.published_at == "2026-11-30"
+
+
+def test_bilibili_malformed_jsonld_returns_none() -> None:
+    page = _bilibili_html('<script type="application/ld+json">{"uploadDate": {"broken": [</script>')
+    doc = _bilibili_fetcher(page).fetch("https://www.bilibili.com/video/BV1xx")
+    assert doc.status == "ok"
+    assert doc.published_at is None
+
+
+def test_bilibili_date_ignores_ordinary_meta_tags() -> None:
+    page = '<html><head><meta charset="utf-8"><meta property="og:title" content="x"></head></html>'
+    assert _bilibili_date(page) is None
+
+
+def test_bilibili_date_is_linear_on_hostile_meta_tags() -> None:
+    import time
+
+    page = "<meta " + "a" * 190_000 + ">" + "<meta itemprop=x>" * 40_000
+    t = time.perf_counter()
+    assert _bilibili_date(page) is None
+    assert time.perf_counter() - t < 1.0
+
+
+_BILI_PAGE = (
+    "<html><head><title>T_哔哩哔哩</title>"
+    '<meta data-vue-meta="true" name="keywords" '
+    'content="流放之路2组队刷图,组队,打宝团,哔哩哔哩,B站">'
+    '<script type="application/ld+json">{"@type":"WebPage","name":"x"}</script>'
+    '<script type="application/ld+json">{"@type":"VideoObject","name":"流放之路2组队刷图",'
+    '"description":"四人组队光环辅助带两个输出，收益很高","uploadDate":"2026-05-10T19:11:14.000Z",'
+    '"author":{"@type":"Person","name":"up主"}}</script>'
+    "</head><body><nav>首页 番剧 直播 游戏中心</nav></body></html>"
+)
+
+
+def test_bilibili_video_page_read_directly_from_json_ld() -> None:
+    calls: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        calls.append(f"{req.url.host}{req.url.path}")
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        return httpx.Response(200, text=_BILI_PAGE, headers=HTML)
+
+    f = _fetcher(handler, firecrawl_url="http://fc.test")
+    doc = f.fetch("https://www.bilibili.com/video/BV1BY5H6cEiX")
+    assert doc.status == "ok" and doc.kind == "bilibili"
+    assert doc.published_at == "2026-05-10T19:11:14+00:00"
+    assert doc.text.splitlines() == [
+        "流放之路2组队刷图",
+        "四人组队光环辅助带两个输出，收益很高",
+        "标签: 组队, 打宝团",
+    ]
+    assert doc.author == "up主"
+    assert not any(c.startswith("fc.test") for c in calls)  # Firecrawl is skipped for Bilibili
+
+
+def test_bilibili_video_object_in_graph_and_bad_names() -> None:
+    graph = (
+        '<script type="application/ld+json">{"@graph":[{"@type":"WebPage"},'
+        '{"@type":["VideoObject"],"name":"组队刷图","uploadDate":"2026-05-10"}]}</script>'
+    )
+    video = _bilibili_video(graph)
+    assert video is not None and video["title"] == "组队刷图"
+    bad = '<script type="application/ld+json">{"@type":"VideoObject","name":{"a":1}}</script>'
+    assert _bilibili_video(bad) is None
+
+
+def test_bilibili_video_scan_is_capped() -> None:
+    import time
+
+    page = '<script type="application/ld+json">' * 11_000
+    t = time.perf_counter()
+    assert _bilibili_video(page) is None
+    assert time.perf_counter() - t < 1.0

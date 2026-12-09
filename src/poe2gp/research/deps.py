@@ -11,7 +11,13 @@ from poe2gp.research.llm import ClaudeCodeRunner, HermesRunner, QwenLlm
 from poe2gp.research.netguard import GuardedTransport
 from poe2gp.research.pipeline import Deps
 from poe2gp.research.reddit_api import RedditApi
-from poe2gp.research.search import RedditSearch, SearchSource, SearxngSearch, YoutubeSearch
+from poe2gp.research.search import (
+    ChineseSearch,
+    RedditSearch,
+    SearchSource,
+    SearxngSearch,
+    YoutubeSearch,
+)
 from poe2gp.research.types import SearchResult
 
 
@@ -115,7 +121,9 @@ def build_deps(
     throttle = Throttle(2.0)
     robots = RobotsGuard(web, ua, throttle)
     blocks = HostBlocks()
-    searx = SearxngSearch(client, settings.searxng_url)
+    searx = SearxngSearch(
+        client, settings.searxng_url, fallback_engines=settings.searxng_fallback_engines
+    )
     reddit_api = make_reddit_api(settings, client)
     search: dict[str, SearchSource] = {
         "searxng-general": searx,
@@ -131,6 +139,8 @@ def build_deps(
             api=reddit_api,
         ),
     }
+    if settings.research_chinese:
+        search["chinese"] = ChineseSearch(searx)
     fetcher = Fetcher(
         client,
         firecrawl_url=settings.firecrawl_url,

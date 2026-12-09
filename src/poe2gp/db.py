@@ -53,6 +53,10 @@ def _split_statements(sql: str) -> list[str]:
     return statements
 
 
+_REBUILD_MARKER = "-- poe2gp:rebuild-table"
+_REBUILD_CREATE = re.compile(r"CREATE\s+TABLE\s+(\w+)_new\b", re.IGNORECASE)
+
+
 def migrate(conn: sqlite3.Connection) -> list[int]:
     conn.execute(
         """CREATE TABLE IF NOT EXISTS schema_version (
@@ -72,23 +76,59 @@ def migrate(conn: sqlite3.Connection) -> list[int]:
     newly_applied: list[int] = []
     for version, path in files:
         sql = path.read_text(encoding="utf-8")
-        with transaction(conn):
-            # Re-read inside the transaction: another process may have applied
-            # this migration between our first read and acquiring the write lock.
-            already = conn.execute(
-                "SELECT 1 FROM schema_version WHERE version = ?", (version,)
-            ).fetchone()
-            if already:
-                continue
-            for stmt in _split_statements(sql):
-                conn.execute(stmt)
-            conn.execute(
-                "INSERT INTO schema_version (version, name) VALUES (?, ?)",
-                (version, path.name),
-            )
-            newly_applied.append(version)
-        logger.info("Applied migration %d: %s", version, path.name)
+        # Table rebuilds (SQLite's 12-step ALTER procedure) must run with foreign keys OFF:
+        # DROP TABLE on a parent fires ON DELETE CASCADE even with defer_foreign_keys, and the
+        # pragma is a no-op inside a transaction, so it is switched here, before BEGIN.
+        rebuild = _REBUILD_MARKER in sql
+        if rebuild:
+            conn.execute("PRAGMA foreign_keys=OFF")
+        try:
+            _apply(conn, version, path, sql, rebuild, newly_applied)
+        finally:
+            if rebuild:
+                conn.execute("PRAGMA foreign_keys=ON")
     return newly_applied
+
+
+def _apply(
+    conn: sqlite3.Connection,
+    version: int,
+    path: Path,
+    sql: str,
+    rebuild: bool,
+    newly_applied: list[int],
+) -> None:
+    with transaction(conn):
+        # Re-read inside the transaction: another process may have applied
+        # this migration between our first read and acquiring the write lock.
+        already = conn.execute(
+            "SELECT 1 FROM schema_version WHERE version = ?", (version,)
+        ).fetchone()
+        if already:
+            return
+        for stmt in _split_statements(sql):
+            conn.execute(stmt)
+        if rebuild:
+            # Only violations against a table this migration rebuilt are its fault;
+            # pre-existing orphans elsewhere must not block startup.
+            rebuilt = {m.group(1).lower() for m in _REBUILD_CREATE.finditer(sql)}
+            violations = conn.execute("PRAGMA foreign_key_check").fetchall()
+            ours = [v for v in violations if (v["parent"] or "").lower() in rebuilt]
+            if ours:
+                raise RuntimeError(f"migration {path.name} left {len(ours)} foreign key violations")
+            if len(violations) > len(ours):
+                logger.warning(
+                    "migration %s: %d pre-existing foreign key violations in other tables",
+                    path.name,
+                    len(violations) - len(ours),
+                )
+        conn.execute(
+            "INSERT INTO schema_version (version, name) VALUES (?, ?)",
+            (version, path.name),
+        )
+        newly_applied.append(version)
+    # after the transaction commits: the migration is durable only then
+    logger.info("Applied migration %d: %s", version, path.name)
 
 
 def init_db(settings: Settings) -> None:

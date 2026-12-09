@@ -5,12 +5,13 @@ from __future__ import annotations
 import logging
 import re
 import unicodedata
-from collections.abc import Collection, Iterable
+from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
 
 from poe2gp.research import taxonomy
 from poe2gp.research.errors import ExtractionError
+from poe2gp.research.glossary import terms_in, to_english
 from poe2gp.research.rank import mentions_other_league
 from poe2gp.research.schemas import BuildItem, DocExtraction, MechanicItem, MethodItem
 from poe2gp.research.urls import canonical_url
@@ -21,6 +22,10 @@ CHUNK_CHARS = 40_000
 MAX_TOKENS = 6000
 MIN_QUOTE_CHARS = 20  # a quote needs >= 20 normalized chars or >= 4 words to count
 MIN_QUOTE_WORDS = 4
+MIN_QUOTE_CJK = 10  # a quote with >= this many CJK chars needs no space boundaries
+# Hiragana/Katakana, CJK Ext-A, CJK Unified, Hangul syllables, CJK Ext-B..F (NFKC already
+# folds the compatibility block U+F900-FAFF onto Unified ideographs)
+_CJK = re.compile(r"[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uac00-\ud7af\U00020000-\U0002ebef]")
 EntityType = Literal["method", "build", "mechanic"]
 
 SYSTEM_PROMPT = """\
@@ -134,6 +139,11 @@ def normalize_for_match(text: str) -> str:
 def _verify_normalized(quote: str, norm_text: str) -> float:
     """1.0 when the normalized quote occurs in the text on word boundaries (and is long enough)."""
     nq = normalize_for_match(quote)
+    cjk_count = len(_CJK.findall(nq))
+    if cjk_count >= MIN_QUOTE_CJK:
+        return 1.0 if nq in norm_text else 0.0
+    if cjk_count and len(nq) < MIN_QUOTE_CHARS:
+        return 0.0
     if len(nq) < MIN_QUOTE_CHARS and len(nq.split()) < MIN_QUOTE_WORDS:
         return 0.0
     return 1.0 if f" {nq} " in f" {norm_text} " else 0.0
@@ -229,6 +239,17 @@ def _item_fields(
     return item.name, item.evidence_quote, league
 
 
+_NAME_FIELDS = ("name", "topic", "class_name", "ascendancy", "main_skill")
+
+
+def _english_name_fields(data: dict[str, Any], glossary: Mapping[str, str]) -> None:
+    """Map CN name fields (never quotes) onto their official English names."""
+    for key in _NAME_FIELDS:
+        value = data.get(key)
+        if isinstance(value, str) and value.strip():
+            data[key] = to_english(value, glossary)
+
+
 def process_extraction(
     extraction: DocExtraction,
     *,
@@ -238,6 +259,7 @@ def process_extraction(
     other_leagues: Collection[str],
     unverifiable: float = 0.0,
     result: DocResult | None = None,
+    glossary: Mapping[str, str] | None = None,
 ) -> list[ExtractedItem]:
     """Verify quotes, drop foreign-URL / other-league items, return the survivors.
 
@@ -253,11 +275,14 @@ def process_extraction(
     for entity_type, items in groups:
         for item in items:
             name, quote, item_league = _item_fields(entity_type, item)
-            if not name.strip():
-                result.drop("empty_name")
-                continue
             verified = unverifiable if norm_text is None else _verify_normalized(quote, norm_text)
             data = item.model_dump()
+            if glossary:
+                _english_name_fields(data, glossary)
+                name = data.get("name") or data.get("topic") or name
+            if not str(name).strip():
+                result.drop("empty_name")
+                continue
             party_quote = data.get("party_evidence_quote")
             if party_quote:
                 data["party_evidence_verified"] = (
@@ -307,6 +332,7 @@ def build_user_message(
     patch: str | None,
     n: int,
     total: int,
+    glossary: Mapping[str, str] | None = None,
 ) -> str:
     safe = _CLOSE_TAG.sub("</ document>", chunk)
     focus = f"{league_name} (patch {patch})" if patch else league_name
@@ -315,9 +341,26 @@ def build_user_message(
         f"Document URL: {url}\n"
         f"Document title: {title or 'unknown'}\n"
         f"Part {n} of {total}.\n"
+        f"{_glossary_block(chunk, glossary)}"
         f"<document>\n{safe}\n</document>\n"
         "Return the JSON object now."
     )
+
+
+def _glossary_block(chunk: str, glossary: Mapping[str, str] | None) -> str:
+    """Chinese-name instruction block, empty when the chunk is not Chinese."""
+    if glossary is None or not _CJK.search(chunk):
+        return ""
+    hits = terms_in(chunk, glossary)
+    head = (
+        "Chinese source: write every name/field value in English, using these "
+        "official names (Chinese = English):\n"
+    )
+    tail = "Keep every quote verbatim in the original Chinese.\n"
+    if not hits:
+        return head + tail
+    pairs = "".join(f"{cn} = {en}\n" for cn, en in hits)
+    return head + pairs + tail
 
 
 def extract_document(
@@ -331,6 +374,7 @@ def extract_document(
     other_leagues: Collection[str] = (),
     final_url: str | None = None,
     max_calls: int | None = None,
+    glossary: Mapping[str, str] | None = None,
 ) -> DocResult:
     """Run the extraction prompt over every chunk and merge the verified, hardened items.
 
@@ -355,6 +399,7 @@ def extract_document(
             patch=patch,
             n=i,
             total=len(chunks),
+            glossary=glossary,
         )
         result.llm_calls += 1
         try:
@@ -374,6 +419,7 @@ def extract_document(
             league_name=league_name,
             other_leagues=other_leagues,
             result=result,
+            glossary=glossary,
         ):
             key = (item.entity_type, normalize_for_match(item.name))
             if key in seen:

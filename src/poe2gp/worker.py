@@ -130,6 +130,7 @@ def _plan_clusters(run: dict[str, Any], settings: Settings) -> list[list[str]]:
         run.get("snapshot") or {},
         settings.research_max_queries,
         mode=str(run.get("mode") or "normal"),
+        chinese=settings.research_chinese,
     )
     return _clusters(queries, settings.research_max_claude_sessions)
 

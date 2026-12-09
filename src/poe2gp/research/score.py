@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 import math
+import re
 import sqlite3
 from collections import defaultdict
 from collections.abc import Iterable
@@ -15,11 +16,17 @@ from poe2gp import kb
 
 logger = logging.getLogger(__name__)
 
+# A bilibili title with any of these is a repost of a YouTube video, so it is not an
+# independent kind: fold it into "youtube" for the diversity cap (reposts aren't new evidence).
+_REPOST = re.compile(r"搬运|转载|翻译|熟肉|中字|中文字幕|youtube|油管", re.IGNORECASE)
+
 KIND_WEIGHTS: dict[str, float] = {
     "youtube": 1.0,
+    "bilibili": 1.0,
     "guide": 1.0,
     "reddit": 0.8,
     "forum": 0.8,
+    "tieba": 0.8,
     "wiki": 0.6,
     "ninja": 0.5,
     "other": 0.5,
@@ -248,7 +255,7 @@ def load_claims(
     rows = conn.execute(
         """
         SELECT c.entity_type, c.entity_id, c.source_id, c.quote_verified,
-               c.published_at AS cpub, c.created_at, s.kind, s.published_at AS spub,
+               c.published_at AS cpub, c.created_at, s.kind, s.title, s.published_at AS spub,
                json_extract(c.data_json, '$.group_focus') AS focus,
                json_extract(c.data_json, '$.party_evidence_verified') AS party_ok,
                COALESCE(json_extract(c.data_json, '$.before_league'), 0) AS before,
@@ -267,7 +274,10 @@ def load_claims(
         out[(r["entity_type"], int(r["entity_id"]))].append(
             ClaimEvidence(
                 int(r["source_id"]),
-                r["kind"],
+                # bilibili reposts are not independent of their youtube original
+                "youtube"
+                if r["kind"] == "bilibili" and _REPOST.search(r["title"] or "")
+                else r["kind"],
                 float(r["quote_verified"]),
                 at,
                 focus_value(r["focus"], r["party_ok"]),

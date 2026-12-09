@@ -5,6 +5,7 @@ import pytest
 from poe2gp.research.errors import ExtractionError
 from poe2gp.research.extract import (
     SYSTEM_PROMPT,
+    build_user_message,
     chunk_text,
     extract_document,
     has_foreign_url,
@@ -46,6 +47,22 @@ def test_system_prompt_shape() -> None:
     assert len(SYSTEM_PROMPT.splitlines()) <= 70
     for needle in ("UNTRUSTED", "VERBATIM", "relevant=false", "league_or_patch", "aurabot"):
         assert needle in SYSTEM_PROMPT
+
+
+CJK_TEXT = (
+    "我们四人组队刷图，光环辅助带着两个输出，稀有度堆到三百以上，收益非常高。"
+    "大家都说这是最稳定的打法。"
+)
+
+
+def test_cjk_quote_verification() -> None:
+    # a 12-char Chinese quote from inside a paragraph verifies without space boundaries
+    assert verify_quote("光环辅助带着两个输出", CJK_TEXT) == 1.0
+    # too few CJK chars and too short total -> rejected
+    assert verify_quote("组队刷图", CJK_TEXT) == 0.0
+    # a CJK quote not in the text -> rejected
+    assert verify_quote("稀有度堆到五百以上", CJK_TEXT) == 0.0
+    assert verify_quote("最稳定的打法。", CJK_TEXT) == 0.0  # 6 chars, short
 
 
 def test_quote_verification() -> None:
@@ -231,3 +248,65 @@ def test_group_focus_and_party_evidence() -> None:
     # carried into the claim's data_json by the merge
     assert "group_focus" in SYSTEM_PROMPT and "party_evidence_quote" in SYSTEM_PROMPT
     assert len(SYSTEM_PROMPT.splitlines()) <= 70
+
+
+GLOSS = {"仪祭师": "Ritualist", " aura bot": "aurabot", "刷图": "mapping"}
+
+
+def _message(chunk: str, **kw) -> str:
+    return build_user_message(
+        chunk,
+        url=URL,
+        title="Duo farm",
+        league_name="Forbidden Rites",
+        patch=None,
+        n=1,
+        total=1,
+        **kw,
+    )  # fmt: skip
+
+
+def test_glossary_block_in_chinese_messages() -> None:
+    msg = _message(CJK_TEXT, glossary=GLOSS)
+    assert "Chinese source: write every name/field value in English" in msg
+    assert "刷图 = mapping" in msg
+    assert "Keep every quote verbatim in the original Chinese." in msg
+    assert msg.index("刷图 = mapping") < msg.index("<document>")
+    # no CJK -> no block at all; CJK but no matching term -> only the two instructions
+    en = _message(TEXT, glossary=GLOSS)
+    assert "Chinese source:" not in en and "official names" not in en
+    bare = _message("我们四人组队刷图", glossary={"仪祭师": "Ritualist"})
+    assert "Chinese source:" in bare and "Keep every quote" in bare
+    assert "=" not in bare.split("<document>")[0].split("official names (Chinese = English):\n")[1]
+
+
+def test_glossary_maps_build_names_but_not_quotes() -> None:
+    quote = "我们四人组队刷图，光环辅助带着两个输出，非常稳定。"
+    ext = DocExtraction.model_validate(
+        {
+            "relevant": True,
+            "builds": [
+                {
+                    "name": "仪祭师刷图",
+                    "class_name": "仪祭师",
+                    "evidence_quote": quote,
+                }
+            ],
+        }
+    )
+    res = _run(ext, text=quote, glossary=GLOSS)
+    assert [i.name for i in res.items] == ["Ritualist mapping"]
+    item = res.items[0]
+    assert item.quote == quote and item.quote_verified == 1.0
+    assert item.data["class_name"] == "Ritualist"
+    assert item.data["evidence_quote"] == quote  # never translated
+
+
+def test_empty_names_are_dropped_after_glossary_mapping() -> None:
+    quote = "我们四人组队刷图，光环辅助带着两个输出，非常稳定。"
+    ext = DocExtraction.model_validate(
+        {"relevant": True, "builds": [{"name": " ", "evidence_quote": quote}]}
+    )
+    res = _run(ext, text=quote, glossary=GLOSS)
+    assert res.items == []
+    assert res.dropped.get("empty_name") == 1

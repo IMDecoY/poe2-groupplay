@@ -52,6 +52,29 @@ Template env vars: `POE2GP_SECRET_KEY` (masked), `POE2GP_PUBLIC_URL`,
 `POE2GP_SCHEDULE=league-start`, `POE2GP_WORKER_TOKEN` (masked),
 `POE2GP_NTFY_URL`, `POE2GP_DISCORD_WEBHOOK` (masked).
 
+### SearXNG on Unraid (at go-live)
+
+If research runs against a SearXNG you already host elsewhere, point
+`POE2GP_SEARXNG_URL` at it. Otherwise, on Unraid the site gets its own instance,
+`deploy/unraid/poe2gp-searxng.xml`, on the same `dockernet` network and without a
+published port:
+
+1. Copy `deploy/searxng/settings.yml` to
+   `/mnt/user/appdata/poe2-groupplay/searxng/settings.yml` (readable by others,
+   e.g. mode 0644). Its engine list turns on bing, yahoo and yandex and turns off
+   duckduckgo, qwant and wikidata, which were blocked or rate-limited from a home
+   connection in Dec 2026.
+2. Add the template, set **Secret** (`openssl rand -hex 32`), start it.
+3. Leave the site's `POE2GP_SEARXNG_URL` at its default `http://poe2gp-searxng:8080`.
+
+The container runs as UID 977 with `--read-only`, tmpfs for `/tmp` and the cache,
+all capabilities dropped and `no-new-privileges` (tested). Check it from the
+Unraid shell:
+`docker exec poe2-groupplay /app/.venv/bin/python -c "import httpx;print(len(httpx.get('http://poe2gp-searxng:8080/search',params={'q':'path of exile 2','format':'json'}).json()['results']))"`
+(should print a number above 0). If an engine starts failing, the response's
+`unresponsive_engines` names it; adjust the `engines:` list in `settings.yml` and
+restart the container.
+
 ## Cloudflare Tunnel
 
 Point a hostname (e.g. `poe2.example.com`) at `http://<unraid-ip>:8000`.
@@ -139,6 +162,8 @@ Back up the `data/` directory (or its share) and you can restore fully.
 | `POE2GP_PUBLIC_URL` | Public base URL |
 | `POE2GP_QWEN_URL` / `POE2GP_QWEN_MODEL` | Local LLM backend |
 | `POE2GP_SEARXNG_URL` | Web search backend |
+| `POE2GP_SEARXNG_FALLBACK_ENGINES` | Engines retried when SearXNG reports its default engines as failed (default `bing,yahoo,yandex`; empty disables the retry) |
+| `POE2GP_RESEARCH_CHINESE` | Also search Chinese sources: Bilibili, Tieba and Chinese guide sites via yandex/quark/bing/360search (default `true`) |
 | `POE2GP_FIRECRAWL_URL` | Page extraction backend |
 | `POE2GP_HERMES_BIN` / `POE2GP_CLAUDE_BIN` | CLI agent backends |
 | `POE2GP_RESEARCH_BACKEND` | Default research backend (`local` / others) |

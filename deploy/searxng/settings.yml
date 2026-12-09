@@ -5,6 +5,23 @@ search:
     - html
     - json
 
+# Upstream engines that answered from a home connection in Dec 2026: duckduckgo, brave, google
+# and qwant were CAPTCHA'd, rate-limited or denied; bing, yahoo and yandex returned good results.
+# quark stays off (it crashes on English queries) - poe2gp names it explicitly for Chinese ones.
+engines:
+  - name: bing
+    disabled: false
+  - name: yahoo
+    disabled: false
+  - name: yandex
+    disabled: false
+  - name: duckduckgo
+    disabled: true
+  - name: qwant
+    disabled: true
+  - name: wikidata
+    disabled: true
+
 server:
   limiter: false
   secret_key: "change-me"

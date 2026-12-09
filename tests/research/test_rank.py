@@ -69,3 +69,29 @@ def test_is_public_url() -> None:
         "javascript:alert(1)",
     ):
         assert not is_public_url(bad), bad
+
+
+def test_chinese_group_play_results_rank_above_unrelated_chinese_pages() -> None:
+    from poe2gp.research.rank import score_result
+    from poe2gp.research.types import SearchResult
+
+    good = SearchResult(
+        url="https://www.bilibili.com/video/BV1a",
+        title="流放之路2 0.5 组队刷图 打宝团 收益实测",
+        snippet="四人组队光环辅助，稀有度三百",
+        published_at=None,
+        kind="bilibili",
+        engine="bing",
+    )
+    junk = SearchResult(
+        url="https://c61.oversea.cnki.net/",
+        title="CNKI - 中国知网",
+        snippet="学术期刊",
+        published_at=None,
+        kind="other",
+        engine="bing",
+    )
+    assert (
+        score_result(good, "Forbidden Rites", "0.5", [])
+        > score_result(junk, "Forbidden Rites", "0.5", []) + 5
+    )

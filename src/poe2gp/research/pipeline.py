@@ -28,6 +28,7 @@ from poe2gp.research.extract import (
     normalize_for_match,
     process_extraction,
 )
+from poe2gp.research.glossary import load_glossary
 from poe2gp.research.merge import Merger, MergeStats
 from poe2gp.research.plan import PlannedQuery
 from poe2gp.research.report import build_report_md
@@ -512,7 +513,10 @@ def _plan_windows(run: _Run) -> list[PlannedQuery]:
     for w in run.windows:
         want = max(per_window[w.name], 1)
         planned = plan_mod.plan_window_queries(
-            run.league, w.name, _PLAN_ALL if run.only_sources else want
+            run.league,
+            w.name,
+            _PLAN_ALL if run.only_sources else want,
+            chinese=plan_mod.CHINESE in run.deps.search,
         )
         queries += _restrict(run, planned, want)
     run.stats["queries"] = len(queries)
@@ -561,7 +565,12 @@ def _plan(run: _Run) -> list[PlannedQuery]:
     if run.only_sources:
         cap = min(cap, YOUTUBE_PASS_MAX_QUERIES)
     queries = plan_mod.plan_queries(
-        run.league, snapshot, _PLAN_ALL if run.only_sources else cap, mode=run.mode, extra=extra
+        run.league,
+        snapshot,
+        _PLAN_ALL if run.only_sources else cap,
+        mode=run.mode,
+        extra=extra,
+        chinese=plan_mod.CHINESE in run.deps.search,
     )
     queries = _restrict(run, queries, cap)
     by_source = Counter(q.source for q in queries)
@@ -624,7 +633,8 @@ def _search(run: _Run, queries: Sequence[PlannedQuery]) -> list[SearchResult]:
 
 def _window_candidates(run: _Run, window: Window, hits: list[SearchResult]) -> list[SearchResult]:
     """Keep hits dated inside the window; undated ones only when the engine pinned the dates
-    (never Reddit/forum: those need a known publish date)."""
+    (never Reddit/forum: those need a known publish date) or the page itself carries a reliable
+    date that window_allows checks after the fetch (Bilibili)."""
     st = run.wstat(window)
     st["queries"] += 1
     st["results"] += len(hits)
@@ -633,7 +643,10 @@ def _window_candidates(run: _Run, window: Window, hits: list[SearchResult]) -> l
         verdict = window.verdict(hit.published_at)
         kind = hit.kind or classify_kind(hit.url)
         pinned = bool(hit.extra.get("date_pinned")) and kind not in ("reddit", "forum")
-        if verdict == "in" or (verdict == "undated" and pinned):
+        # Chinese engines return no dates, but a Bilibili video page carries its upload date and
+        # window_allows re-checks it after the fetch, so undated Bilibili hits may go through
+        dated_on_page = classify_kind(hit.url) == "bilibili"
+        if verdict == "in" or (verdict == "undated" and (pinned or dated_on_page)):
             hit.extra["window"] = window.name
             kept.append(hit)
         else:
@@ -825,6 +838,7 @@ def _handle_document(run: _Run, doc: FetchedDoc, hit: SearchResult) -> None:
             patch=run.league["patch"],
             other_leagues=run.others,
             max_calls=run.max_llm_calls - run.stats["llm_calls"],
+            glossary=load_glossary() if run.settings.research_chinese else None,
         )
     except BackendUnavailable:
         raise

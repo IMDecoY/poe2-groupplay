@@ -21,8 +21,8 @@ def days_ago(d: float) -> datetime:
 
 def test_kind_weights() -> None:
     assert sc.KIND_WEIGHTS == {
-        "youtube": 1.0, "guide": 1.0, "reddit": 0.8, "forum": 0.8,
-        "wiki": 0.6, "ninja": 0.5, "other": 0.5,
+        "youtube": 1.0, "bilibili": 1.0, "guide": 1.0, "reddit": 0.8,
+        "forum": 0.8, "tieba": 0.8, "wiki": 0.6, "ninja": 0.5, "other": 0.5,
     }  # fmt: skip
     assert sc.kind_weight("unheard-of") == 0.5 and sc.kind_weight(None) == 0.5
     for kind, w in sc.KIND_WEIGHTS.items():
@@ -242,6 +242,28 @@ def test_rescore_group_score(conn: sqlite3.Connection) -> None:
     assert kb.get_method(conn, solo)["group_score"] == 0.0
     assert kb.get_build(conn, verified_party)["group_score"] == 1.0
     assert kb.get_method(conn, seeded)["group_score"] == 0.9  # seeds keep max(stored, computed)
+
+
+def test_bilibili_repost_is_not_an_extra_kind(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    m = kb.create_method(conn, lid, name="Reposts")
+    yt = kb.upsert_source(conn, url="https://www.youtube.com/watch?v=a", kind="youtube", title="YT")
+    repost = kb.upsert_source(
+        conn, url="https://www.bilibili.com/video/av1", kind="bilibili", title="【熟肉】POE2 party"
+    )
+    normal = kb.upsert_source(
+        conn, url="https://www.bilibili.com/video/av2", kind="bilibili", title="原创新手攻略"
+    )
+    for sid in (yt, repost):
+        kb.add_claim(conn, source_id=sid, league_id=lid, entity_type="method", entity_id=m,
+                     quote="q", quote_verified=1.0)  # fmt: skip
+    kinds = {c.kind for c in sc.load_claims(conn, lid)[("method", m)]}
+    assert kinds == {"youtube"}
+    # a normal bilibili title stays its own kind
+    kb.add_claim(conn, source_id=normal, league_id=lid, entity_type="method", entity_id=m,
+                 quote="q", quote_verified=1.0)  # fmt: skip
+    kinds = {c.kind for c in sc.load_claims(conn, lid)[("method", m)]}
+    assert kinds == {"youtube", "bilibili"}
 
 
 def test_undated_claims_are_neutral_not_fresh(conn: sqlite3.Connection) -> None:

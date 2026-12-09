@@ -134,6 +134,16 @@ def _parser() -> argparse.ArgumentParser:
         help="also ask Qwen to classify unmatched entities (experimental)",
     )
     rc.add_argument("--max-llm-calls", type=int, default=150, help="Qwen classification budget")
+
+    gl = sub.add_parser("glossary", help="Refresh the CN→EN name glossary from poe2db.tw")
+    gl_sub = gl.add_subparsers(dest="glossary_command")
+    gl_refresh = gl_sub.add_parser("refresh", help="Re-scrape poe2db.tw and save the glossary")
+    gl_refresh.add_argument(
+        "--out", metavar="PATH", help="where to save (default: bundled seed file)"
+    )
+    gl_refresh.add_argument(
+        "--force", action="store_true", help="save even if far fewer entries than before"
+    )
     return parser
 
 
@@ -185,6 +195,8 @@ def main(
         return 2
     if args.command == "worker":
         return _cmd_worker(cfg, args)
+    if args.command == "glossary":
+        return _cmd_glossary(cfg, args, client_factory)
     conn = _open_db(cfg)
     try:
         if args.command == "leagues":
@@ -222,6 +234,30 @@ def _cmd_worker(cfg: Settings, args: argparse.Namespace) -> int:
         _err(f"worker: {exc}")
         return 1
     _out(f"worker finished; {done} run(s) processed")
+    return 0
+
+
+def _cmd_glossary(cfg: Settings, args: argparse.Namespace, factory: ClientFactory | None) -> int:
+    from poe2gp.research.deps import make_web_client
+    from poe2gp.research.glossary import BUNDLED_PATH, fetch_glossary, load_glossary, save_glossary
+
+    if args.glossary_command is None:
+        _parser().parse_args(["glossary", "--help"])
+        return 2
+    out = Path(args.out) if args.out else BUNDLED_PATH
+    with (factory or make_web_client)(cfg) as client:
+        glossary = fetch_glossary(client)
+    current = load_glossary(out)
+    if not getattr(args, "force", False) and (
+        not glossary or len(glossary) < len(current) // 2
+    ):  # poe2db down or its markup changed: never replace a good glossary with a broken one
+        _out(
+            f"refusing to save {len(glossary)} entries over {len(current)} existing ones"
+            " (use --force)"
+        )
+        return 1
+    save_glossary(glossary, out)
+    _out(f"glossary saved: {len(glossary)} entries -> {out}")
     return 0
 
 
