@@ -1,0 +1,33 @@
+{
+ "kind": "Listing",
+ "data": {
+  "children": [
+   {
+    "kind": "t3",
+    "data": {
+     "title": "Party farming exploit?",
+     "selftext": "Does party farming stack IIR for everyone in the group?",
+     "permalink": "/r/PathOfExile2/comments/1abc23/party_farming_exploit/",
+     "created_utc": 1796000000,
+     "subreddit": "PathOfExile2",
+     "score": 120,
+     "num_comments": 45,
+     "author": "example_user"
+    }
+   },
+   {
+    "kind": "t3",
+    "data": {
+     "title": "Duo juiced abyss results",
+     "selftext": "",
+     "permalink": "/r/PathOfExile2/comments/1abc24/duo_juiced_abyss_results/",
+     "created_utc": 1796100000,
+     "subreddit": "PathOfExile2",
+     "score": 30,
+     "num_comments": 8,
+     "author": "other_user"
+    }
+   }
+  ]
+ }
+}

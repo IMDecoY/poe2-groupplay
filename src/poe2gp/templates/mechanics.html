@@ -1,0 +1,36 @@
+{% extends "base.html" %}
+{% block title %}Mechanics - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Party mechanics</h1>
+<p class="muted">Party mechanics found by research. Unverified = single or unverifiable source.</p>
+{% if not topics %}
+<p class="muted">No mechanics facts for this league yet.</p>
+{% endif %}
+{% for topic, facts in topics %}
+<section class="panel">
+  <h2>{{ topic }}</h2>
+  {% for fact in facts %}
+  <article class="stack">
+    <p>
+      {{ fact.statement }}
+      <span class="{{ fact.badge }}">{{ fact.status }}</span>
+      <span class="muted">confidence {{ "%.0f"|format((fact.confidence or 0)*100) }}%</span>
+      {% if fact.patch %}<span class="muted">patch {{ fact.patch }}</span>{% endif %}
+      {% if is_admin %}<a href="/l/{{ league.slug }}/mechanics/{{ fact.id }}/edit">Edit</a>{% endif %}
+    </p>
+    {% if fact.sources %}
+    <ul class="muted">
+      {% for src in fact.sources %}
+      <li>
+        <a href="{{ src.url|safe_href }}">{{ src.title or src.url }}</a>
+        ({{ src.source_kind }}{% if src.published_at %}, {{ src.published_at[:10] }}{% endif %})
+        {% if src.quote %}&ldquo;{{ src.quote }}&rdquo;{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+  </article>
+  {% endfor %}
+</section>
+{% endfor %}
+{% endblock %}

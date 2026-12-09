@@ -1,0 +1,101 @@
+{% extends "base.html" %}
+{% block title %}Farm sessions - {{ group.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Farm sessions <span class="muted">- {{ group.name }}, {{ league.name }}</span></h1>
+<p><a href="/l/{{ league.slug }}/group/{{ group.id }}">Back to group</a></p>
+
+{% if notice %}<p class="notice">{{ notice }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+{% if unpriced %}
+<p class="notice" data-testid="unpriced-warning">
+  <span class="badge-unverified">unpriced</span>
+  {{ unpriced | length }} loot item(s) have no price and count as 0 div:
+  {{ unpriced | join(", ") }}. Add a manual value (<code>2 x Item @ 0.5</code>) or refresh prices.
+</p>
+{% endif %}
+{% if prices_stale %}
+<p class="muted">Cached prices are missing or older than an hour.</p>
+{% endif %}
+
+<section class="panel">
+  <h2>Log a session</h2>
+  <form class="stack" method="post" action="/l/{{ league.slug }}/group/{{ group.id }}/sessions">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Method
+      <select name="method_id">
+        <option value="">(none)</option>
+        {% for m in methods %}
+        <option value="{{ m.id }}"{% if form.method_id == (m.id | string) %} selected{% endif %}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Start <input type="datetime-local" name="started_at" value="{{ form.started_at or default_start }}"></label>
+    <label>Duration (minutes) <input type="number" name="duration_min" min="1" required value="{{ form.duration_min or '' }}"></label>
+    <label>Maps run <input type="number" name="maps_run" min="0" value="{{ form.maps_run or '' }}"></label>
+    <label>Party size <input type="number" name="party_size" min="1" max="6" value="{{ form.party_size or '' }}"></label>
+    <label>Loot (one per line: <code>3 x Divine Orb</code>, <code>2 x Foo @ 0.5</code>)
+      <textarea name="loot" rows="6">{{ form.loot or '' }}</textarea>
+    </label>
+    <label>Total value override (div, optional) <input type="text" name="total_value_div" value="{{ form.total_value_div or '' }}"></label>
+    <label>Notes <input type="text" name="notes" maxlength="500" value="{{ form.notes or '' }}"></label>
+    <button type="submit">Add session</button>
+  </form>
+  <form class="inline-form" method="post" action="/l/{{ league.slug }}/group/{{ group.id }}/sessions/prices">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Refresh prices</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Div per hour</h2>
+  {% if by_method %}
+  <div data-testid="chart-method">{{ method_chart | safe }}</div>
+  <div data-testid="chart-player">{{ player_chart | safe }}</div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Method</th><th>Sessions</th><th>Hours</th><th>Div total</th><th>Div/h</th></tr></thead>
+    <tbody>
+      {% for r in by_method %}
+      <tr><td>{{ r.label }}</td><td>{{ r.sessions }}</td><td>{{ "%.2f"|format(r.hours) }}</td><td>{{ "%.2f"|format(r.div_total) }}</td><td>{{ "%.2f"|format(r.div_per_hour) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Player</th><th>Sessions</th><th>Hours</th><th>Div total</th><th>Div/h</th></tr></thead>
+    <tbody>
+      {% for r in by_player %}
+      <tr><td>{{ r.label }}</td><td>{{ r.sessions }}</td><td>{{ "%.2f"|format(r.hours) }}</td><td>{{ "%.2f"|format(r.div_total) }}</td><td>{{ "%.2f"|format(r.div_per_hour) }}</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No sessions yet.</p>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Sessions</h2>
+  {% if sessions %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Start</th><th>Method</th><th>Player</th><th>Min</th><th>Maps</th><th>Party</th><th>Loot</th><th>Value (div)</th><th>Notes</th></tr></thead>
+    <tbody>
+      {% for s in sessions %}
+      <tr>
+        <td>{{ s.started_at }}</td>
+        <td>{{ s.method_name or "Unassigned" }}</td>
+        <td>{{ s.player or "" }}</td>
+        <td>{{ s.duration_min }}</td>
+        <td>{{ s.maps_run if s.maps_run is not none else "" }}</td>
+        <td>{{ s.party_size if s.party_size is not none else "" }}</td>
+        <td>{{ s.loot_count }}</td>
+        <td>{{ "%.2f"|format(s.total_value_div or 0) }}{% if s.unpriced %} <span class="badge-unverified" data-testid="session-unpriced" title="{{ s.unpriced | join(', ') }}">{{ s.unpriced | length }} unpriced</span>{% endif %}</td>
+        <td>{{ s.notes or "" }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No sessions logged.</p>
+  {% endif %}
+</section>
+{% endblock %}

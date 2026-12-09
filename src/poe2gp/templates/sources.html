@@ -1,0 +1,40 @@
+{% extends "base.html" %}
+{% block title %}Sources - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Sources</h1>
+<p class="muted">
+  {% for k, n in kind_counts %}{{ k }}: {{ n }}{% if not loop.last %} &middot; {% endif %}{% endfor %}
+  {% if not kind_counts %}no sources yet{% endif %}
+</p>
+<form method="get" class="inline-form">
+  <label for="kind" class="visually-hidden">Filter by kind</label>
+  <select id="kind" name="kind" onchange="this.form.submit()">
+    <option value="">all kinds</option>
+    {% for k in kinds %}
+    <option value="{{ k }}"{% if k == kind %} selected{% endif %}>{{ k }}</option>
+    {% endfor %}
+  </select>
+  <noscript><button type="submit">Filter</button></noscript>
+</form>
+{% if rows %}
+<div class="table-wrap"><table>
+  <thead>
+    <tr><th>Source</th><th>Kind</th><th>Published</th><th>Status</th><th>Claims</th><th>Verified</th></tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td><a href="{{ row.url|safe_href }}">{{ row.title or row.url }}</a></td>
+      <td>{{ row.kind }}</td>
+      <td>{{ row.published_at[:10] if row.published_at else "-" }}</td>
+      <td>{{ row.status }}</td>
+      <td>{{ row.n_claims }}</td>
+      <td>{{ row.n_verified }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<p class="muted">No sources{% if kind %} of kind {{ kind }}{% endif %} cited in this league yet.</p>
+{% endif %}
+{% endblock %}

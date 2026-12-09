@@ -1,0 +1,76 @@
+[
+ {
+  "kind": "Listing",
+  "data": {
+   "children": [
+    {
+     "kind": "t3",
+     "data": {
+      "title": "Party farming exploit?",
+      "selftext": "Does party farming stack IIR for everyone in the group?",
+      "author": "example_user",
+      "created_utc": 1796000000,
+      "subreddit": "PathOfExile2"
+     }
+    }
+   ]
+  }
+ },
+ {
+  "kind": "Listing",
+  "data": {
+   "children": [
+    {
+     "kind": "t1",
+     "data": {
+      "body": "Only the killer's rarity counts, I tested it.",
+      "score": 50,
+      "author": "alice",
+      "replies": {
+       "kind": "Listing",
+       "data": {
+        "children": [
+         {
+          "kind": "t1",
+          "data": {
+           "body": "Confirmed in 0.5.",
+           "score": 75,
+           "author": "bob",
+           "replies": ""
+          }
+         }
+        ]
+       }
+      }
+     }
+    },
+    {
+     "kind": "t1",
+     "data": {
+      "body": "[deleted]",
+      "score": 5,
+      "author": "x",
+      "replies": ""
+     }
+    },
+    {
+     "kind": "t1",
+     "data": {
+      "body": "No stacking, presence mods of the same type don't stack.",
+      "score": 10,
+      "author": "carol",
+      "replies": ""
+     }
+    },
+    {
+     "kind": "more",
+     "data": {
+      "children": [
+       "zzz"
+      ]
+     }
+    }
+   ]
+  }
+ }
+]

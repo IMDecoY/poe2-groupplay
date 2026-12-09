@@ -1,0 +1,223 @@
+"""Page tests for the methods list and detail routes (K1)."""
+
+from __future__ import annotations
+
+import sqlite3
+
+from fastapi.testclient import TestClient
+
+from poe2gp import db, kb
+from poe2gp.config import Settings
+
+SLUG = "test-league"
+
+
+def _open(client: TestClient) -> sqlite3.Connection:
+    return db.connect(client.app.state.settings.db_path)
+
+
+def _league(conn: sqlite3.Connection, slug: str = SLUG) -> int:
+    conn.execute(
+        "INSERT INTO leagues (slug, name, status, ninja_url, trade_id) VALUES (?, ?, ?, ?, ?)",
+        (slug, slug.replace("-", " ").title(), "current", slug, f"{slug}-trade"),
+    )
+    row = conn.execute("SELECT id FROM leagues WHERE slug = ?", (slug,)).fetchone()
+    assert row is not None
+    return int(row[0])
+
+
+def _group_method(conn: sqlite3.Connection, league_id: int) -> int:
+    return kb.create_method(
+        conn,
+        league_id,
+        name="Group Delirium Farms",
+        mechanics_json=["delirium"],
+        summary="Run delirium maps with a group.",
+        atlas_setup="Delirium + maps.",
+        party_size_min=3,
+        party_size_max=6,
+        profit_claim="high div/h",
+        est_div_per_hour=12.0,
+        confidence=0.9,
+        group_score=0.8,
+        trend_score=0.0,
+        first_seen_at="2026-01-15T00:00:00Z",
+    )
+
+
+def test_methods_list_ranked_group_only(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    group_id = _group_method(conn, lid)
+    kb.create_method(
+        conn,
+        lid,
+        name="Solo Mapping",
+        mechanics_json=["mapping"],
+        summary="Solo clear.",
+        confidence=0.95,
+        group_score=0.1,
+        trend_score=0.0,
+        first_seen_at="2026-01-20T00:00:00Z",
+    )
+    kb.set_method_roles(
+        conn,
+        group_id,
+        [
+            {"role": "carry", "count": 1, "build_hint": "any carry"},
+            {"role": "aurabot", "count": 2},
+        ],
+    )
+    conn.close()
+
+    default = member_client.get(f"/l/{SLUG}/methods")
+    assert default.status_code == 200
+    assert "Group Delirium Farms" in default.text
+    assert "Solo Mapping" not in default.text  # group_score 0.1 hidden by default
+    assert "carry×1, aurabot×2" in default.text
+    assert "3–6" in default.text
+    assert "2026-01-15" in default.text
+
+    all_methods = member_client.get(f"/l/{SLUG}/methods", params={"group_only": "0"})
+    assert "Group Delirium Farms" in all_methods.text
+    assert "Solo Mapping" in all_methods.text
+    # rank_key ordering: group method (0.9*0.85) beats solo (0.95*0.3) despite lower confidence
+    assert all_methods.text.index("Group Delirium Farms") < all_methods.text.index("Solo Mapping")
+
+    filtered = member_client.get(f"/l/{SLUG}/methods", params={"mechanic": "delirium"})
+    assert "Group Delirium Farms" in filtered.text
+    assert "Solo Mapping" not in filtered.text
+    empty = member_client.get(f"/l/{SLUG}/methods", params={"mechanic": "heist"})
+    assert "No methods yet" in empty.text
+    # mechanic filter is case-insensitive
+    insensitive = member_client.get(f"/l/{SLUG}/methods", params={"mechanic": "DELIRIUM"})
+    assert "Group Delirium Farms" in insensitive.text
+    assert "Solo Mapping" not in insensitive.text
+
+
+def test_method_page(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    mid = _group_method(conn, lid)
+    build_id = kb.create_build(
+        conn, lid, name="Group Carry", class_name="Mercenary", ascendancy="Warrior"
+    )
+    kb.set_build_skills(conn, build_id, [{"skill_name": "Lacerate"}])
+    kb.set_build_items(
+        conn,
+        build_id,
+        [
+            {
+                "slot": "weapon",
+                "item_name": "Worldcarver",
+                "base_type": "Greatsword",
+                "kind": "unique",
+                "priority": "core",
+            },
+            {
+                "slot": "amulet",
+                "item_name": "Staunch Body Amulet",
+                "kind": "rare",
+            },
+        ],
+    )
+    kb.set_method_roles(
+        conn,
+        mid,
+        [
+            {"role": "carry", "count": 1, "build_hint": "any carry", "build_id": build_id},
+            {"role": "aurabot", "count": 2, "build_hint": "aura stacker"},
+        ],
+    )
+    source_id = kb.upsert_source(
+        conn,
+        url="https://example.com/deli-guide",
+        kind="forum",
+        title="Delirium guide",
+        published_at="2026-02-01T00:00:00Z",
+    )
+    kb.add_claim(
+        conn,
+        source_id=source_id,
+        league_id=lid,
+        entity_type="method",
+        entity_id=mid,
+        kind="mention",
+        quote="a carry plus two aurabots clears delirium",
+        quote_verified=1.0,
+        data={"party_evidence_verified": True},
+    )
+    conn.close()
+
+    r = member_client.get(f"/l/{SLUG}/methods/{mid}")
+    assert r.status_code == 200
+    assert "Group Delirium Farms" in r.text
+    assert "<blockquote>a carry plus two aurabots clears delirium</blockquote>" in r.text
+    assert 'href="https://example.com/deli-guide"' in r.text
+    assert "Delirium guide" in r.text
+    assert 'badge-verified">verified' in r.text
+    assert "party evidence" in r.text
+    # linked build
+    assert f"/l/{SLUG}/builds/{build_id}" in r.text
+    assert "Group Carry" in r.text
+    # per-role ninja links: carry -> ascendancy-classed builds page, aurabot -> league page
+    ninja_line = next(line for line in r.text.splitlines() if "class=Warrior" in line)
+    assert "skills=" in ninja_line
+    assert "Worldcarver" in ninja_line  # unique items pass through
+    assert "Staunch" not in ninja_line  # rare filtered out
+    assert r.text.count("find players on poe.ninja") == 2
+    # mechanics tag links to the filtered list
+    assert f"/l/{SLUG}/methods?mechanic=delirium" in r.text
+    # summary, atlas, economics
+    assert "Run delirium maps with a group." in r.text
+    assert "Delirium + maps." in r.text
+    assert "12.0" in r.text
+
+
+def test_method_cross_league_404(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    _league(conn, "alpha")
+    beta_id = _league(conn, "beta")
+    mid = _group_method(conn, beta_id)
+    conn.close()
+
+    assert member_client.get(f"/l/alpha/methods/{mid}").status_code == 404
+    assert member_client.get(f"/l/beta/methods/{mid}").status_code == 200
+    assert member_client.get("/l/beta/methods/999999").status_code == 404
+
+
+def test_methods_requires_login(client: TestClient, settings: Settings) -> None:
+    conn = db.connect(settings.db_path)
+    _league(conn)
+    conn.close()
+    r = client.get(f"/l/{SLUG}/methods", follow_redirects=False)
+    assert r.status_code == 303
+    assert r.headers["location"].startswith("/login")
+
+
+def test_method_escaping(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    mid = kb.create_method(
+        conn,
+        lid,
+        name="Scripted",
+        summary="<script>x</script>",
+        confidence=0.5,
+        group_score=0.5,
+    )
+    conn.close()
+    r = member_client.get(f"/l/{SLUG}/methods/{mid}")
+    assert r.status_code == 200
+    assert "&lt;script&gt;x&lt;/script&gt;" in r.text
+    assert "<script>x</script>" not in r.text
+
+
+def test_empty_status_filter_lists_all(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    league_id = _league(conn)
+    _group_method(conn, league_id)
+    conn.close()
+    r = member_client.get(f"/l/{SLUG}/methods", params={"status": "", "group_only": "1"})
+    assert r.status_code == 200
+    assert "No methods yet" not in r.text

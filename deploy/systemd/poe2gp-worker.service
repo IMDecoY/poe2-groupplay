@@ -1,0 +1,13 @@
+[Unit]
+Description=PoE2 Group Play research worker
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/projects/poe2-groupplay/.venv/bin/poe2gp worker --site ${POE2GP_SITE_URL}
+EnvironmentFile=%h/.config/poe2gp/worker.env
+Restart=on-failure
+RestartSec=10
+
+[Install]
+WantedBy=default.target

@@ -1,0 +1,25 @@
+{# League selector: leagues arrive ordered current/upcoming, legacy, permanent. #}
+{% set permanent = ["Standard", "Hardcore"] %}
+<form class="league-select" method="get" action="/leagues/select">
+  <input type="hidden" name="section" value="{{ section }}">
+  <label class="visually-hidden" for="league-slug">League</label>
+  <select id="league-slug" name="slug" onchange="this.form.submit()">
+    {% if not league %}<option value="" selected disabled>Select league</option>{% endif %}
+    <optgroup label="Current &amp; upcoming">
+      {% for l in leagues if l.status in ("current", "upcoming") and l.name not in permanent %}
+      <option value="{{ l.slug }}"{% if league and league.id == l.id %} selected{% endif %}>{{ l.name }}{% if l.status == "upcoming" %} (upcoming){% endif %}</option>
+      {% endfor %}
+    </optgroup>
+    <optgroup label="Legacy">
+      {% for l in leagues if l.status == "legacy" and l.name not in permanent %}
+      <option value="{{ l.slug }}"{% if league and league.id == l.id %} selected{% endif %}>{{ l.name }}</option>
+      {% endfor %}
+    </optgroup>
+    <optgroup label="Permanent">
+      {% for l in leagues if l.name in permanent %}
+      <option value="{{ l.slug }}"{% if league and league.id == l.id %} selected{% endif %}>{{ l.name }}</option>
+      {% endfor %}
+    </optgroup>
+  </select>
+  <noscript><button type="submit">Go</button></noscript>
+</form>

@@ -1,0 +1,8 @@
+{% extends "base.html" %}
+{% block title %}{{ status_code }} — PoE2 Group Play{% endblock %}
+{% block content %}
+<div class="panel error-page">
+  <h1>{{ status_code }}</h1>
+  <p>{{ message }}</p>
+</div>
+{% endblock %}

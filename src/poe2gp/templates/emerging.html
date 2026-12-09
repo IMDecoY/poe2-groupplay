@@ -1,0 +1,56 @@
+{% extends "base.html" %}
+{% block title %}Emerging - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Emerging</h1>
+<p class="muted">{{ note }}</p>
+<div class="panel">
+  <h2>Hot builds and methods</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Type</th><th>Trend</th><th>Sources (72 h)</th></tr></thead>
+    <tbody>
+    {% for e in entities %}
+      <tr>
+        <td><a href="{{ e.url }}">{{ e.name }}</a> <span class="badge-emerging">emerging</span></td>
+        <td>{{ e.entity_type }}</td>
+        <td>{{ e.trend }}</td>
+        <td>{{ e.sources_72h }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">Nothing is emerging right now.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+<div class="panel">
+  <h2>Watch (at least 1 verified source in the last 7 days)</h2>
+  <p class="muted">{{ watch_note }}</p>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Name</th><th>Type</th><th>Trend</th><th>Sources (7 d)</th></tr></thead>
+    <tbody>
+    {% for e in watch %}
+      <tr>
+        <td><a href="{{ e.url }}">{{ e.name }}</a> <span class="badge-emerging">watch</span></td>
+        <td>{{ e.entity_type }}</td>
+        <td>{{ e.trend }}</td>
+        <td>{{ e.sources_7d }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">Nothing on watch right now.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+<div class="panel">
+  <h2>poe.ninja class risers</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Class</th><th>Before</th><th>Now</th><th>Change</th></tr></thead>
+    <tbody>
+    {% for r in risers %}
+      <tr><td>{{ r["class"] }}</td><td>{{ r.before }}%</td><td>{{ r.after }}%</td><td>{{ r.delta }}</td></tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">No class share changes yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endblock %}

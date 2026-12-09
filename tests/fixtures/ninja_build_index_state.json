@@ -1,0 +1,91 @@
+{
+ "leagueBuilds": [
+  {
+   "leagueName": "Standard",
+   "leagueUrl": "standard",
+   "total": 124150,
+   "status": 0,
+   "category": 1,
+   "hardcore": false,
+   "statistics": []
+  },
+  {
+   "leagueName": "PoEasy Eve of Exile Full Release (PL88735)",
+   "leagueUrl": "pl88735",
+   "total": 804,
+   "status": 0,
+   "category": 2,
+   "hardcore": false,
+   "statistics": [
+    {
+     "class": "Warrior",
+     "percentage": 11.081081081081082,
+     "trend": 1
+    },
+    {
+     "class": "Witch",
+     "percentage": 10.405405405405405,
+     "trend": 1
+    },
+    {
+     "class": "Ranger",
+     "percentage": 7.4324324324324325,
+     "trend": 1
+    },
+    {
+     "class": "Druid",
+     "percentage": 6.891891891891892,
+     "trend": 1
+    },
+    {
+     "class": "Monk",
+     "percentage": 6.621621621621622,
+     "trend": 1
+    },
+    {
+     "class": "Sorceress",
+     "percentage": 5.675675675675676,
+     "trend": 0
+    },
+    {
+     "class": "Deadeye",
+     "percentage": 5.540540540540541,
+     "trend": 1
+    },
+    {
+     "class": "Disciple of Varashta",
+     "percentage": 4.864864864864865,
+     "trend": 1
+    },
+    {
+     "class": "Martial Artist",
+     "percentage": 4.72972972972973,
+     "trend": 1
+    },
+    {
+     "class": "Mercenary",
+     "percentage": 4.324324324324325,
+     "trend": 1
+    }
+   ]
+  },
+  {
+   "leagueName": "Forbidden Rites",
+   "leagueUrl": "forbiddenrites",
+   "total": 124083,
+   "status": 1,
+   "category": 0,
+   "hardcore": false,
+   "statistics": []
+  },
+  {
+   "leagueName": "Runes of Aldur",
+   "leagueUrl": "runesofaldur",
+   "total": 124118,
+   "status": 1,
+   "category": 0,
+   "hardcore": false,
+   "statistics": []
+  }
+ ]
+}

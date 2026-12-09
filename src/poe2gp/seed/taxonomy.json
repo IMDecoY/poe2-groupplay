@@ -1,0 +1,294 @@
+{
+  "archetypes": [
+    {
+      "id": "juiced-expedition-party",
+      "name": "Juiced Grand Expedition party",
+      "description": "Party farms Expedition / Grand Expedition (6-man) with juiced logbooks or atlas nodes.",
+      "keywords": [
+        "grand expedition",
+        "6 man expedition",
+        "six man expedition",
+        "expedition party",
+        "expedition farming",
+        "expedition farm",
+        "logbook farming",
+        "juiced expedition"
+      ],
+      "mechanics": [
+        "expedition",
+        "logbook"
+      ]
+    },
+    {
+      "id": "breach-party",
+      "name": "Breach party farming",
+      "description": "Party farms Breach (splinters, hands, Genesis Tree) in juiced maps.",
+      "keywords": [
+        "breach",
+        "breachstone",
+        "splinter farming",
+        "genesis tree"
+      ],
+      "mechanics": [
+        "breach"
+      ]
+    },
+    {
+      "id": "ritual-party",
+      "name": "Ritual party farming",
+      "description": "Party farms Ritual altars / tribute with a lead and collector.",
+      "keywords": [
+        "ritual farming",
+        "ritual party",
+        "ritual altar",
+        "ritual farm",
+        "party ritual",
+        "ritual tribute",
+        "ritual strategy"
+      ],
+      "mechanics": [
+        "ritual",
+        "tribute"
+      ]
+    },
+    {
+      "id": "delirium-party",
+      "name": "Delirium party farming",
+      "description": "Party farms Delirium (simulacrum, fog) in juiced maps.",
+      "keywords": [
+        "delirium",
+        "simulacrum",
+        "delirium farming"
+      ],
+      "mechanics": [
+        "delirium",
+        "simulacrum"
+      ]
+    },
+    {
+      "id": "abyss-party",
+      "name": "Abyss party farming",
+      "description": "Party farms Abyss (pits, rifts, jewels) in juiced maps.",
+      "keywords": [
+        "abyss farming",
+        "abyss party",
+        "abyss",
+        "abyssal rift",
+        "abyss pit"
+      ],
+      "mechanics": [
+        "abyss"
+      ]
+    },
+    {
+      "id": "trial-carry",
+      "name": "Trial co-op / carry (Sekhemas, Chaos)",
+      "description": "Party runs or carries ascendancy trials (Trial of the Sekhemas, Trial of Chaos), co-op or paid carry.",
+      "keywords": [
+        "sekhemas",
+        "trial of chaos",
+        "chaos trial",
+        "ascendancy trial",
+        "ascendancy carry",
+        "trial carry",
+        "trial farming",
+        "trial of the sekhemas",
+        "trial team",
+        "coop trial",
+        "co op trial",
+        "trials"
+      ],
+      "mechanics": [
+        "sekhemas",
+        "ascendancy trial",
+        "trial of chaos"
+      ]
+    },
+    {
+      "id": "pinnacle-boss-carry",
+      "name": "Pinnacle boss carry / boss rush",
+      "description": "Party kills pinnacle or map bosses for others (boss carry, boss rush, kill carry).",
+      "keywords": [
+        "boss carry",
+        "boss rush",
+        "boss kill carry",
+        "pinnacle boss",
+        "pinnacle carry",
+        "boss carries",
+        "kill carry",
+        "boss farming",
+        "boss killing"
+      ],
+      "mechanics": [
+        "pinnacle boss",
+        "boss"
+      ]
+    },
+    {
+      "id": "leech-train",
+      "name": "XP leech train",
+      "description": "High-level carry leads a large party of leechers gaining experience (leecher train, XP leech party).",
+      "keywords": [
+        "leech train",
+        "leecher train",
+        "leeching train",
+        "xp leech",
+        "exp leech",
+        "leecher party",
+        "leechers party",
+        "leeching party",
+        "leech party",
+        "leveling train",
+        "levelling train",
+        "power leveling",
+        "power levelling",
+        "leech group"
+      ],
+      "mechanics": [
+        "leech",
+        "leecher"
+      ]
+    },
+    {
+      "id": "aurabot-carry-mapping",
+      "name": "Aurabot + carry mapping",
+      "description": "An aurabot / support character buffs a damage carry while mapping (aurabot plus carry, with optional culler/curse/banner roles).",
+      "keywords": [
+        "aurabot carry",
+        "aura bot carry",
+        "aurabot team",
+        "aura bot team",
+        "aurabot mapping",
+        "aura bot mapping",
+        "aurabot party",
+        "aura bot party",
+        "aurabot duo",
+        "aura bot duo",
+        "aurabot team mapping",
+        "aurabot support carry",
+        "aurabot and carry",
+        "carry aurabot",
+        "carry aura bot",
+        "aurabot support"
+      ],
+      "mechanics": [
+        "aurabot",
+        "presence"
+      ]
+    },
+    {
+      "id": "rarity-culler-party",
+      "name": "Rarity bot / culler party mapping",
+      "description": "A rarity bot / culler (Ritualist-style rarity stacking, culling strike) supports a carry while mapping; also Temple/Overrun variants.",
+      "keywords": [
+        "rarity bot",
+        "rarity culler",
+        "rarity cull",
+        "rarity cull bot",
+        "rarity culling",
+        "raritybot",
+        "cull bot",
+        "cullbot",
+        "culler",
+        "culling bot",
+        "iir bot",
+        "rarity support",
+        "rarity party",
+        "rarity farming"
+      ],
+      "mechanics": [
+        "rarity",
+        "culling strike",
+        "gravebind"
+      ]
+    },
+    {
+      "id": "party-currency-farming",
+      "name": "Party currency farming",
+      "description": "Generic party currency / drop-rate farming (party size scaling of drops, great-drop parties) without a specific league mechanic.",
+      "keywords": [
+        "currency farming",
+        "party currency",
+        "great drop",
+        "party loot",
+        "drop party"
+      ],
+      "mechanics": [
+        "currency",
+        "drop rate"
+      ]
+    },
+    {
+      "id": "campaign-coop",
+      "name": "Co-op campaign / league start rush",
+      "description": "Party plays the campaign together or rushes the league start (portal regroup, shared progression).",
+      "keywords": [
+        "campaign",
+        "campaign rush",
+        "co op progression",
+        "coop progression",
+        "party leveling",
+        "act rush",
+        "campaign run",
+        "league start rush",
+        "league starter rush",
+        "league start rushing"
+      ],
+      "mechanics": [
+        "campaign",
+        "act"
+      ]
+    },
+    {
+      "id": "duo-mapping",
+      "name": "Duo mapping",
+      "description": "Generic two-player mapping setup (carry + support) not tied to a specific aurabot/culler recipe.",
+      "keywords": [
+        "duo",
+        "duo mapping",
+        "2 man",
+        "two man",
+        "2 player",
+        "two player",
+        "duo farming",
+        "duo party"
+      ],
+      "mechanics": [
+        "duo"
+      ]
+    }
+  ],
+  "ascendancies": {
+    "titan": "warrior",
+    "warbringer": "warrior",
+    "smith of kitava": "warrior",
+    "witchhunter": "mercenary",
+    "gemling legionnaire": "mercenary",
+    "tactician": "mercenary",
+    "deadeye": "ranger",
+    "pathfinder": "ranger",
+    "ritualist": "huntress",
+    "amazon": "huntress",
+    "infernalist": "witch",
+    "blood mage": "witch",
+    "lich": "witch",
+    "abyssal lich": "witch",
+    "stormweaver": "sorceress",
+    "chronomancer": "sorceress",
+    "disciple of varashta": "sorceress",
+    "invoker": "monk",
+    "acolyte of chayula": "monk",
+    "oracle": "druid",
+    "shaman": "druid"
+  },
+  "classes": [
+    "warrior",
+    "mercenary",
+    "ranger",
+    "huntress",
+    "witch",
+    "sorceress",
+    "monk",
+    "druid"
+  ]
+}

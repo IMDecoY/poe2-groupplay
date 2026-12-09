@@ -1,0 +1,21 @@
+<div id="run-events"{% if active %} hx-get="/l/{{ league.slug }}/research/runs/{{ run.id }}/events" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
+  <p>Status: <strong>{{ run.status }}</strong>{% if cancel_requested and active %} (cancel requested){% endif %}
+    · fetched {{ run.stats.fetched }} · relevant {{ run.stats.relevant }}
+    · items {{ run.stats.items }} · new {{ run.stats.new }}</p>
+  {% if run_error %}<p class="error">{{ run_error }}</p>{% endif %}
+  <h2>Events</h2>
+  <div class="table-wrap"><table>
+    <thead><tr><th>Time</th><th>Stage</th><th>Level</th><th>Message</th></tr></thead>
+    <tbody>
+    {% for e in events %}
+      <tr><td>{{ e.ts }}</td><td>{{ e.stage }}</td><td>{{ e.level }}</td><td>{{ e.message }}</td></tr>
+    {% else %}
+      <tr><td colspan="4" class="muted">No events yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% if report_md %}
+  <h2>Report</h2>
+  <pre>{{ report_md }}</pre>
+  {% endif %}
+</div>

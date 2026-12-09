@@ -1,0 +1,124 @@
+{% extends "base.html" %}
+{% block title %}Group - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+{% if group %}
+<h1>{{ group.name }} <span class="muted">- {{ league.name }}</span></h1>
+<p>
+  <a href="/l/{{ league.slug }}/group/{{ group.id }}/sessions">Sessions</a> ·
+  <a href="/l/{{ league.slug }}/group/{{ group.id }}/checklists">Checklists</a>
+</p>
+
+<section class="panel">
+  <h2>Members</h2>
+  <ul class="stack">
+    {% for m in group.members %}
+    <li>{{ m.username }} <span class="badge-verified">{{ m.role_in_group }}</span></li>
+    {% endfor %}
+  </ul>
+  {% if can_manage %}
+  <form class="inline-form stack" method="post" action="/l/{{ league.slug }}/group/{{ group.id }}/members">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Add member by username
+      <input type="text" name="username" required>
+    </label>
+    <button type="submit">Add member</button>
+  </form>
+  {% endif %}
+</section>
+
+<section class="panel">
+  <h2>Characters</h2>
+  {% if coverage %}
+  <p class="notice" data-testid="role-coverage">Role coverage: {{ coverage_text }}</p>
+  {% endif %}
+  {% if group.characters %}
+  <div class="table-wrap"><table>
+    <thead>
+      <tr><th>Name</th><th>Class / Ascendancy</th><th>Level</th><th>Role</th><th>Build</th><th>Player</th></tr>
+    </thead>
+    <tbody>
+      {% for c in group.characters %}
+      <tr>
+        <td><a href="/l/{{ league.slug }}/characters/{{ c.id }}">{{ c.name }}</a></td>
+        <td>{{ c.class_name or "" }}{% if c.ascendancy %} / {{ c.ascendancy }}{% endif %}</td>
+        <td>{{ c.level if c.level is not none else "" }}</td>
+        <td>{{ c.role }}</td>
+        <td>{% if c.build_id %}<a href="/l/{{ league.slug }}/builds/{{ c.build_id }}">{{ c.build_name or "build" }}</a>{% else %}<span class="muted">none</span>{% endif %}</td>
+        <td>{{ c.owner_username }}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No characters yet.</p>
+  {% endif %}
+  <form class="panel stack" method="post" action="/l/{{ league.slug }}/group/{{ group.id }}/characters">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h3>Add character</h3>
+    <label>Name <input type="text" name="name" required></label>
+    <label>Class <input type="text" name="class_name"></label>
+    <label>Ascendancy <input type="text" name="ascendancy"></label>
+    <label>Level <input type="number" name="level" min="1" max="100"></label>
+    <label>Role
+      <select name="role">
+        {% for r in ("carry", "aurabot", "culler", "curse", "banner", "support", "flex", "solo") %}
+        <option value="{{ r }}">{{ r }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Build
+      <select name="build_id">
+        <option value="">none</option>
+        {% for b in methods_builds %}
+        <option value="{{ b.id }}">{{ b.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Add character</button>
+  </form>
+</section>
+
+{% if methods %}
+<section class="panel">
+  <h2>Role coverage</h2>
+  <form class="inline-form" method="get" action="/l/{{ league.slug }}/group/{{ group.id }}">
+    <label>Compare against method
+      <select name="method">
+        <option value="">none</option>
+        {% for m in methods %}
+        <option value="{{ m.id }}"{% if method == m.id %} selected{% endif %}>{{ m.name }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <button type="submit">Show</button>
+  </form>
+</section>
+{% endif %}
+
+{% else %}
+<h1>My groups <span class="muted">- {{ league.name }}</span></h1>
+<section class="panel">
+  {% if groups %}
+  <ul class="stack">
+    {% for g in groups %}
+    <li><a href="/l/{{ league.slug }}/group/{{ g.id }}">{{ g.name }}</a>
+      <span class="muted">({{ g.member_count }} member{{ "s" if g.member_count != 1 }})</span></li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">You are not in any group yet.</p>
+  {% endif %}
+</section>
+<section class="panel narrow">
+  <form class="stack" method="post" action="/l/{{ league.slug }}/group">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <h2>Create group</h2>
+    <label>Group name <input type="text" name="name" required></label>
+    {% if user.is_admin %}
+    <label>Add member by username <input type="text" name="member_username"></label>
+    {% endif %}
+    <button type="submit">Create</button>
+  </form>
+</section>
+{% endif %}
+{% endblock %}

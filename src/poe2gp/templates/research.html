@@ -1,0 +1,55 @@
+{% extends "base.html" %}
+{% block title %}Research - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Research</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+<div class="panel">
+  <h2>Run now</h2>
+  <form method="post" action="/l/{{ league.slug }}/research/run" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Backend
+      <select name="backend">
+        {% for b in backends %}<option value="{{ b }}">{{ b }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Mode
+      <select name="mode">
+        {% for m in modes %}<option value="{{ m }}">{{ m }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Max fetches
+      <input type="number" name="max_fetches" min="1" max="500"
+             placeholder="{{ default_fetches }}">
+    </label>
+    <button type="submit">Run now</button>
+  </form>
+  <p class="muted">Only one run can be active at a time. Backtest mode only reads sources published before the league.</p>
+</div>
+<div class="panel">
+  <h2>Runs</h2>
+  <div class="table-wrap"><table>
+    <thead>
+      <tr><th>#</th><th>Created</th><th>Mode</th><th>Backend</th><th>Trigger</th><th>Status</th>
+          <th>Fetched</th><th>Relevant</th><th>Items</th><th>New</th></tr>
+    </thead>
+    <tbody>
+    {% for r in runs %}
+      <tr>
+        <td><a href="/l/{{ league.slug }}/research/runs/{{ r.id }}">#{{ r.id }}</a></td>
+        <td>{{ r.created_at }}</td>
+        <td>{{ r.mode }}</td>
+        <td>{{ r.backend }}</td>
+        <td>{{ r.trigger }}</td>
+        <td>{{ r.status }}</td>
+        <td>{{ r.stats.fetched }}</td>
+        <td>{{ r.stats.relevant }}</td>
+        <td>{{ r.stats.items }}</td>
+        <td>{{ r.stats.new }}</td>
+      </tr>
+    {% else %}
+      <tr><td colspan="10" class="muted">No runs yet.</td></tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endblock %}

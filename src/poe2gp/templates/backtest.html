@@ -1,0 +1,75 @@
+{% extends "base.html" %}
+{% block title %}Backtest - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Backtest</h1>
+
+{% if tm_links %}
+<div class="panel">
+  <p>poe.ninja time machine:
+    {% for label, url in tm_links %}
+    <a href="{{ url }}" rel="noopener">{{ label }}</a>{% if not loop.last %} · {% endif %}
+    {% endfor %}
+  </p>
+</div>
+{% endif %}
+
+{% if error %}
+<div class="panel">
+  <p class="error">{{ error }}</p>
+</div>
+{% else %}
+<div class="panel">
+  <p class="muted">Guide/wiki pages are edited in place, so they only count at 'end'. Sources published more than 30 days before league start are ignored; up to 30 days before start count as pre-league.</p>
+  <div class="table-wrap"><table>
+    <thead>
+      <tr>
+        <th>Final rank</th>
+        <th>Type</th>
+        <th>Name</th>
+        <th>First signal</th>
+        <th>First watch</th>
+        <th>Pre-league</th>
+        <th title="Guide or wiki sources, which only count at end">Guide/wiki</th>
+        <th>Confidence</th>
+        <th>Verified sources</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.rank }}</td>
+        <td>
+          {% if row.entity_type == "method" %}
+          <a href="/l/{{ league.slug }}/methods/{{ row.entity_id }}">method</a>
+          {% else %}
+          <a href="/l/{{ league.slug }}/builds/{{ row.entity_id }}">build</a>
+          {% endif %}
+        </td>
+        <td>{{ row.name }}</td>
+        <td>
+          {% if row.first_window %}
+          <span class="badge-verified">{{ row.first_window }}</span>
+          {% else %}
+          <span class="badge-unverified">never</span>
+          {% endif %}
+        </td>
+        <td>
+          {% if row.first_watch %}
+          <span class="badge-verified">{{ row.first_watch }}</span>
+          {% else %}
+          <span class="badge-unverified">never</span>
+          {% endif %}
+        </td>
+        <td>{{ row.pre_league }}</td>
+        <td>{{ row.in_place }}</td>
+        <td>{{ "%.2f"|format(row.confidence) }}</td>
+        <td>{{ row.verified_sources }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="9" class="muted">No methods or builds yet — run research.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endif %}
+{% endblock %}

@@ -1,0 +1,16 @@
+{% extends "base.html" %}
+{% block title %}Run #{{ run.id }} - Research - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Research run #{{ run.id }}</h1>
+<p class="muted"><a href="/l/{{ league.slug }}/research">All runs</a>
+  · {{ run.mode }} · {{ run.backend }} · {{ run.trigger }} · {{ run.created_at }}</p>
+{% if active %}
+<form method="post" action="/l/{{ league.slug }}/research/runs/{{ run.id }}/cancel" class="inline-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <button type="submit">Cancel run</button>
+</form>
+{% endif %}
+<div class="panel">
+{% include "_research_events.html" %}
+</div>
+{% endblock %}

@@ -1,0 +1,239 @@
+"""Pydantic schemas for LLM extraction output (spec 4.7 stages 2 and 4)."""
+
+from __future__ import annotations
+
+import copy
+import logging
+from typing import Annotated, Any, Literal
+
+from pydantic import (
+    AfterValidator,
+    BaseModel,
+    BeforeValidator,
+    ConfigDict,
+    Field,
+    ValidationError,
+    ValidationInfo,
+)
+
+from poe2gp.research import taxonomy
+
+logger = logging.getLogger(__name__)
+
+GroupFocus = Literal["party", "mixed", "solo", "unknown"]
+Role = Literal["carry", "aurabot", "culler", "curse", "banner", "support", "flex", "solo"]
+ROLES: tuple[str, ...] = (
+    "carry",
+    "aurabot",
+    "culler",
+    "curse",
+    "banner",
+    "support",
+    "flex",
+    "solo",
+)
+
+MAX_LIST = 20
+MAX_NAME = 120
+MAX_QUOTE = 500
+MAX_TEXT = 1000
+
+
+def _trim(limit: int):
+    def inner(value: str) -> str:
+        value = value.strip()
+        return value[:limit] if len(value) > limit else value
+
+    return inner
+
+
+def _truncate_list(value: Any) -> Any:
+    if isinstance(value, list) and len(value) > MAX_LIST:
+        return value[:MAX_LIST]
+    return value
+
+
+def _lenient_list(item_cls: type[BaseModel]):
+    """Validate list items one by one and drop invalid ones (unless context strict=True).
+
+    One malformed item (missing quote, wrong type...) must not discard the whole chunk.
+    """
+
+    def inner(value: Any, info: ValidationInfo) -> Any:
+        value = _truncate_list(value)
+        if not isinstance(value, list) or (info.context or {}).get("strict"):
+            return value
+        kept: list[Any] = []
+        for raw in value:
+            if isinstance(raw, item_cls):
+                kept.append(raw)
+                continue
+            try:
+                kept.append(item_cls.model_validate(raw, context=info.context))
+            except ValidationError as exc:
+                logger.info(
+                    "dropping invalid %s item (%d errors)", item_cls.__name__, exc.error_count()
+                )
+        return kept
+
+    return inner
+
+
+def _text_or_number(value: Any) -> Any:
+    """Models write patches as numbers (0.5); keep them as text."""
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return str(value)
+    return value
+
+
+def _in_range(lo: int, hi: int, fallback: int | None):
+    def inner(value: Any) -> Any:
+        if isinstance(value, bool):
+            return fallback
+        if isinstance(value, str):
+            try:
+                value = int(value.strip())
+            except ValueError:
+                return fallback
+        if isinstance(value, float) and value.is_integer():
+            value = int(value)
+        if isinstance(value, int) and lo <= value <= hi:
+            return value
+        return fallback
+
+    return inner
+
+
+def _focus_or_unknown(value: Any) -> Any:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        return lowered if lowered in ("party", "mixed", "solo") else "unknown"
+    return "unknown"
+
+
+def _role_or_flex(value: Any) -> Any:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        return lowered if lowered in ROLES else "flex"
+    return "flex"
+
+
+def _archetype_or_other(value: Any) -> Any:
+    return taxonomy.valid_archetype(value)
+
+
+Name = Annotated[str, AfterValidator(_trim(MAX_NAME))]
+Quote = Annotated[str, AfterValidator(_trim(MAX_QUOTE))]
+Text = Annotated[str, AfterValidator(_trim(MAX_TEXT))]
+OptName = Annotated[
+    str | None,
+    BeforeValidator(_text_or_number),
+    AfterValidator(lambda v: _trim(MAX_NAME)(v) if v else v),
+]
+PartySize = Annotated[int | None, BeforeValidator(_in_range(1, 6, None))]
+OptText = Annotated[str | None, AfterValidator(lambda v: _trim(MAX_TEXT)(v) if v else v)]
+RoleName = Annotated[Role, BeforeValidator(_role_or_flex)]
+OptQuote = Annotated[str | None, AfterValidator(lambda v: _trim(MAX_QUOTE)(v) if v else v)]
+FocusName = Annotated[GroupFocus, BeforeValidator(_focus_or_unknown)]
+ArchetypeId = Annotated[str, BeforeValidator(_archetype_or_other)]
+NameList = Annotated[list[Name], BeforeValidator(_truncate_list)]
+
+
+class _Base(BaseModel):
+    model_config = ConfigDict(extra="ignore")
+
+
+class RoleSpec(_Base):
+    role: RoleName
+    count: Annotated[int, BeforeValidator(_in_range(1, 6, 1))] = Field(default=1, ge=1, le=6)
+    build_hint: OptName = None
+
+
+class MethodItem(_Base):
+    name: Name
+    archetype: ArchetypeId = Field(
+        default=taxonomy.OTHER,
+        json_schema_extra={"enum": [*taxonomy.archetype_ids(), taxonomy.OTHER]},
+    )
+    aliases: NameList = Field(default_factory=list)
+    mechanics: NameList = Field(default_factory=list)
+    party_size_min: PartySize = Field(default=None, ge=1, le=6)
+    party_size_max: PartySize = Field(default=None, ge=1, le=6)
+    roles: Annotated[list[RoleSpec], BeforeValidator(_lenient_list(RoleSpec))] = Field(
+        default_factory=list
+    )
+    atlas_setup: OptText = None
+    profit_claim: OptText = None
+    league_or_patch: OptName = None
+    group_focus: FocusName = "unknown"
+    party_evidence_quote: OptQuote = None
+    evidence_quote: Quote
+
+
+class BuildItem(_Base):
+    name: Name
+    class_name: OptName = None
+    ascendancy: OptName = None
+    main_skill: OptName = None
+    role: RoleName = "flex"
+    key_skills: NameList = Field(default_factory=list)
+    key_items: NameList = Field(default_factory=list)
+    party_notes: OptText = None
+    group_focus: FocusName = "unknown"
+    party_evidence_quote: OptQuote = None
+    evidence_quote: Quote
+
+
+class MechanicItem(_Base):
+    topic: Name
+    statement: Text
+    evidence_quote: Quote
+
+
+class DocExtraction(_Base):
+    relevant: bool
+    league_or_patch: OptName = None
+    methods: Annotated[list[MethodItem], BeforeValidator(_lenient_list(MethodItem))] = Field(
+        default_factory=list
+    )
+    builds: Annotated[list[BuildItem], BeforeValidator(_lenient_list(BuildItem))] = Field(
+        default_factory=list
+    )
+    mechanics: Annotated[list[MechanicItem], BeforeValidator(_lenient_list(MechanicItem))] = Field(
+        default_factory=list
+    )
+
+
+class SourcedExtraction(DocExtraction):
+    source_url: str
+    source_title: OptName = None
+    published_at: OptName = None
+
+
+class ExtractionList(_Base):
+    items: Annotated[list[SourcedExtraction], BeforeValidator(_lenient_list(SourcedExtraction))] = (
+        Field(default_factory=list)
+    )
+
+
+def _inline(node: Any, defs: dict[str, Any]) -> Any:
+    if isinstance(node, list):
+        return [_inline(n, defs) for n in node]
+    if not isinstance(node, dict):
+        return node
+    if "$ref" in node:
+        name = node["$ref"].rsplit("/", 1)[-1]
+        merged = {**copy.deepcopy(defs[name]), **{k: v for k, v in node.items() if k != "$ref"}}
+        return _inline(merged, defs)
+    out = {k: _inline(v, defs) for k, v in node.items() if k != "$defs"}
+    if out.get("type") == "object" and "properties" in out:
+        out["additionalProperties"] = False
+    return out
+
+
+def inline_json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Self-contained JSON schema (no $ref/$defs, additionalProperties false)."""
+    raw = model.model_json_schema()
+    defs = raw.get("$defs", {})
+    schema = _inline(raw, defs)
+    return schema  # type: ignore[no-any-return]

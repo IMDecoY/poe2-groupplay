@@ -1,0 +1,104 @@
+{% extends "base.html" %}
+{% block title %}{{ build.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% macro source_list(claims) %}
+<div class="panel">
+  <h2>Sources</h2>
+  {% if claims %}
+  <div class="stack">
+    {% for c in claims %}
+    <div>
+      {% if c.url %}
+      <a href="{{ c.url|safe_href }}">{% if c.title %}{{ c.title }}{% else %}{{ c.url }}{% endif %}</a>
+      {% else %}
+      <span class="muted">Unknown source</span>
+      {% endif %}
+      <span class="muted">{{ c.source_kind }}{% if c.published_at %} - {{ c.published_at }}{% endif %}</span>
+      {% if c.quote %}
+      <blockquote><p>&ldquo;{{ c.quote }}&rdquo;</p></blockquote>
+      {% endif %}
+      {% if c.quote_verified and c.quote_verified >= 1 %}
+      <span class="badge badge-verified">quote verified</span>
+      {% else %}
+      <span class="badge badge-unverified">unverified</span>
+      {% endif %}
+      {% if c.data.get("party_evidence_verified") %}
+      <span class="badge badge-emerging">party evidence</span>
+      {% endif %}
+    </div>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="muted">No sources recorded for this build yet.</p>
+  {% endif %}
+</div>
+{% endmacro %}
+{% block content %}
+<h1>{{ build.name }}</h1>
+<p class="muted">
+  {{ build.role }}{% if build.class_name %} - {{ build.class_name }}{% endif %}{% if build.ascendancy %} / {{ build.ascendancy }}{% endif %}
+  - {{ build.status }}{% if build.budget_tier %} - {{ build.budget_tier }} budget{% endif %}
+</p>
+<div class="panel">
+  <h2>Overview</h2>
+  {% if build.summary %}<p>{{ build.summary }}</p>{% else %}<p class="muted">No summary yet.</p>{% endif %}
+  {% if build.playstyle %}<p><strong>Playstyle:</strong> {{ build.playstyle }}</p>{% endif %}
+  <p>
+    <strong>Party size:</strong>
+    {% if build.party_size_min or build.party_size_max %}
+    {{ build.party_size_min or "?" }}-{{ build.party_size_max or "?" }} players
+    {% else %}{{ "any" }}{% endif %}
+  </p>
+  <p class="muted">Confidence {{ "%.2f"|format(build.confidence or 0) }}, group score {{ "%.2f"|format(build.group_score or 0) }}.</p>
+</div>
+<div class="panel">
+  <h2>Links</h2>
+  <div class="stack">
+    {% if ninja_url %}
+    <p><a href="{{ ninja_url }}" rel="noopener">Find players on poe.ninja</a></p>
+    {% endif %}
+    {% for tm in time_machine %}
+    <p><a href="{{ tm.url|safe_href }}" rel="noopener">{{ tm.label }}</a></p>
+    {% endfor %}
+    {% if pob %}
+    <p><a href="{{ pob }}" rel="noopener">Path of Building</a></p>
+    {% endif %}
+  </div>
+</div>
+<div class="panel">
+  <h2>Key skills</h2>
+  {% if skills %}
+  <ul>{% for s in skills %}<li>{{ s }}</li>{% endfor %}</ul>
+  {% else %}
+  <p class="muted">No skills recorded.</p>
+  {% endif %}
+</div>
+<div class="panel">
+  <h2>Items</h2>
+  {% if items %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Slot</th><th>Item</th><th>Kind</th><th>Priority</th><th>Links</th></tr></thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td>{{ item.slot or "-" }}</td>
+        <td>{{ item.item_name }}{% if item.base_type %} <span class="muted">({{ item.base_type }})</span>{% endif %}</td>
+        <td>{{ item.kind }}</td>
+        <td>{{ item.priority }}</td>
+        <td>
+          <a href="{{ item.trade_url }}" rel="noopener">trade</a>
+          -
+          <a href="{{ item.poe2db_url }}" rel="noopener">poe2db</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No items recorded.</p>
+  {% endif %}
+</div>
+{{ source_list(claims) }}
+{% if user.is_admin %}
+<p><a href="/l/{{ league.slug }}/builds/{{ build.id }}/edit">Edit</a></p>
+{% endif %}
+{% endblock %}

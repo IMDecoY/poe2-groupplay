@@ -1,0 +1,39 @@
+services:
+  app:
+    build: ..
+    read_only: true
+    tmpfs:
+      - /tmp
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - ./data:/data
+    env_file:
+      - ../.env
+    ports:
+      - "127.0.0.1:8000:8000"
+    networks:
+      - default
+      - internal
+    environment:
+      POE2GP_SEARXNG_URL: ${POE2GP_SEARXNG_URL:-http://searxng:8080}
+
+  searxng:
+    image: searxng/searxng
+    profiles:
+      - searxng
+    networks:
+      - internal
+    read_only: true
+    tmpfs:
+      - /tmp
+    volumes:
+      - ./searxng/settings.yml:/etc/searxng/settings.yml:ro
+    environment:
+      SEARXNG_SECRET: ${SEARXNG_SECRET:-}
+
+networks:
+  default: {}
+  internal:

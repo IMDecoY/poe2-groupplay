@@ -1,0 +1,69 @@
+{% extends "base.html" %}
+{% block title %}Leagues - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Leagues</h1>
+{% if message %}<p class="notice" role="status">{{ message }}</p>{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if result %}
+<div class="panel" id="copy-result">
+  <h2>Copy-forward result</h2>
+  <p>{{ result["from"] }} to {{ result["to"] }}:
+    {{ result.builds }} builds, {{ result.methods }} methods, {{ result.facts }} facts copied;
+    {{ result.skipped }} skipped.</p>
+</div>
+{% endif %}
+<div class="panel">
+  <form method="post" action="/admin/leagues/sync" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Sync now</button>
+  </form>
+  <span class="muted">Fetches poe.ninja + trade2 leagues; admin-edited fields are kept.</span>
+</div>
+<div class="panel">
+  <div class="table-wrap"><table>
+    <thead><tr><th>League</th><th>Patch</th><th>Start</th><th>End</th><th>Status</th><th></th></tr></thead>
+    <tbody>
+    {% for l in all_leagues %}
+      <tr>
+        <td>
+          <form id="edit-{{ l.slug }}" method="post" action="/admin/leagues">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <input type="hidden" name="slug" value="{{ l.slug }}">
+          </form>
+          <a href="/l/{{ l.slug }}/">{{ l.name }}</a>
+        </td>
+        <td><input form="edit-{{ l.slug }}" type="text" name="patch" value="{{ l.patch or '' }}" size="8"></td>
+        <td><input form="edit-{{ l.slug }}" type="text" name="start_at" value="{{ l.start_at or '' }}" size="20"></td>
+        <td><input form="edit-{{ l.slug }}" type="text" name="end_at" value="{{ l.end_at or '' }}" size="20"></td>
+        <td>
+          <select form="edit-{{ l.slug }}" name="status">
+            {% for s in ("current", "upcoming", "legacy") %}
+            <option value="{{ s }}"{% if l.status == s %} selected{% endif %}>{{ s }}</option>
+            {% endfor %}
+          </select>
+        </td>
+        <td><button form="edit-{{ l.slug }}" type="submit">Save</button></td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+<div class="panel">
+  <h2>Copy forward</h2>
+  <p class="muted">Clones builds, methods and facts into another league as carried-over, with confidence halved.</p>
+  <form method="post" action="/admin/leagues/copy-forward" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>From
+      <select name="from_slug">
+        {% for l in all_leagues %}<option value="{{ l.slug }}">{{ l.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>To
+      <select name="to_slug">
+        {% for l in all_leagues %}<option value="{{ l.slug }}">{{ l.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">Copy forward</button>
+  </form>
+</div>
+{% endblock %}

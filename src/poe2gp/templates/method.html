@@ -1,0 +1,103 @@
+{% extends "base.html" %}
+{% block title %}{{ method.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>
+  {{ method.name }}
+  {% if emerging %}<span class="badge-emerging">emerging</span>{% endif %}
+</h1>
+<p class="muted">
+  Status: {{ method.status }}{% if party_size != "—" %} · party {{ party_size }}{% endif %}
+</p>
+{% if method.origin_id %}
+<p class="muted">Carried over from an earlier league.</p>
+{% endif %}
+{% if can_edit %}
+<p><a href="/l/{{ league.slug }}/methods/{{ method.id }}/edit">Edit</a></p>
+{% endif %}
+
+<div class="panel">
+  <h2>Summary</h2>
+  <p>{{ method.summary or "—" }}</p>
+  {% if method.atlas_setup %}
+  <h3>Atlas setup</h3>
+  <p>{{ method.atlas_setup }}</p>
+  {% endif %}
+  <h3>Economics</h3>
+  <p>
+    Profit claim: {{ method.profit_claim or "—" }}<br>
+    Est. div/h: {{ "%.1f"|format(method.est_div_per_hour) if method.est_div_per_hour is not none else "—" }}
+  </p>
+  {% if method.mechanics %}
+  <h3>Mechanics</h3>
+  <p>
+    {% for m in method.mechanics %}
+    <a href="{{ mechanic_urls[m] }}">{{ m }}</a>{% if not loop.last %}, {% endif %}
+    {% endfor %}
+  </p>
+  {% endif %}
+</div>
+
+<div class="panel">
+  <h2>Roles</h2>
+  <div class="table-wrap"><table>
+    <thead>
+      <tr>
+        <th>Role</th>
+        <th>Count</th>
+        <th>Build hint</th>
+        <th>Build</th>
+        <th>poe.ninja</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for r in roles %}
+      <tr>
+        <td>{{ r.role.role }}</td>
+        <td>{{ r.role.count }}</td>
+        <td>{{ r.role.build_hint or "—" }}</td>
+        <td>
+          {% if r.build %}
+          <a href="/l/{{ league.slug }}/builds/{{ r.build.id }}">{{ r.build.name }}</a>
+          {% else %}—{% endif %}
+        </td>
+        <td>
+          {% if r.ninja %}
+          <a href="{{ r.ninja }}">find players on poe.ninja</a>
+          {% else %}—{% endif %}
+        </td>
+      </tr>
+      {% else %}
+      <tr><td colspan="5" class="muted">No roles recorded.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+
+<div class="panel">
+  <h2>Sources</h2>
+  {% for c in claims %}
+  <div class="stack">
+    <p>
+      {% if c.url %}
+      <a href="{{ c.url|safe_href }}">{{ c.title or c.url }}</a>
+      {% else %}
+      {{ c.title or "Untitled source" }}
+      {% endif %}
+      <span class="muted">{{ c.source_kind }}</span>
+      {% if c.published_at %}<span class="muted">{{ c.published_at[:10] }}</span>{% endif %}
+      {% if c.verified %}
+      <span class="badge-verified">verified</span>
+      {% else %}
+      <span class="badge-unverified">unverified</span>
+      {% endif %}
+      {% if c.party_evidence %}<span class="badge-emerging">party evidence</span>{% endif %}
+    </p>
+    {% if c.quote %}
+    <blockquote>{{ c.quote }}</blockquote>
+    {% endif %}
+  </div>
+  {% else %}
+  <p class="muted">No sources yet.</p>
+  {% endfor %}
+</div>
+{% endblock %}

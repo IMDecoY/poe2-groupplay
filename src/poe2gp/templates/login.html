@@ -1,0 +1,17 @@
+{% extends "base.html" %}
+{% block title %}Log in - PoE2 Group Play{% endblock %}
+{% block content %}
+<div class="panel narrow">
+  <h1>Log in</h1>
+  {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <form method="post" action="/login" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="next" value="{{ next }}">
+    <label>Username <input type="text" name="username" autocomplete="username" required autofocus></label>
+    <label>Password <input type="password" name="password" autocomplete="current-password" required></label>
+    <button type="submit">Log in</button>
+  </form>
+  <p class="muted">Access is invite-only. Ask an admin for an invite link.</p>
+</div>
+{% endblock %}

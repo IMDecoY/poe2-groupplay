@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% block title %}Users - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Users</h1>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if invite_url %}
+<div class="panel">
+  <h2>Invite created</h2>
+  <p>Send this link (valid 7 days, single use). It is shown only once.</p>
+  <p><input type="text" class="wide" readonly value="{{ invite_url }}" onclick="this.select()"></p>
+</div>
+{% endif %}
+{% if reset_url %}
+<div class="panel">
+  <h2>Password reset link for {{ reset_username }}</h2>
+  <p>Send this link (valid 24 hours, single use). It is shown only once.</p>
+  <p><input type="text" class="wide" readonly value="{{ reset_url }}" onclick="this.select()"></p>
+</div>
+{% endif %}
+<div class="panel">
+  <form method="post" action="/admin/users/invite" class="inline-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Create invite</button>
+  </form>
+</div>
+<div class="panel">
+  <div class="table-wrap"><table>
+    <thead><tr><th>User</th><th>Role</th><th>Status</th><th>Created</th><th>Actions</th></tr></thead>
+    <tbody>
+    {% for u in users %}
+      <tr>
+        <td>{{ u.username }}</td>
+        <td>{{ "admin" if u.is_admin else "member" }}</td>
+        <td>{{ "disabled" if u.disabled else "active" }}</td>
+        <td>{{ u.created_at }}</td>
+        <td>
+          {% if u.id != me.id %}
+          <form method="post" action="/admin/users/{{ u.id }}/reset" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit">Reset password</button>
+          </form>
+          <form method="post" action="/admin/users/{{ u.id }}/{{ 'enable' if u.disabled else 'disable' }}" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit">{{ "Enable" if u.disabled else "Disable" }}</button>
+          </form>
+          <form method="post" action="/admin/users/{{ u.id }}/admin" class="inline-form">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <button type="submit">{{ "Make member" if u.is_admin else "Make admin" }}</button>
+          </form>
+          {% else %}<span class="muted">(you)</span>{% endif %}
+        </td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endblock %}

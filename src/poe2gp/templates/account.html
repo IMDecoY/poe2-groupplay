@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Account - PoE2 Group Play{% endblock %}
+{% block content %}
+<div class="panel narrow">
+  <h1>Account</h1>
+  <p>Signed in as <strong>{{ account_user.username }}</strong>.</p>
+  {% if notice %}<p class="notice" role="status">{{ notice }}</p>{% endif %}
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  <h2>Change password</h2>
+  <form method="post" action="/account/password" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Current password <input type="password" name="current" autocomplete="current-password" required></label>
+    <label>New password (min. 10 characters) <input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
+    <label>Repeat new password <input type="password" name="confirm" minlength="10" autocomplete="new-password" required></label>
+    <button type="submit">Change password</button>
+  </form>
+  <p class="muted">Changing your password signs out all your other sessions.</p>
+</div>
+{% endblock %}

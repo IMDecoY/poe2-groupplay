@@ -1,0 +1,162 @@
+{
+  "league_slug": "forbiddenrites",
+  "sources": [
+    {
+      "url": "https://www.pathofexile.com/forum/view-thread/3932540",
+      "kind": "forum",
+      "title": "PoE2 0.5.0 patch notes (official)"
+    },
+    {
+      "url": "https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients",
+      "kind": "guide",
+      "title": "PoE2 Party Play Guide (Patch 0.5)"
+    },
+    {
+      "url": "https://www.poe2wiki.net/wiki/Party",
+      "kind": "wiki",
+      "title": "Party - PoE2 Wiki"
+    }
+  ],
+  "facts": [
+    {
+      "topic": "presence-stacking",
+      "statement": "Modifiers affecting Allies in your Presence of the same type no longer stack when multiple party members have them (0.5.0).",
+      "status": "verified",
+      "confidence": 0.9,
+      "source_urls": ["https://www.pathofexile.com/forum/view-thread/3932540"]
+    },
+    {
+      "topic": "atlas-shared-completion",
+      "statement": "Completion of fixed locations on the Atlas is shared with party members (0.5.0).",
+      "status": "verified",
+      "confidence": 0.9,
+      "source_urls": ["https://www.pathofexile.com/forum/view-thread/3932540"]
+    },
+    {
+      "topic": "gravebind-rarity",
+      "statement": "Gravebind gloves grant 15-20% increased Item Rarity and other rarity modifiers no longer apply to them (0.5.0).",
+      "status": "verified",
+      "confidence": 0.9,
+      "source_urls": ["https://www.pathofexile.com/forum/view-thread/3932540"]
+    },
+    {
+      "topic": "party-revive",
+      "statement": "Fallen party members can be revived quickly after the boss is defeated (0.5.0).",
+      "status": "verified",
+      "confidence": 0.8,
+      "source_urls": ["https://www.pathofexile.com/forum/view-thread/3932540"]
+    },
+    {
+      "topic": "party-iiq-iir",
+      "statement": "Each additional party member adds about +50% item quantity and +40% item rarity (single commercial source).",
+      "status": "unverified",
+      "confidence": 0.3,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "topic": "party-monster-life",
+      "statement": "Monster life scales up per party member (wiki figures may be PoE1-derived).",
+      "status": "unverified",
+      "confidence": 0.2,
+      "source_urls": ["https://www.poe2wiki.net/wiki/Party"]
+    },
+    {
+      "topic": "killer-rarity",
+      "statement": "Only the killing player's rarity applies to drops after 0.5 (single garbled source).",
+      "status": "unverified",
+      "confidence": 0.15,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    }
+  ],
+  "builds": [
+    {
+      "name": "Ritualist Aura Bot",
+      "class_name": null,
+      "ascendancy": "Ritualist",
+      "role": "aurabot",
+      "summary": "Support stacking damage auras for the carry; rated strong for 0.5 party play.",
+      "confidence": 0.3,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "name": "Banner Bot",
+      "class_name": "Warrior",
+      "ascendancy": "Mercenary/Warrior",
+      "role": "banner",
+      "summary": "Banner support keeping party buffs up.",
+      "confidence": 0.25,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "name": "Lich Support",
+      "class_name": "Witch",
+      "ascendancy": "Blood Witch",
+      "role": "support",
+      "summary": "Lich/Blood Witch support for party.",
+      "confidence": 0.25,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "name": "Drinker Pathfinder",
+      "class_name": "Ranger",
+      "ascendancy": "Pathfinder",
+      "role": "support",
+      "summary": "Flask-sharing support ('Drinker').",
+      "confidence": 0.25,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "name": "Slow Chronomancer",
+      "class_name": "Sorceress",
+      "ascendancy": "Chronomancer",
+      "role": "curse",
+      "summary": "Slow/temporal debuff support.",
+      "confidence": 0.25,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "name": "Gravebind Rarity Culler",
+      "class_name": null,
+      "ascendancy": null,
+      "role": "culler",
+      "summary": "Rarity-stacking culler; reportedly much weaker after the 0.5 Gravebind change.",
+      "confidence": 0.2,
+      "source_urls": [
+        "https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients",
+        "https://www.pathofexile.com/forum/view-thread/3932540"
+      ],
+      "items": [
+        {"item_name": "Gravebind", "kind": "unique", "priority": "core", "slot": "gloves"}
+      ]
+    }
+  ],
+  "methods": [
+    {
+      "name": "Aurabot + Carry + Culler party mapping",
+      "mechanics": ["maps"],
+      "summary": "Classic party: one carry kills, aura bots buff, a rarity culler takes the final hit.",
+      "party_size_min": 3,
+      "party_size_max": 6,
+      "roles": [
+        {"role": "carry", "count": 1},
+        {"role": "aurabot", "count": 2, "build_hint": "Ritualist Aura Bot"},
+        {"role": "culler", "count": 1, "build_hint": "Gravebind Rarity Culler"}
+      ],
+      "confidence": 0.25,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    },
+    {
+      "name": "6-Man Grand Expedition",
+      "mechanics": ["expedition"],
+      "summary": "Six-player Expedition farming reported as a meta party strategy (video title, unverified details).",
+      "party_size_min": 6,
+      "party_size_max": 6,
+      "roles": [
+        {"role": "carry", "count": 1},
+        {"role": "support", "count": 5}
+      ],
+      "confidence": 0.15,
+      "source_urls": ["https://boostmatch.gg/blog/poe-2/articles/poe2-party-play-guide-patch-05-return-of-the-ancients"]
+    }
+  ]
+}

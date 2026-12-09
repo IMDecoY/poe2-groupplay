@@ -1,0 +1,18 @@
+{% extends "base.html" %}
+{% block title %}Reset password - PoE2 Group Play{% endblock %}
+{% block content %}
+<div class="panel narrow">
+  <h1>Reset password</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if valid %}
+  <form method="post" action="/reset/{{ token|urlencode }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>New password (min. 10 characters) <input type="password" name="password" minlength="10" autocomplete="new-password" required autofocus></label>
+    <label>Repeat new password <input type="password" name="confirm" minlength="10" autocomplete="new-password" required></label>
+    <button type="submit">Set password</button>
+  </form>
+  {% else %}
+  <p>This reset link is invalid or expired. Ask an admin for a new one.</p>
+  {% endif %}
+</div>
+{% endblock %}

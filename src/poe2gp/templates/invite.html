@@ -1,0 +1,19 @@
+{% extends "base.html" %}
+{% block title %}Join - PoE2 Group Play{% endblock %}
+{% block content %}
+<div class="panel narrow">
+  <h1>Create your account</h1>
+  {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+  {% if valid %}
+  <form method="post" action="/invite/{{ code|urlencode }}" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Username <input type="text" name="username" value="{{ username }}" minlength="3" maxlength="32" pattern="[A-Za-z0-9_\-]+" autocomplete="username" required autofocus></label>
+    <label>Password (min. 10 characters) <input type="password" name="password" minlength="10" autocomplete="new-password" required></label>
+    <label>Repeat password <input type="password" name="confirm" minlength="10" autocomplete="new-password" required></label>
+    <button type="submit">Register</button>
+  </form>
+  {% else %}
+  <p>Ask an admin for a new invite.</p>
+  {% endif %}
+</div>
+{% endblock %}

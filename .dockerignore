@@ -1,0 +1,15 @@
+.git
+.venv
+__pycache__
+*.pyc
+.pytest_cache
+.ruff_cache
+data
+tests
+docs
+scripts
+deploy
+Makefile
+.env
+.env.example
+uv.lock.bak

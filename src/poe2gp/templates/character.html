@@ -1,0 +1,78 @@
+{% extends "base.html" %}
+{% block title %}{{ char.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>{{ char.name }} <span class="muted">- {{ league.name }}</span></h1>
+<p class="muted">
+  Player: {{ char.owner_username }}
+  {% if char.class_name %} · {{ char.class_name }}{% endif %}
+  {% if char.ascendancy %} / {{ char.ascendancy }}{% endif %}
+  {% if char.level is not none %} · Level {{ char.level }}{% endif %}
+  · Role: {{ char.role }}
+  {% if char.build_id %}
+  · Build: <a href="/l/{{ league.slug }}/builds/{{ char.build_id }}">{{ char.build_name or "build" }}</a>
+  {% endif %}
+</p>
+
+<section class="panel">
+  <h2>Edit character</h2>
+  <form class="stack" method="post" action="/l/{{ league.slug }}/characters/{{ char.id }}">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name <input type="text" name="name" value="{{ char.name }}" required></label>
+    <label>Class <input type="text" name="class_name" value="{{ char.class_name or '' }}"></label>
+    <label>Ascendancy <input type="text" name="ascendancy" value="{{ char.ascendancy or '' }}"></label>
+    <label>Level <input type="number" name="level" min="1" max="100" value="{{ char.level if char.level is not none else '' }}"></label>
+    <label>Role
+      <select name="role">
+        {% for r in roles %}<option value="{{ r }}"{% if r == char.role %} selected{% endif %}>{{ r }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Build
+      <select name="build_id">
+        <option value="">(none)</option>
+        {% for b in builds %}<option value="{{ b.id }}"{% if b.id == char.build_id %} selected{% endif %}>{{ b.name }}</option>{% endfor %}
+      </select>
+    </label>
+    <button type="submit">Save</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Gear checklist</h2>
+  {% if items %}
+  <div class="table-wrap"><table>
+    <thead>
+      <tr><th>Have</th><th>Item</th><th>Slot</th><th>Priority</th><th>Links</th></tr>
+    </thead>
+    <tbody>
+      {% for item in items %}
+      <tr>
+        <td>
+          <form class="inline-form" method="post"
+                action="/l/{{ league.slug }}/characters/{{ char.id }}/gear/{{ item.build_item_id }}">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label>
+              <input type="checkbox" name="have" value="{{ 0 if item.have else 1 }}"
+                     {% if item.have %}checked{% endif %}
+                     hx-post="/l/{{ league.slug }}/characters/{{ char.id }}/gear/{{ item.build_item_id }}"
+                     hx-swap="outerHTML"
+                     hx-vals='{"have": "{{ 0 if item.have else 1 }}"}'>
+              <span class="visually-hidden">have {{ item.item_name }}</span>
+            </label>
+          </form>
+        </td>
+        <td>{{ item.item_name }}{% if item.item_note %} <span class="muted">({{ item.item_note }})</span>{% endif %}</td>
+        <td>{{ item.slot or "" }}</td>
+        <td><span class="badge-{{ 'verified' if item.priority == 'core' else 'unverified' }}">{{ item.priority }}</span></td>
+        <td>
+          <a href="{{ item.trade_url }}" rel="noopener">trade</a> ·
+          <a href="{{ item.poe2db_url }}" rel="noopener">poe2db</a>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No build assigned — nothing to track yet.</p>
+  {% endif %}
+</section>
+{% endblock %}

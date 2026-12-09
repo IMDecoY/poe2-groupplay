@@ -1,0 +1,465 @@
+from __future__ import annotations
+
+import logging
+from collections.abc import Callable, Sequence
+from datetime import UTC, date, datetime
+from typing import TYPE_CHECKING, Any, Protocol
+from urllib.parse import quote_plus, urlsplit
+
+import httpx
+
+from poe2gp.research._http import HostBlocks, RobotsGuard, Throttle, user_agent
+from poe2gp.research.errors import RedditApiError
+from poe2gp.research.types import SearchResult
+from poe2gp.research.urls import canonical_url, classify_kind
+
+if TYPE_CHECKING:
+    from poe2gp.research.reddit_api import RedditApi
+
+logger = logging.getLogger(__name__)
+
+DEFAULT_SUBS = ("PathOfExile2", "pathofexile")
+_REDDIT_WINDOWS = {"day": "day", "week": "week", "month": "month", "year": "year"}
+_BLOCK_STATUSES = frozenset({301, 302, 303, 307, 308, 401, 403, 429})
+# YouTube search page sorted by upload date (yt-dlp's `ytsearchdate` prefix no longer exists).
+_YT_SEARCH_URL = "https://www.youtube.com/results?search_query={q}&sp=CAI%253D"
+
+
+class SearchSource(Protocol):
+    """`after`/`before` (YYYY-MM-DD) are only passed for date-targeted (backtest) queries."""
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        time_range: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> list[SearchResult]: ...
+
+
+def _iso_from_epoch(value: Any) -> str | None:
+    try:
+        return datetime.fromtimestamp(float(value), tz=UTC).isoformat()
+    except (TypeError, ValueError, OverflowError, OSError):
+        return None
+
+
+def _iso_from_yyyymmdd(value: Any) -> str | None:
+    if isinstance(value, str) and len(value) == 8 and value.isdigit():
+        return f"{value[:4]}-{value[4:6]}-{value[6:]}"
+    return None
+
+
+def _has_host(url: str) -> bool:
+    try:
+        return bool(urlsplit(url).hostname)
+    except ValueError:
+        return False
+
+
+# Engines whose queries honour `after:YYYY-MM-DD before:YYYY-MM-DD` (checked against /config).
+DATE_ENGINES = ("google",)
+
+
+class SearxngSearch:
+    def __init__(self, client: httpx.Client, base_url: str, *, timeout: float = 30.0) -> None:
+        self._client = client
+        self._base = base_url.rstrip("/")
+        self._timeout = timeout
+        self._date_engines: list[str] | None = None
+
+    def date_engines(self) -> list[str]:
+        """Enabled SearXNG engines that understand date operators (cached; [] if unknown)."""
+        if self._date_engines is None:
+            enabled: list[str] = []
+            try:
+                resp = self._client.get(f"{self._base}/config", timeout=self._timeout)
+                resp.raise_for_status()
+                names = {
+                    str(e.get("name", "")).lower()
+                    for e in resp.json().get("engines", [])
+                    if isinstance(e, dict) and e.get("enabled", True)
+                }
+                enabled = [e for e in DATE_ENGINES if e in names]
+            except (httpx.HTTPError, ValueError, AttributeError) as exc:
+                logger.warning("SearXNG /config unavailable (%s); no date-pinned search", exc)
+            self._date_engines = enabled
+            if not enabled:
+                logger.warning("no date-capable SearXNG engine enabled; results are date-filtered")
+        return self._date_engines
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        time_range: str | None = None,
+        categories: str = "general",
+        after: str | None = None,
+        before: str | None = None,
+    ) -> list[SearchResult]:
+        pinned = False
+        if (after or before) and categories == "general":
+            engines = self.date_engines()
+            if engines:
+                pinned = True
+                operators = " ".join(
+                    x
+                    for x in (
+                        f"after:{after}" if after else "",
+                        f"before:{before}" if before else "",
+                    )
+                    if x
+                )
+                query = f"{query} {operators}"
+            elif after:
+                # no engine honours date operators: bias the query towards that month instead
+                try:
+                    query = f"{query} {datetime.strptime(after, '%Y-%m-%d'):%B %Y}"
+                except ValueError:
+                    pass
+        params = {"q": query, "format": "json", "categories": categories, "language": "en"}
+        if pinned:
+            params["engines"] = ",".join(self.date_engines())
+        if time_range:
+            params["time_range"] = time_range
+        try:
+            resp = self._client.get(f"{self._base}/search", params=params, timeout=self._timeout)
+            resp.raise_for_status()
+            data = resp.json()
+        except (httpx.HTTPError, ValueError) as exc:
+            logger.warning("SearXNG search failed for %r: %s", query, exc)
+            return []
+        out: list[SearchResult] = []
+        for item in data.get("results", []):
+            raw_url = item.get("url")
+            if not isinstance(raw_url, str) or not _has_host(raw_url):
+                continue  # SearXNG occasionally emits host-less/malformed links (http:///go/...)
+            engines = item.get("engines") or []
+            out.append(
+                SearchResult(
+                    url=canonical_url(raw_url),
+                    title=(item.get("title") or "").strip(),
+                    snippet=(item.get("content") or "").strip(),
+                    published_at=item.get("publishedDate") or None,
+                    kind=classify_kind(raw_url),
+                    engine=item.get("engine") or (engines[0] if engines else "searxng"),
+                    extra={
+                        "engines": engines,
+                        "category": item.get("category"),
+                        "length": item.get("length"),
+                        "date_pinned": pinned,
+                        "author": item.get("author") or None,
+                    },
+                )
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+
+def _api_plans(time_range: str | None, after: str | None, today: date) -> list[tuple[str, str]]:
+    """(sort, t) pairs for the Reddit API. Windowed (backtest) queries use sort=new with a `t`
+    reaching back to the window start, plus top/year; the pipeline's date gate drops the rest."""
+    if not after:
+        return [("new", _REDDIT_WINDOWS.get(time_range or "month", "month"))]
+    try:
+        age = (today - date.fromisoformat(after[:10])).days
+    except ValueError:
+        return [("new", "all"), ("top", "year")]
+    for limit_days, t in ((1, "day"), (7, "week"), (31, "month"), (366, "year")):
+        if age <= limit_days:
+            return [("new", t), ("top", "year")]
+    return [("new", "all"), ("top", "all")]
+
+
+class RedditSearch:
+    """Reddit Data API search when configured (primary); else old.reddit.com JSON (best effort)
+    with a SearXNG `site:` fallback."""
+
+    def __init__(
+        self,
+        client: httpx.Client,
+        searxng: SearxngSearch | None = None,
+        *,
+        contact: str = "",
+        subs: Sequence[str] = DEFAULT_SUBS,
+        throttle: Throttle | None = None,
+        base_url: str = "https://old.reddit.com",
+        timeout: float = 15.0,
+        robots: RobotsGuard | None = None,
+        host_blocks: HostBlocks | None = None,
+        api: RedditApi | None = None,
+        today: Callable[[], date] = lambda: datetime.now(UTC).date(),
+    ) -> None:
+        self._api = api
+        self._today = today
+        self._client = client
+        self._searxng = searxng
+        self._subs = tuple(subs)
+        self._throttle = throttle or Throttle(2.0)
+        self._base = base_url.rstrip("/")
+        self._ua = user_agent(contact)
+        self._timeout = timeout
+        self._blocked = False
+        self._robots = robots or RobotsGuard(client, self._ua, self._throttle, timeout=timeout)
+        self._host_blocks = host_blocks or HostBlocks()
+        self._host = urlsplit(self._base).netloc
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        time_range: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> list[SearchResult]:
+        window = "all" if (after or before) else _REDDIT_WINDOWS.get(time_range or "month", "month")
+        results: list[SearchResult] = []
+        # once reddit blocked us (or robots.txt forbids the API), stay on the fallback
+        direct_ok = not (self._blocked or self._host_blocks.is_blocked(self._host))
+        api_ok = self._api is not None
+        for sub in self._subs:
+            found: list[SearchResult] | None = None
+            if api_ok:
+                found = self._via_api(sub, query, limit, time_range, after)
+                if found is None:
+                    api_ok = False  # failed: no more API calls in this search
+            if found is None and direct_ok:
+                found = self._direct(sub, query, window, limit)
+                if found is None:
+                    direct_ok = False  # blocked: don't keep hammering reddit this call
+            if found is None:
+                found = self._fallback(sub, query, limit, time_range, after, before)
+            results.extend(found)
+        seen: set[str] = set()
+        deduped = []
+        for r in results:
+            if r.url not in seen:
+                seen.add(r.url)
+                deduped.append(r)
+        return deduped
+
+    def _via_api(
+        self, sub: str, query: str, limit: int, time_range: str | None, after: str | None
+    ) -> list[SearchResult] | None:
+        """None = the API failed (logged); the caller uses the old chain."""
+        assert self._api is not None
+        found: list[SearchResult] = []
+        # windowed (backtest) queries: ask for a full page, the date gate filters afterwards
+        api_limit = 100 if after else limit
+        try:
+            for sort, t in _api_plans(time_range, after, self._today()):
+                found.extend(self._api.search(sub, query, sort=sort, t=t, limit=api_limit))
+        except (RedditApiError, httpx.HTTPError) as exc:
+            logger.warning(
+                "Reddit API search failed for r/%s (%s); using the fallback chain", sub, exc
+            )
+            return None
+        return found
+
+    def _direct(self, sub: str, query: str, window: str, limit: int) -> list[SearchResult] | None:
+        api_url = f"{self._base}/r/{sub}/search.json"
+        if not self._robots.allowed(api_url):
+            self._blocked = True
+            logger.info("robots.txt forbids Reddit search; using the SearXNG fallback")
+            return None
+        self._throttle.wait(self._host)
+        params = {"q": query, "restrict_sr": "1", "sort": "new", "t": window, "limit": str(limit)}
+        try:
+            resp = self._client.get(
+                api_url,
+                params=params,
+                headers={"User-Agent": self._ua},
+                timeout=self._timeout,
+            )
+        except httpx.HTTPError as exc:
+            logger.warning("Reddit search network error for r/%s: %s", sub, exc)
+            return None
+        if resp.status_code in _BLOCK_STATUSES:
+            self._blocked = True
+            self._host_blocks.add(self._host)
+            logger.warning(
+                "Reddit search blocked (HTTP %s) for r/%s; using the SearXNG fallback from now on",
+                resp.status_code,
+                sub,
+            )
+            return None
+        if resp.status_code != 200:
+            logger.warning("Reddit search HTTP %s for r/%s", resp.status_code, sub)
+            return None
+        try:
+            children = resp.json()["data"]["children"]
+        except (ValueError, KeyError, TypeError):
+            logger.warning("Reddit search returned unparseable body for r/%s", sub)
+            return None
+        out: list[SearchResult] = []
+        for child in children:
+            d = child.get("data", {}) if isinstance(child, dict) else {}
+            permalink = d.get("permalink")
+            if not permalink:
+                continue
+            out.append(
+                SearchResult(
+                    url=canonical_url(f"https://www.reddit.com{permalink}"),
+                    title=(d.get("title") or "").strip(),
+                    snippet=(d.get("selftext") or "").strip()[:500],
+                    published_at=_iso_from_epoch(d.get("created_utc")),
+                    kind="reddit",
+                    engine="reddit",
+                    extra={
+                        "subreddit": d.get("subreddit") or sub,
+                        "score": d.get("score"),
+                        "num_comments": d.get("num_comments"),
+                        "author": d.get("author"),
+                    },
+                )
+            )
+            if len(out) >= limit:
+                break
+        return out
+
+    def _fallback(
+        self,
+        sub: str,
+        query: str,
+        limit: int,
+        time_range: str | None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> list[SearchResult]:
+        if self._searxng is None:
+            return []
+        found = self._searxng.search(
+            f"site:reddit.com/r/{sub} {query}",
+            limit=limit,
+            time_range=time_range,
+            after=after,
+            before=before,
+        )
+        for r in found:
+            r.extra["fallback"] = "searxng"
+        return found
+
+
+def _default_ytdlp_search(query: str, limit: int, *, by_date: bool = True) -> list[dict[str, Any]]:
+    import yt_dlp
+    from yt_dlp.utils import YoutubeDLError
+
+    opts = {
+        "quiet": True,
+        "no_warnings": True,
+        "skip_download": True,
+        "extract_flat": True,
+        "playlistend": limit,
+    }
+    url = _YT_SEARCH_URL.format(q=quote_plus(query))
+    if not by_date:  # historical research: relevance order, the upload date is filtered later
+        url = url.split("&sp=")[0]
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(url, download=False)
+    except YoutubeDLError as exc:
+        logger.warning("yt-dlp search failed for %r: %s", query, exc)
+        return []
+    return list((info or {}).get("entries") or [])
+
+
+def _default_ytdlp_info(url: str) -> dict[str, Any]:
+    """Full (non-flat) metadata of one video, for its upload date. No download."""
+    import yt_dlp
+    from yt_dlp.utils import YoutubeDLError
+
+    opts = {"quiet": True, "no_warnings": True, "skip_download": True, "noplaylist": True}
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            return dict(ydl.extract_info(url, download=False) or {})
+    except YoutubeDLError as exc:
+        logger.info("yt-dlp metadata failed for %s: %s", url, exc)
+        return {}
+
+
+def _entry_date(entry: dict[str, Any]) -> str | None:
+    return _iso_from_yyyymmdd(entry.get("upload_date")) or _iso_from_epoch(
+        entry.get("timestamp") or entry.get("release_timestamp")
+    )
+
+
+def _day_in_range(published: str | None, after: str | None, before: str | None) -> bool:
+    """Day-level check of an ISO date against [after, before] (False when undated)."""
+    day = (published or "")[:10]
+    if len(day) != 10:
+        return False
+    return (not after or day >= after) and (not before or day <= before)
+
+
+class YoutubeSearch:
+    """yt-dlp YouTube search. With `after`/`before`, only videos uploaded inside that range are
+    kept: flat search entries usually lack the upload date, so up to `max_probe` candidates per
+    query get one metadata lookup each."""
+
+    def __init__(
+        self,
+        search_fn: Callable[[str, int], list[dict[str, Any]]] | None = None,
+        info_fn: Callable[[str], dict[str, Any]] | None = None,
+        *,
+        max_probe: int = 15,
+    ) -> None:
+        self._search_fn = search_fn
+        self._info_fn = info_fn or _default_ytdlp_info
+        self._max_probe = max_probe
+
+    def search(
+        self,
+        query: str,
+        *,
+        limit: int = 10,
+        time_range: str | None = None,
+        after: str | None = None,
+        before: str | None = None,
+    ) -> list[SearchResult]:
+        windowed = bool(after or before)
+        out: list[SearchResult] = []
+        probes = 0
+        n = min(limit * 4, 40) if windowed else limit
+        entries = (
+            self._search_fn(query, n)
+            if self._search_fn is not None
+            else _default_ytdlp_search(query, n, by_date=not windowed)
+        )
+        for entry in entries:
+            vid = entry.get("id")
+            url = (
+                entry.get("webpage_url")
+                or entry.get("url")
+                or (f"https://www.youtube.com/watch?v={vid}" if vid else None)
+            )
+            if not url:
+                continue
+            published = _entry_date(entry)
+            if windowed and published is None and probes < self._max_probe:
+                probes += 1
+                published = _entry_date(self._info_fn(url))
+            if windowed and not _day_in_range(published, after, before):
+                continue  # outside the window, or no upload date we can trust
+            out.append(
+                SearchResult(
+                    url=canonical_url(url),
+                    title=(entry.get("title") or "").strip(),
+                    snippet=(entry.get("description") or "").strip(),
+                    published_at=published,
+                    kind="youtube",
+                    engine="yt-dlp",
+                    extra={
+                        "channel": entry.get("channel") or entry.get("uploader"),
+                        "duration": entry.get("duration"),
+                        "view_count": entry.get("view_count"),
+                    },
+                )
+            )
+            if len(out) >= limit:
+                break
+        return out

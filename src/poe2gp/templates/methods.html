@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Methods - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Farming methods</h1>
+
+<form method="get" action="/l/{{ league.slug }}/methods" class="panel" aria-label="Filter methods">
+  <div class="stack">
+    <label>Group focus
+      <select name="group_only">
+        <option value="1"{% if group_only %} selected{% endif %}>group-focused only</option>
+        <option value="0"{% if not group_only %} selected{% endif %}>all methods</option>
+      </select>
+    </label>
+    <label>Status
+      <select name="status">
+        <option value="">any</option>
+        {% for s in statuses %}
+        <option value="{{ s }}"{% if status == s %} selected{% endif %}>{{ s }}</option>
+        {% endfor %}
+      </select>
+    </label>
+    <label>Mechanic
+      <input type="text" name="mechanic" value="{{ mechanic }}" class="wide" placeholder="e.g. delirium">
+    </label>
+    <div><button type="submit">Filter</button></div>
+  </div>
+</form>
+
+<div class="panel">
+  <div class="table-wrap"><table>
+    <thead>
+      <tr>
+        <th>Rank</th>
+        <th>Name</th>
+        <th>Group</th>
+        <th>Confidence</th>
+        <th>Roles</th>
+        <th>Party size</th>
+        <th>First seen</th>
+      </tr>
+    </thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.rank }}</td>
+        <td>
+          <a href="/l/{{ league.slug }}/methods/{{ row.entity.id }}">{{ row.entity.name }}</a>
+          {% if row.emerging %}<span class="badge-emerging">emerging</span>{% endif %}
+        </td>
+        <td>
+          {% if (row.entity.group_score or 0) >= 0.2 %}
+          <span class="badge-verified">{{ "%.2f"|format(row.entity.group_score or 0) }}</span>
+          {% else %}
+          <span class="badge-unverified">{{ "%.2f"|format(row.entity.group_score or 0) }}</span>
+          {% endif %}
+        </td>
+        <td>
+          {{ "%.2f"|format(row.entity.confidence or 0) }}
+          <meter min="0" max="1" low="0.33" high="0.66" optimum="1" value="{{ row.entity.confidence or 0 }}"></meter>
+        </td>
+        <td>{{ row.roles or "—" }}</td>
+        <td>{{ row.party_size }}</td>
+        <td>{{ row.first_seen or "—" }}</td>
+      </tr>
+      {% else %}
+      <tr><td colspan="7" class="muted">No methods yet — run research.</td></tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+</div>
+{% endblock %}

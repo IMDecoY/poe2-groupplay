@@ -1,0 +1,280 @@
+from __future__ import annotations
+
+import sqlite3
+from datetime import UTC
+
+from poe2gp import kb
+from poe2gp.research.errors import ExtractionError
+from poe2gp.research.merge import ContradictAnswer, Merger, SameAnswer
+
+from .helpers import FakeLlm, add_source, item, league_id
+
+Q1 = "We run a Ritualist Aurabot with a Gravebind carry"
+NOW = "2026-06-01T12:00:00Z"
+
+
+def _merger(conn: sqlite3.Connection, llm: FakeLlm | None = None) -> Merger:
+    return Merger(conn, league_id(conn), None, llm, now=NOW)
+
+
+def _claims(conn: sqlite3.Connection, etype: str, eid: int) -> list[dict]:
+    return kb.claims_for(conn, etype, eid)
+
+
+def test_merge_creates_entities_and_aliases(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    m = _merger(conn)
+    src = add_source(conn, "https://r/1", published="2026-05-20T10:00:00Z")
+    stats = m.merge_document(
+        [
+            item(
+                "method", "Ritualist Aurabot Duo", Q1, aliases=["RAB duo"],
+                mechanics=["Breach", "Delirium"], party_size_min=2, party_size_max=2,
+                atlas_setup="Breach + delirium", profit_claim="5 div/h",
+                roles=[{"role": "aurabot", "count": 1, "build_hint": "Ritualist Aurabot"},
+                       {"role": "carry", "count": 1, "build_hint": None}],
+            ),
+            item("build", "Ritualist Aurabot", Q1, role="aurabot", class_name="Witch",
+                 key_skills=["Presence", "Banner"], key_items=["Gravebind"]),
+            item("mechanic", "Rarity in party", "rarity is not shared",
+                 statement="Rarity is not shared"),
+        ],
+        src,
+        "2026-05-20T10:00:00Z",
+    )  # fmt: skip
+    assert stats.items == 3 and stats.claims == 3
+    assert {t: len(v) for t, v in stats.new.items()} == {"method": 1, "build": 1, "mechanic": 1}
+    mid = next(iter(stats.new["method"]))
+    method = kb.get_method(conn, mid)
+    assert method["created_by"] == "research" and method["status"] == "active"
+    assert method["first_seen_at"] == "2026-05-20T10:00:00Z"
+    assert method["mechanics"] == ["Breach", "Delirium"]
+    assert {r["role"] for r in method["roles"]} == {"aurabot", "carry"}
+    aurabot_role = next(r for r in method["roles"] if r["role"] == "aurabot")
+    assert aurabot_role["build_id"] == next(iter(stats.new["build"]))  # linked to the build
+    assert kb.find_by_alias(conn, lid, "method", "rab duo") == mid
+    assert kb.find_by_alias(conn, lid, "method", "Ritualist  Aurabot-Duo") == mid
+    build = kb.get_build(conn, next(iter(stats.new["build"])))
+    assert [s["skill_name"] for s in build["skills"]] == ["Presence", "Banner"]
+    assert [i["item_name"] for i in build["items"]] == ["Gravebind"]
+    claim = _claims(conn, "method", mid)[0]
+    assert claim["quote"] == Q1 and claim["quote_verified"] == 1.0
+    assert claim["data"]["name"] == "Ritualist Aurabot Duo"
+
+
+def test_merge_existing_locked(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    locked = kb.create_method(
+        conn, lid, name="Ritualist Aurabot", summary="manual text", locked=1,
+        atlas_setup=None, created_by="user",
+    )  # fmt: skip
+    kb.add_alias(conn, lid, "method", locked, "Ritualist Aurabot")
+    loose = kb.create_method(
+        conn, lid, name="Breach Carry", atlas_setup="keep me", mechanics_json=["Breach"],
+        created_by="user",
+    )  # fmt: skip
+    kb.add_alias(conn, lid, "method", loose, "Breach Carry")
+    kb.set_method_roles(conn, loose, [{"role": "carry", "count": 1}])
+    src = add_source(conn, "https://r/2")
+    m = _merger(conn)
+    # fuzzy hit (ratio .97) on the locked method: claim only, fields unchanged
+    stats = m.merge_document(
+        [item("method", "Ritualist Aura-bot", Q1, atlas_setup="NEW", profit_claim="NEW",
+              party_size_min=2, mechanics=["Ritual"], roles=[{"role": "support", "count": 2}])],
+        src, None,
+    )  # fmt: skip
+    assert stats.new == {} and stats.updated == {"method": {locked}}
+    row = kb.get_method(conn, locked)
+    assert row["summary"] == "manual text" and row["atlas_setup"] is None
+    assert row["profit_claim"] is None and row["party_size_min"] is None
+    assert row["mechanics"] == [] and row["roles"] == []
+    assert len(_claims(conn, "method", locked)) == 1
+    assert kb.find_by_alias(conn, lid, "method", "Ritualist Aura-bot") == locked
+
+    # unlocked: fill empties only, union lists
+    stats = m.merge_document(
+        [item("method", "breach carry", Q1, atlas_setup="OTHER", profit_claim="3 div/h",
+              mechanics=["breach", "Delirium"], roles=[{"role": "carry", "count": 2},
+                                                          {"role": "aurabot", "count": 1}])],
+        src, None,
+    )  # fmt: skip
+    row = kb.get_method(conn, loose)
+    assert stats.updated == {"method": {loose}}
+    assert row["atlas_setup"] == "keep me" and row["profit_claim"] == "3 div/h"
+    assert row["mechanics"] == ["Breach", "Delirium"]
+    assert {(r["role"], r["count"]) for r in row["roles"]} == {("carry", 2), ("aurabot", 1)}
+    # the very same claim twice is not duplicated
+    m.merge_document([item("method", "breach carry", Q1)], src, None)
+    assert len(_claims(conn, "method", loose)) == 1
+
+
+def test_fuzzy_and_adjudication(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    base = kb.create_method(conn, lid, name="Delirium Party Farm")
+    kb.add_alias(conn, lid, "method", base, "Delirium Party Farm")
+    src = add_source(conn, "https://r/3")
+
+    # ratio >= .88 -> same entity, no LLM call
+    llm = FakeLlm(lambda cls, user: SameAnswer(same=False))
+    m = _merger(conn, llm)
+    assert m.match("method", ["Delirium Party Farmin"]) == base
+    assert llm.calls == []
+
+    # .75-.88 -> adjudicated by the LLM
+    name = "Delirium Party Farming Setup"
+    yes = FakeLlm(lambda cls, user: SameAnswer(same=True))
+    assert _merger(conn, yes).match("method", [name]) == base
+    assert yes.count("SameAnswer") == 1 and name in yes.calls[0][1]
+
+    no = FakeLlm(lambda cls, user: SameAnswer(same=False))
+    assert _merger(conn, no).match("method", [name]) is None
+
+    # LLM error or no LLM at all -> default "different"
+    boom = FakeLlm(lambda cls, user: ExtractionError("nope"))
+    assert _merger(conn, boom).match("method", [name]) is None
+    assert _merger(conn, None).match("method", [name]) is None
+
+    # below .75 -> new entity without asking
+    far = FakeLlm(lambda cls, user: SameAnswer(same=True))
+    assert _merger(conn, far).match("method", ["Totally Different Thing"]) is None
+    assert far.calls == []
+
+    # call gate (budget) blocks adjudication
+    gated = Merger(conn, lid, None, yes, now=NOW, call_gate=lambda: False)
+    assert gated.match("method", [name]) is None
+
+    # end to end: "different" creates a second method
+    _merger(conn, no).merge_document([item("method", name, Q1)], src, None)
+    assert len(kb.list_methods(conn, lid)) == 2
+    # word order does not matter
+    assert _merger(conn).match("method", ["Party Farm Delirium"]) == base
+
+
+def _fact(
+    conn: sqlite3.Connection, merger: Merger, src: int, statement: str, quote: str, verified=1.0
+):
+    stats = merger.merge_document(
+        [item("mechanic", "Rarity in party", quote, verified, statement=statement)], src, None
+    )
+    (ids,) = (stats.new or stats.updated).values()
+    return next(iter(ids))
+
+
+def _status(conn: sqlite3.Connection, fid: int) -> str:
+    return conn.execute("SELECT status FROM mechanics_facts WHERE id = ?", (fid,)).fetchone()[0]
+
+
+def test_contradiction(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    s1 = add_source(conn, "https://a/1", "reddit")
+    s2 = add_source(conn, "https://b/2", "youtube")
+    llm = FakeLlm(lambda cls, user: ContradictAnswer(contradict=True))
+    m = _merger(conn, llm)
+    f1 = _fact(conn, m, s1, "Item rarity is shared with the whole party", "rarity is shared")
+    assert _status(conn, f1) == "unverified" and llm.calls == []
+    f2 = _fact(conn, m, s2, "Item rarity is not shared with the party", "rarity is not shared")
+    assert f2 != f1
+    assert _status(conn, f1) == "contradicted" and _status(conn, f2) == "contradicted"
+    assert llm.count("ContradictAnswer") == 1
+    assert len(kb.list_facts(conn, lid)) == 2
+
+    # the LLM only gets asked when both quotes are verified
+    other = conn.execute("SELECT id FROM leagues WHERE slug = 'standard'").fetchone()[0]
+    m2 = Merger(conn, other, None, llm, now=NOW)
+    a = m2.merge_document(
+        [item("mechanic", "Loot", "q1 quote", 1.0, statement="Loot is shared")], s1, None
+    )
+    b = m2.merge_document(
+        [item("mechanic", "Loot", "q2 quote", 0.0, statement="Loot is not shared")], s2, None
+    )
+    assert llm.count("ContradictAnswer") == 1  # unchanged
+    ids = {i for s in (a, b) for v in s.new.values() for i in v}
+    assert {_status(conn, i) for i in ids} == {"unverified"}
+
+    # a "no contradiction" answer leaves both unverified
+    llm_no = FakeLlm(lambda cls, user: ContradictAnswer(contradict=False))
+    m3 = Merger(conn, other, None, llm_no, now=NOW)
+    c = m3.merge_document(
+        [item("mechanic", "Loot", "q3 quote", 1.0, statement="Loot is not shared at all")], s2, None
+    )
+    assert {_status(conn, i) for v in c.new.values() for i in v} == {"unverified"}
+
+
+def test_two_verified_sources_verify_fact(conn: sqlite3.Connection) -> None:
+    s1, s2, s3 = (add_source(conn, f"https://v/{i}") for i in (1, 2, 3))
+    m = _merger(conn)
+    f = _fact(conn, m, s1, "Rarity is not shared with the party", "quote one")
+    assert _status(conn, f) == "unverified"
+    # same statement from the same source again does not count twice
+    assert _fact(conn, m, s1, "Rarity is not shared with the party", "quote one again") == f
+    assert _status(conn, f) == "unverified"
+    # an unverified quote from another source does not count either
+    assert _fact(conn, m, s2, "Rarity is not shared with the party.", "fabricated", 0.0) == f
+    assert _status(conn, f) == "unverified"
+    assert _fact(conn, m, s3, "rarity is not shared with the party", "quote three") == f
+    assert _status(conn, f) == "verified"
+    # locked facts keep their status
+    locked = kb.create_fact(conn, league_id(conn), topic="Locked topic", statement="X works")
+    conn.execute("UPDATE mechanics_facts SET locked = 1 WHERE id = ?", (locked,))
+    for s, q in ((s1, "a quote a"), (s2, "a quote b")):
+        m.merge_document([item("mechanic", "Locked topic", q, statement="X works")], s, None)
+    assert _status(conn, locked) == "unverified"
+    assert len(_claims(conn, "mechanic", locked)) == 2
+
+
+def test_role_build_link(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    src = add_source(conn, "https://r/9")
+    m = _merger(conn)
+    # hint arrives before the build exists -> unlinked
+    stats = m.merge_document(
+        [item("method", "Duo Farm", Q1,
+              roles=[{"role": "aurabot", "count": 1, "build_hint": "Ritualist Aurabot"},
+                     {"role": "carry", "count": 1, "build_hint": "Nobody Knows"}])],
+        src, None,
+    )  # fmt: skip
+    mid = next(iter(stats.new["method"]))
+    assert all(r["build_id"] is None for r in kb.get_method(conn, mid)["roles"])
+    # the build appears later (another doc) -> the hint is linked, fuzzy hints too
+    stats2 = m.merge_document([item("build", "Ritualist Aurabot", Q1, role="aurabot")], src, None)
+    bid = next(iter(stats2.new["build"]))
+    roles = {r["role"]: r for r in kb.get_method(conn, mid)["roles"]}
+    assert (
+        roles["aurabot"]["build_id"] == bid
+        and roles["aurabot"]["build_name"] == "Ritualist Aurabot"
+    )
+    assert roles["carry"]["build_id"] is None and roles["carry"]["build_hint"] == "Nobody Knows"
+    # a fuzzy hint ("Ritualist Aura-bot") links straight away
+    stats3 = m.merge_document(
+        [item("method", "Trio Farm", Q1, roles=[{"role": "support", "count": 1,
+                                                  "build_hint": "Ritualist Aura-bot"}])],
+        src, None,
+    )  # fmt: skip
+    mid3 = next(iter(stats3.new["method"]))
+    assert kb.get_method(conn, mid3)["roles"][0]["build_id"] == bid
+    assert lid == kb.get_method(conn, mid3)["league_id"]
+
+
+def test_before_league_flag(conn: sqlite3.Connection) -> None:
+    from datetime import datetime
+
+    before = datetime(2026, 5, 1, tzinfo=UTC)
+    m = Merger(conn, league_id(conn), None, None, now=NOW, before_league=before)
+    src_old = add_source(conn, "https://r/old", published="2026-04-01T10:00:00Z")
+    src_new = add_source(conn, "https://r/new", published="2026-05-20T10:00:00Z")
+    old_stats = m.merge_document(
+        [item("mechanic", "Old Mechanic", "old quote", statement="old")],
+        src_old,
+        "2026-04-01T10:00:00Z",
+    )
+    new_stats = m.merge_document(
+        [item("mechanic", "New Mechanic", "new quote", statement="new")],
+        src_new,
+        "2026-05-20T10:00:00Z",
+    )
+    old_id = next(iter(old_stats.new["mechanic"]))
+    new_id = next(iter(new_stats.new["mechanic"]))
+    old_claim = _claims(conn, "mechanic", old_id)[0]
+    assert old_claim["data"]["before_league"] is True
+    new_claim = _claims(conn, "mechanic", new_id)[0]
+    assert "before_league" not in new_claim["data"]

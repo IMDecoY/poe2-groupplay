@@ -1,0 +1,23 @@
+{% extends "base.html" %}
+{% block title %}{{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>{{ league.name }}</h1>
+<p class="muted">
+  {{ league.status }}{% if league.patch %} - patch {{ league.patch }}{% endif %}{% if league.start_at %} - starts {{ league.start_at }}{% endif %}
+</p>
+<div class="cards">
+  <a class="panel card" href="/l/{{ league.slug }}/methods"><strong>{{ counts.methods }}</strong><span>Farming methods</span></a>
+  <a class="panel card" href="/l/{{ league.slug }}/builds"><strong>{{ counts.builds }}</strong><span>Builds</span></a>
+  <a class="panel card" href="/l/{{ league.slug }}/mechanics"><strong>{{ counts.facts }}</strong><span>Mechanics facts</span></a>
+  <a class="panel card" href="/l/{{ league.slug }}/sources"><span>Sources</span></a>
+</div>
+<div class="panel">
+  <h2>Research</h2>
+  {% if run %}
+  <p>Last run #{{ run.id }}: <strong>{{ run.status }}</strong> ({{ run.mode }}), {{ run.finished_at or run.created_at }}.
+    {% if user.is_admin %}<a href="/l/{{ league.slug }}/research">Open research</a>{% endif %}</p>
+  {% else %}
+  <p class="muted">No research has run for this league yet.</p>
+  {% endif %}
+</div>
+{% endblock %}

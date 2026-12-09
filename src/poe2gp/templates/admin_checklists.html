@@ -1,0 +1,53 @@
+{% extends "base.html" %}
+{% block title %}Checklists admin - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Checklist templates</h1>
+
+<section class="panel">
+  <h2>Templates</h2>
+  {% if not templates %}
+  <p class="muted">No templates yet &mdash; seed the defaults or create one below.</p>
+  {% endif %}
+  {% for t in templates %}
+  <div class="panel">
+    <h3>{{ t.name }} <span class="badge-{{ 'verified' if t.scope == 'group' else 'unverified' }}">{{ t.scope }}</span></h3>
+    <ul class="stack">
+      {% for item in t["items"] %}
+      <li>{{ item.label }}{% if item.category %} <span class="muted">({{ item.category }})</span>{% endif %}</li>
+      {% else %}
+      <li class="muted">no items</li>
+      {% endfor %}
+    </ul>
+    <form class="inline-form stack" method="post" action="/admin/checklists/templates/{{ t.id }}/items">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Add item <input type="text" name="label" required></label>
+      <label>Category <input type="text" name="category"></label>
+      <button type="submit">Add item</button>
+    </form>
+  </div>
+  {% endfor %}
+</section>
+
+<section class="panel">
+  <h2>Create template</h2>
+  <form class="stack" method="post" action="/admin/checklists/templates">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Name <input type="text" name="name" required></label>
+    <label>Scope
+      <select name="scope">
+        <option value="player">player</option>
+        <option value="group">group</option>
+      </select>
+    </label>
+    <button type="submit">Create</button>
+  </form>
+</section>
+
+<section class="panel">
+  <h2>Defaults</h2>
+  <form class="inline-form" method="post" action="/admin/checklists/seed">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <button type="submit">Seed default templates</button>
+  </form>
+</section>
+{% endblock %}

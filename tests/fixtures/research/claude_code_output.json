@@ -1,0 +1,23 @@
+{
+  "type": "result",
+  "subtype": "success",
+  "is_error": false,
+  "result": "{\"ok\":true}",
+  "structured_output": {
+    "ok": true
+  },
+  "num_turns": 2,
+  "duration_ms": 877,
+  "duration_api_ms": 835,
+  "total_cost_usd": 0.0007189000000000001,
+  "stop_reason": "tool_use",
+  "terminal_reason": "completed",
+  "permission_denials": [],
+  "api_error_status": null,
+  "usage": {
+    "input_tokens": 2,
+    "output_tokens": 52,
+    "cache_creation_input_tokens": 3367,
+    "cache_read_input_tokens": 1930
+  }
+}

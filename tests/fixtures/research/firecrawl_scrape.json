@@ -1,0 +1,13 @@
+{
+ "success": true,
+ "data": {
+  "markdown": "Example Domain\n\nThis domain is for use in documentation examples without needing permission.\n",
+  "metadata": {
+   "title": "Example Domain",
+   "language": "en",
+   "sourceURL": "https://example.com",
+   "url": "https://example.com/",
+   "statusCode": 200
+  }
+ }
+}

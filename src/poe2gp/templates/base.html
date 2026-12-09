@@ -1,0 +1,61 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>{% block title %}PoE2 Group Play{% endblock %}</title>
+  <link rel="stylesheet" href="/static/app.css">
+  <script src="/static/htmx.min.js" defer></script>
+</head>
+<body{% if csrf_token %} hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'{% endif %}>
+  <header class="site-header">
+    <a class="site-name" href="/">PoE2 Group Play</a>
+    {% block league_select %}{% if user and leagues %}{% include "_league_select.html" %}{% endif %}{% endblock %}
+    {% if user %}
+    <input type="checkbox" id="nav-toggle" class="nav-toggle-input" aria-hidden="true" tabindex="-1">
+    <label for="nav-toggle" class="nav-toggle" aria-label="Menu">&#9776; Menu</label>
+    {% endif %}
+    <div class="nav-drawer">
+    <nav>
+    {% block nav %}
+      {% if user %}
+        {% set nav_league = league or (leagues[0] if leagues else none) %}
+        {% if nav_league %}
+          {% set base = "/l/" ~ nav_league.slug ~ "/" %}
+          <a href="{{ base }}"{% if not section and league %} class="active"{% endif %}>Overview</a>
+          <a href="{{ base }}methods"{% if section == "methods" %} class="active"{% endif %}>Methods</a>
+          <a href="{{ base }}builds"{% if section == "builds" %} class="active"{% endif %}>Builds</a>
+          <a href="{{ base }}mechanics"{% if section == "mechanics" %} class="active"{% endif %}>Mechanics</a>
+          <a href="{{ base }}emerging"{% if section == "emerging" %} class="active"{% endif %}>Emerging</a>
+          <a href="{{ base }}backtest"{% if section == "backtest" %} class="active"{% endif %}>Backtest</a>
+          <a href="{{ base }}sources"{% if section == "sources" %} class="active"{% endif %}>Sources</a>
+          <a href="{{ base }}group"{% if section == "group" %} class="active"{% endif %}>Group</a>
+          {% if user.is_admin %}<a href="{{ base }}research"{% if section == "research" %} class="active"{% endif %}>Research</a>{% endif %}
+        {% endif %}
+        {% if user.is_admin %}
+          <a href="/admin/leagues">Leagues</a>
+          <a href="/admin/users">Admin</a>
+        {% endif %}
+      {% endif %}
+    {% endblock %}
+    </nav>
+    {% if user %}
+    <div class="user-menu">
+      <span class="user-name">{{ user.username }}{% if user.is_admin %} <span class="badge-emerging">admin</span>{% endif %}</span>
+      <a href="/account">Account</a>
+      <form method="post" action="/logout" class="inline-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="link-button">Log out</button>
+      </form>
+    </div>
+    {% endif %}
+    </div>
+  </header>
+  <main class="container">
+    {% block content %}{% endblock %}
+  </main>
+  <footer class="site-footer">
+    <small>Not affiliated with Grinding Gear Games.</small>
+  </footer>
+</body>
+</html>

@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% block title %}Checklists - {{ group.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Checklists <span class="muted">- {{ group.name }}, {{ league.name }}</span></h1>
+<p class="muted"><a href="/l/{{ league.slug }}/group/{{ group.id }}">Back to group</a></p>
+
+{% if not grids %}
+<p class="muted">No checklist templates yet.</p>
+{% endif %}
+
+{% for g in grids %}
+<section class="panel">
+  <h2>{{ g.template.name }}{% if g.template.scope == "group" %} <span class="badge-emerging">group</span>{% endif %}</h2>
+  {% if not g["items"] %}
+  <p class="muted">This template has no items yet.</p>
+  {% else %}
+  <div class="table-wrap"><table>
+    <thead>
+      <tr>
+        <th>Item</th>
+        {% for m in g.members %}
+        <th>{{ m.username }}{% if m.user_id == g.my_id %} <span class="muted">(you)</span>{% endif %}</th>
+        {% endfor %}
+      </tr>
+    </thead>
+    <tbody>
+      {% for item in g["items"] %}
+      <tr>
+        <td>{{ item.label }}{% if item.category %} <span class="muted">({{ item.category }})</span>{% endif %}</td>
+        {% for m in g.members %}
+        {% set ticked = (item.id, m.user_id) in g.done %}
+        <td>
+          {% if m.user_id == g.my_id %}
+          <form class="inline-form" method="post"
+                action="/l/{{ league.slug }}/group/{{ group.id }}/checklists/{{ item.id }}/toggle">
+            <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+            <label>
+              <input type="checkbox" name="done" value="{{ 0 if ticked else 1 }}"
+                     {% if ticked %}checked{% endif %}
+                     hx-post="/l/{{ league.slug }}/group/{{ group.id }}/checklists/{{ item.id }}/toggle"
+                     hx-swap="outerHTML"
+                     hx-trigger="change"
+                     hx-vals='{"done": "{{ 0 if ticked else 1 }}"}'>
+              <span class="visually-hidden">{{ m.username }}: {{ item.label }}</span>
+            </label>
+          </form>
+          {% elif ticked %}
+          <span class="badge-verified">done</span>
+          {% else %}
+          <span class="muted">&mdash;</span>
+          {% endif %}
+        </td>
+        {% endfor %}
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% endif %}
+</section>
+{% endfor %}
+{% endblock %}

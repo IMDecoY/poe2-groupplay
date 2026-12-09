@@ -1,0 +1,64 @@
+{% extends "base.html" %}
+{% block title %}Builds - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Builds <span class="muted">- {{ league.name }}</span></h1>
+<form class="panel stack" method="get" action="/l/{{ league.slug }}/builds">
+  <label>Role
+    <select name="role">
+      <option value="">any</option>
+      {% for r in role_options %}
+      <option value="{{ r }}"{% if role == r %} selected{% endif %}>{{ r }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Class
+    <select name="class_name">
+      <option value="">any</option>
+      {% for c in class_options %}
+      <option value="{{ c }}"{% if class_name == c %} selected{% endif %}>{{ c }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Status
+    <select name="status">
+      <option value="">any</option>
+      {% for s in status_options %}
+      <option value="{{ s }}"{% if status == s %} selected{% endif %}>{{ s }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Group play only
+    <select name="group_only">
+      <option value="1"{% if group_only != "0" %} selected{% endif %}>yes</option>
+      <option value="0"{% if group_only == "0" %} selected{% endif %}>no</option>
+    </select>
+  </label>
+  <button type="submit">Filter</button>
+</form>
+<p class="muted">Showing {{ showing }} of {{ total }} builds.</p>
+{% if builds %}
+<div class="table-wrap"><table class="panel">
+  <thead>
+    <tr><th>#</th><th>Build</th><th>Role</th><th>Class</th><th>Group</th><th>Confidence</th><th>Emerging</th><th>Status</th></tr>
+  </thead>
+  <tbody>
+    {% for b in builds %}
+    <tr>
+      <td>{{ loop.index }}</td>
+      <td><a href="/l/{{ league.slug }}/builds/{{ b.id }}">{{ b.name }}</a></td>
+      <td>{{ b.role }}</td>
+      <td>{{ b.class_name or "?" }}{% if b.ascendancy %} / {{ b.ascendancy }}{% endif %}</td>
+      <td>{% if b.group_play %}<span class="badge badge-verified">group</span>{% else %}<span class="muted">solo</span>{% endif %}</td>
+      <td>{{ "%.2f"|format(b.confidence or 0) }}</td>
+      <td>{% if b.emerging %}<span class="badge badge-emerging">emerging</span>{% else %}<span class="muted">-</span>{% endif %}</td>
+      <td>{{ b.status }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<div class="panel">
+  <p>No builds yet — run research.</p>
+</div>
+{% endif %}
+{% endblock %}
