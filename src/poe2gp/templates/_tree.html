@@ -1,0 +1,20 @@
+{#- Passive tree viewer (T33 / U1), rendered client-side by /static/tree.js.
+    version: "0_5"; nodes: allocated node ids; ascendancy / class_name: strings;
+    notables: allocated notables/keystones for the aria-label and the no-JS list, each a name
+    string or a mapping {name, keystone (bool), stats (list)} (see poe2gp.tree.allocated_notables). -#}
+{% macro passive_tree(version, nodes, ascendancy, class_name, notables) -%}
+{%- set node_list = nodes | list -%}
+{%- set notable_list = notables | default([], true) | list -%}
+{%- set keystones = notable_list | selectattr('keystone') | map(attribute='name') | list -%}
+<div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" aria-label="Passive tree: {{ node_list | length }} allocated passives{% if keystones %}, keystones: {{ keystones | join(', ') }}{% endif %}">Loading passive tree&hellip;</div>
+<details class="pt-fallback">
+  <summary>Allocated notables and keystones ({{ notable_list | length }})</summary>
+  {% if notable_list %}<ul>
+  {% for item in notable_list %}
+    {%- if item is mapping %}<li><span{% if item.keystone %} class="pt-keystone"{% endif %}>{{ item.name }}</span>{% if item.stats %} <span class="pt-stats">{{ item.stats | join('; ') }}</span>{% endif %}</li>
+    {%- else %}<li>{{ item }}</li>{% endif %}
+  {% endfor %}
+  </ul>{% else %}<p>No notable passives allocated.</p>{% endif %}
+</details>
+<script src="/static/tree.js" defer></script>
+{%- endmacro %}

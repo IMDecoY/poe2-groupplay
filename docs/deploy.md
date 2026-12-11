@@ -121,6 +121,8 @@ systemctl --user enable --now poe2gp-worker
 
 ## Reddit API (optional)
 
+> **Status (2026-12-09):** Reddit no longer lets new accounts create "script" apps ("The reddit API is closed"). Without credentials, research uses Reddit only through search-engine snippets (titles and excerpts, low weight). The settings below stay supported in case access reopens.
+
 `www.reddit.com/robots.txt` disallows crawlers, so without credentials Reddit content is
 limited to search-engine snippets. With a Reddit "script" app the site uses Reddit's official
 Data API instead:
@@ -138,6 +140,13 @@ With an agent research backend the site also runs a small local supplement run b
 each scheduled agent run (YouTube always, Reddit when the API is configured; budget
 `POE2GP_RESEARCH_SUPPLEMENT_FETCHES`, default 20, `0` disables it), because the agent worker
 cannot read dated YouTube or Reddit content itself.
+
+At the end of every local run (and of that supplement run) a gear stage looks for public
+Path of Building codes (`pobb.in/<id>` pages, allowed by robots.txt) and Maxroll build guides
+for the best-scored builds, decodes the PoBs offline, and fills build gear, skills and PoB links
+from the ones that match the build's ascendancy, main skill and the league's patch. Budgets:
+`POE2GP_RESEARCH_GEAR_BUILDS` and `POE2GP_RESEARCH_GEAR_FETCHES`. Run it by hand with
+`poe2gp gear --league <slug> [--build ID ...]`.
 
 ## Backups
 
@@ -173,4 +182,8 @@ Back up the `data/` directory (or its share) and you can restore fully.
 | `POE2GP_NTFY_URL` / `POE2GP_DISCORD_WEBHOOK` | Notifications |
 | `POE2GP_REDDIT_CLIENT_ID` / `POE2GP_REDDIT_CLIENT_SECRET` / `POE2GP_REDDIT_USERNAME` | Reddit Data API (optional) |
 | `POE2GP_RESEARCH_SUPPLEMENT_FETCHES` | Fetch budget of the dated-sources supplement run before agent runs (default 20, 0 = off) |
+| `POE2GP_RESEARCH_GEAR_BUILDS` | Builds the gear stage checks per pass, best-confidence first (default 12, 0 = off) |
+| `POE2GP_RESEARCH_GEAR_FETCHES` | Fetch budget per gear pass for pobb.in PoB pages and Maxroll guides (default 40) |
+| `POE2GP_RESEARCH_CAIMOGU_POSTS` | `/post/` links followed per fetched caimogu.cc board/circle page; they are fetched in the same run (robots.txt respected, counted against the fetch budget; default 8, 0 = off) |
+| `POE2GP_MOBALYTICS_PERMITTED` | Default `false`: mobalytics.gg refuses automated access, so it is searched for snippets only. **Only with written permission from Mobalytics** set this to `true`: the host is then fetched like any other (robots.txt and any block are still respected) |
 | `POE2GP_GGG_CLIENT_ID` / `POE2GP_GGG_CLIENT_SECRET` | Path of Exile API |

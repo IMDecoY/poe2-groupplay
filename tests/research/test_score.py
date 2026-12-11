@@ -21,7 +21,7 @@ def days_ago(d: float) -> datetime:
 
 def test_kind_weights() -> None:
     assert sc.KIND_WEIGHTS == {
-        "youtube": 1.0, "bilibili": 1.0, "guide": 1.0, "reddit": 0.8,
+        "youtube": 1.0, "bilibili": 1.0, "guide": 1.0, "pob": 1.0, "reddit": 0.8,
         "forum": 0.8, "tieba": 0.8, "wiki": 0.6, "ninja": 0.5, "other": 0.5,
     }  # fmt: skip
     assert sc.kind_weight("unheard-of") == 0.5 and sc.kind_weight(None) == 0.5
@@ -290,3 +290,14 @@ def test_recent_verified_sources_counts_dated_only(conn: sqlite3.Connection) -> 
         kb.add_claim(conn, source_id=sid, league_id=lid, entity_type="method", entity_id=m,
                      quote="q", quote_verified=1.0)  # fmt: skip
     assert sc.recent_verified_sources(conn, lid, now=AS_OF)[("method", m)] == 2
+
+
+def test_pob_kind_counts_as_evidence_but_not_group_focus() -> None:
+    assert sc.kind_weight("pob") == 1.0
+    pob = C(2, "pob", 1.0, AS_OF, sc.focus_value("unknown", None))
+    party = C(1, "youtube", 1.0, AS_OF, 1.0)
+    assert sc.group_score([party, pob], AS_OF) == 1.0  # a PoB says nothing about party play
+    assert sc.group_score([pob], AS_OF) == 0.0
+    base = sc.score_entity([party], AS_OF)
+    both = sc.score_entity([party, pob], AS_OF)
+    assert both.evidence_score > base.evidence_score and both.confidence > base.confidence

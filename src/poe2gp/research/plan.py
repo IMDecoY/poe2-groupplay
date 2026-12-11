@@ -58,6 +58,16 @@ SITES: tuple[str, ...] = (
     "poe2db.tw",
 )
 SITE_TOPICS: tuple[str, ...] = ("party farm", "group play")
+# Targeted queries for the official forum's group-play and build subforums / threads
+# (T34): (site prefix, topic). Own family so they are not crowded out by the generic site queries.
+FORUM_TARGETS: tuple[tuple[str, str], ...] = (
+    ("pathofexile.com/forum/view-forum", "group play party"),
+    ("pathofexile.com/forum/view-forum", "builds support aurabot"),
+    ("pathofexile.com/forum/view-thread", "party farming guide"),
+    ("pathofexile.com/forum/view-thread", "aurabot culler build"),
+    ("pathofexile.com/forum/view-thread", "6 man party carry"),
+    ("pathofexile.com/forum/view-thread", "group play loot rarity"),
+)
 VIDEO_TOPICS: tuple[str, ...] = (
     "party farming guide",
     "6 man party",
@@ -84,7 +94,8 @@ CN_TOPICS: tuple[str, ...] = (
     "带刷 组队",
     "组队 掉宝 稀有度 机制",
 )
-CN_SITES: tuple[str, ...] = ("bilibili.com", "tieba.baidu.com")
+# caimogu.cc (踩蘑菇) carries long server-rendered build/farm guides for the China realm
+CN_SITES: tuple[str, ...] = ("bilibili.com", "tieba.baidu.com", "caimogu.cc")
 RECHECK_TOP = 5
 LLM_EXPAND_MAX = 10
 _MAX_QUERY_LEN = 140
@@ -192,6 +203,7 @@ def plan_queries(
                     )
         family(cn)
     family([PlannedQuery(f"site:{s} {q(t)}", GENERAL, "site") for t in SITE_TOPICS for s in SITES])
+    family([PlannedQuery(f"site:{s} {q(t)}", GENERAL, "forum") for s, t in FORUM_TARGETS])
     family([PlannedQuery(q(f"{m} party farm"), GENERAL, "mechanic") for m in MECHANICS])
     if patch:
         patch_lead = f"{patch} patch"

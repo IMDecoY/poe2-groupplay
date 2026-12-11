@@ -24,6 +24,7 @@ KIND_WEIGHTS: dict[str, float] = {
     "youtube": 1.0,
     "bilibili": 1.0,
     "guide": 1.0,
+    "pob": 1.0,
     "reddit": 0.8,
     "forum": 0.8,
     "tieba": 0.8,
@@ -129,6 +130,8 @@ def group_score(
     weight: dict[int, float] = {}
     focus: dict[int, float] = {}
     for c in claims:
+        if c.kind == "pob":  # a PoB shows the build exists, not that it is played in a party
+            continue
         w = kind_weight(c.kind) * quote_factor(c.quote_verified) * recency(c.at, as_of, half_life)
         weight[c.source_id] = max(weight.get(c.source_id, 0.0), w)
         focus[c.source_id] = max(focus.get(c.source_id, 0.0), c.focus)

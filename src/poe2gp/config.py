@@ -45,6 +45,11 @@ class Settings:
     # Fetch budget of the local dated-sources run (YouTube, Reddit API) done on the site before
     # an agent run is queued for the worker (0 = no supplement).
     research_supplement_fetches: int = 20
+    # Gear stage (PoBs / build guides per build): builds per pass and fetch budget per pass.
+    research_gear_builds: int = 12
+    research_gear_fetches: int = 40
+    # caimogu.cc: /post/ links followed from a fetched board/circle page, per page.
+    research_caimogu_posts: int = 8
     research_chinese: bool = True
     searxng_fallback_engines: tuple[str, ...] = ("bing", "yahoo", "yandex")
     schedule: str = "off"
@@ -58,6 +63,8 @@ class Settings:
     reddit_client_id: str = ""
     reddit_client_secret: str = field(default="", repr=False)
     reddit_username: str = ""
+    # Only with written permission from Mobalytics: lifts their bot-protection block-list entry.
+    mobalytics_permitted: bool = False
 
     @property
     def reddit_configured(self) -> bool:
@@ -136,6 +143,9 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         research_max_videos=get_int("RESEARCH_MAX_VIDEOS", 25),
         research_agent_youtube_fetches=get_int("RESEARCH_AGENT_YOUTUBE_FETCHES", 15),
         research_supplement_fetches=get_int("RESEARCH_SUPPLEMENT_FETCHES", 20),
+        research_gear_builds=get_int("RESEARCH_GEAR_BUILDS", 12),
+        research_gear_fetches=get_int("RESEARCH_GEAR_FETCHES", 40),
+        research_caimogu_posts=get_int("RESEARCH_CAIMOGU_POSTS", 8),
         research_chinese=get_bool("RESEARCH_CHINESE", True),
         searxng_fallback_engines=tuple(
             e.strip()
@@ -153,6 +163,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         reddit_client_id=e.get("POE2GP_REDDIT_CLIENT_ID", "").strip(),
         reddit_client_secret=e.get("POE2GP_REDDIT_CLIENT_SECRET", "").strip(),
         reddit_username=e.get("POE2GP_REDDIT_USERNAME", "").strip().removeprefix("/u/"),
+        mobalytics_permitted=get_bool("MOBALYTICS_PERMITTED", False),
     )
     logger.debug("Loaded settings (data_dir=%s)", settings.data_dir)
     if settings.trust_proxy and not settings.public_url.lower().startswith("https://"):

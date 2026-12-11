@@ -15,6 +15,9 @@ from fastapi import FastAPI, Request
 from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse
 from fastapi.staticfiles import StaticFiles
 from starlette.exceptions import HTTPException as StarletteHTTPException
+from starlette.middleware.gzip import GZipMiddleware
+from starlette.responses import Response
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from poe2gp import auth, checklists, db
 from poe2gp.config import Settings, load_settings
@@ -23,6 +26,41 @@ from poe2gp.jobs import make_jobs
 from poe2gp.scheduler import Scheduler
 
 logger = logging.getLogger(__name__)
+
+
+class _NoSniff:
+    """Pure-ASGI middleware: ``X-Content-Type-Options: nosniff`` on every HTTP response."""
+
+    def __init__(self, app: ASGIApp) -> None:
+        self.app = app
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+
+        async def send_with_header(message: Message) -> None:
+            if message["type"] == "http.response.start":
+                headers = [
+                    (k, v)
+                    for k, v in message.get("headers", [])
+                    if k.lower() != b"x-content-type-options"
+                ]
+                headers.append((b"x-content-type-options", b"nosniff"))
+                message = {**message, "headers": headers}
+            await send(message)
+
+        await self.app(scope, receive, send_with_header)
+
+
+class _Static(StaticFiles):
+    """StaticFiles + a day of browser caching for the big per-version passive tree files."""
+
+    async def get_response(self, path: str, scope: Scope) -> Response:
+        response = await super().get_response(path, scope)
+        if path.startswith("tree/") and response.status_code in (200, 304):
+            response.headers["Cache-Control"] = "public, max-age=86400"
+        return response
 
 
 def create_app(settings: Settings | None = None) -> FastAPI:
@@ -73,6 +111,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         openapi_url=None,
     )
     app.state.settings = settings
+    # compress anything >= 1 KB (pages, the ~540 KB passive-tree JSON); Starlette skips already
+    # compressed types (webp, ...) and text/event-stream, so streaming and htmx swaps are unaffected
+    app.add_middleware(GZipMiddleware, minimum_size=1024)
+    app.add_middleware(_NoSniff)
 
     templates_dir = Path(__file__).parent / "templates"
     from fastapi.templating import Jinja2Templates
@@ -84,9 +126,13 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return text if text.lower().startswith(("http://", "https://")) else "#"
 
     app.state.templates.env.filters["safe_href"] = _safe_href
+    from poe2gp import tree as passive_tree_data
+
+    # cache-buster of the bundled passive-tree JSON (used by templates/_tree.html)
+    app.state.templates.env.globals["tree_rev"] = passive_tree_data.compact_rev
 
     static_dir = Path(__file__).parent / "static"
-    app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+    app.mount("/static", _Static(directory=str(static_dir)), name="static")
 
     @app.get("/healthz")
     async def healthz() -> dict[str, str]:
@@ -120,9 +166,11 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         builds_routes,
         checklists_routes,
         edit_routes,
+        icons_routes,
         league_routes,
         mechanics_routes,
         methods_routes,
+        pob_import_routes,
         research_routes,
         roster_routes,
         sessions_routes,
@@ -134,8 +182,10 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.include_router(league_routes.router)
     app.include_router(methods_routes.router)
     app.include_router(builds_routes.router)
+    app.include_router(pob_import_routes.router)
     app.include_router(mechanics_routes.router)
     app.include_router(edit_routes.router)
+    app.include_router(icons_routes.router)
     for extra in (
         research_routes,
         worker_routes,

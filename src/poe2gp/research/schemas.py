@@ -104,6 +104,16 @@ def _in_range(lo: int, hi: int, fallback: int | None):
     return inner
 
 
+def _budget_or_none(value: Any) -> Any:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        aliases = {"medium": "mid", "middle": "mid", "cheap": "low", "budget": "low",
+                   "expensive": "high", "endgame": "high", "mirror": "high"}  # fmt: skip
+        lowered = aliases.get(lowered, lowered)
+        return lowered if lowered in ("low", "mid", "high") else None
+    return None
+
+
 def _focus_or_unknown(value: Any) -> Any:
     if isinstance(value, str):
         lowered = value.strip().lower()
@@ -135,8 +145,22 @@ OptText = Annotated[str | None, AfterValidator(lambda v: _trim(MAX_TEXT)(v) if v
 RoleName = Annotated[Role, BeforeValidator(_role_or_flex)]
 OptQuote = Annotated[str | None, AfterValidator(lambda v: _trim(MAX_QUOTE)(v) if v else v)]
 FocusName = Annotated[GroupFocus, BeforeValidator(_focus_or_unknown)]
+BudgetTier = Annotated[Literal["low", "mid", "high"] | None, BeforeValidator(_budget_or_none)]
 ArchetypeId = Annotated[str, BeforeValidator(_archetype_or_other)]
 NameList = Annotated[list[Name], BeforeValidator(_truncate_list)]
+MAX_KEY_FACTS = 8
+MAX_KEY_FACT = 200
+
+
+def _key_facts(value: Any) -> Any:
+    """Keep up to 8 non-empty strings, each cut to 200 characters; anything else is dropped."""
+    if not isinstance(value, list):
+        return []
+    out = [v.strip()[:MAX_KEY_FACT] for v in value if isinstance(v, str) and v.strip()]
+    return out[:MAX_KEY_FACTS]
+
+
+KeyFacts = Annotated[list[str], BeforeValidator(_key_facts)]
 
 
 class _Base(BaseModel):
@@ -157,6 +181,7 @@ class MethodItem(_Base):
     )
     aliases: NameList = Field(default_factory=list)
     mechanics: NameList = Field(default_factory=list)
+    key_facts: KeyFacts = Field(default_factory=list)
     party_size_min: PartySize = Field(default=None, ge=1, le=6)
     party_size_max: PartySize = Field(default=None, ge=1, le=6)
     roles: Annotated[list[RoleSpec], BeforeValidator(_lenient_list(RoleSpec))] = Field(
@@ -164,6 +189,9 @@ class MethodItem(_Base):
     )
     atlas_setup: OptText = None
     profit_claim: OptText = None
+    tablets: NameList = Field(default_factory=list)
+    map_types: NameList = Field(default_factory=list)
+    waystone_mods: NameList = Field(default_factory=list)
     league_or_patch: OptName = None
     group_focus: FocusName = "unknown"
     party_evidence_quote: OptQuote = None
@@ -179,6 +207,11 @@ class BuildItem(_Base):
     key_skills: NameList = Field(default_factory=list)
     key_items: NameList = Field(default_factory=list)
     party_notes: OptText = None
+    playstyle: OptText = None
+    budget_tier: BudgetTier = None
+    party_size_min: PartySize = Field(default=None, ge=1, le=6)
+    party_size_max: PartySize = Field(default=None, ge=1, le=6)
+    pob_url: OptText = None  # kept only when the URL appears verbatim in the page (extract.py)
     group_focus: FocusName = "unknown"
     party_evidence_quote: OptQuote = None
     evidence_quote: Quote

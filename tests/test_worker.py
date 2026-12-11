@@ -355,6 +355,69 @@ def test_finish_rescored(site: TestClient) -> None:
     assert _ingest(site, rid, [ITEM]).status_code == 409
 
 
+def test_claim_and_finish_snapshot_scores(site: TestClient) -> None:
+    from poe2gp.research.summary import run_summary
+
+    conn = _open(site)
+    try:
+        conn.execute(
+            "INSERT INTO farm_methods (league_id, slug, name, confidence) "
+            "SELECT id, 'pre', 'Pre Method', 0.1 FROM leagues WHERE slug = ?",
+            (SLUG,),
+        )
+    finally:
+        conn.close()
+    _queue(site)
+    run = _claim(site)
+    assert run is not None
+    rid = run["id"]
+    conn = _open(site)
+    try:
+        phases = conn.execute(
+            "SELECT phase, confidence FROM run_scores WHERE run_id = ?", (rid,)
+        ).fetchall()
+        assert [(r["phase"], r["confidence"]) for r in phases] == [("before", 0.1)]
+    finally:
+        conn.close()
+    assert _ingest(site, rid, [ITEM]).status_code == 200
+    r = site.post(f"/api/worker/runs/{rid}/finish", headers=AUTH, json={"status": "done"})
+    assert r.status_code == 200, r.text
+    _join_threads(site)
+    conn = _open(site)
+    try:
+        n_after = conn.execute(
+            "SELECT COUNT(*) FROM run_scores WHERE run_id = ? AND phase = 'after'", (rid,)
+        ).fetchone()[0]
+        assert n_after >= 2  # the pre-existing method and the ingested one
+        assert run_summary(conn, rid)["movers_basis"] == "confidence_change"
+    finally:
+        conn.close()
+
+
+def test_snapshot_failure_never_blocks_claim_or_finish(
+    site: TestClient, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from poe2gp import kb
+
+    def boom(*a: object, **k: object) -> None:
+        raise RuntimeError("snapshot boom")
+
+    monkeypatch.setattr(kb, "snapshot_run_scores", boom)
+    _queue(site)
+    run = _claim(site)
+    assert run is not None
+    rid = run["id"]
+    r = site.post(f"/api/worker/runs/{rid}/finish", headers=AUTH, json={"status": "done"})
+    assert r.status_code == 200, r.text
+    _join_threads(site)
+    conn = _open(site)
+    try:
+        row = conn.execute("SELECT status FROM research_runs WHERE id = ?", (rid,)).fetchone()
+        assert row["status"] == "done"
+    finally:
+        conn.close()
+
+
 class FakeRunner:
     def __init__(self) -> None:
         self.prompts: list[str] = []

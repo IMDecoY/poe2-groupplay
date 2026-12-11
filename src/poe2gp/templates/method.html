@@ -1,82 +1,113 @@
 {% extends "base.html" %}
+{% from "_item_card.html" import item_tip %}
+{% from "_macros.html" import conf_bar %}
 {% block title %}{{ method.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/method.css">{% endblock %}
 {% block content %}
-<h1>
-  {{ method.name }}
-  {% if emerging %}<span class="badge-emerging">emerging</span>{% endif %}
-</h1>
-<p class="muted">
-  Status: {{ method.status }}{% if party_size != "—" %} · party {{ party_size }}{% endif %}
-</p>
-{% if method.origin_id %}
-<p class="muted">Carried over from an earlier league.</p>
-{% endif %}
-{% if can_edit %}
-<p><a href="/l/{{ league.slug }}/methods/{{ method.id }}/edit">Edit</a></p>
-{% endif %}
-
-<div class="panel">
-  <h2>Summary</h2>
-  <p>{{ method.summary or "—" }}</p>
-  {% if method.atlas_setup %}
-  <h3>Atlas setup</h3>
-  <p>{{ method.atlas_setup }}</p>
-  {% endif %}
-  <h3>Economics</h3>
-  <p>
-    Profit claim: {{ method.profit_claim or "—" }}<br>
-    Est. div/h: {{ "%.1f"|format(method.est_div_per_hour) if method.est_div_per_hour is not none else "—" }}
-  </p>
+<div class="method-page">
+<header class="method-head panel">
+  <div class="method-title">
+    <h1>{{ method.name }}</h1>
+    {% if emerging %}<span class="badge-emerging">emerging</span>{% endif %}
+    {% if method.status != "active" %}<span class="status-tag">{{ method.status }}</span>{% endif %}
+    {% if can_edit %}<a class="method-edit" href="/l/{{ league.slug }}/methods/{{ method.id }}/edit">Edit</a>{% endif %}
+  </div>
   {% if method.mechanics %}
-  <h3>Mechanics</h3>
-  <p>
-    {% for m in method.mechanics %}
-    <a href="{{ mechanic_urls[m] }}">{{ m }}</a>{% if not loop.last %}, {% endif %}
-    {% endfor %}
-  </p>
+  <p class="method-chips">{% for m in method.mechanics %}<a class="chip" href="{{ mechanic_urls[m] }}">{{ m }}</a>{% endfor %}</p>
   {% endif %}
-</div>
+  <dl class="stat-row">
+    <div><dt>Party size</dt><dd>{{ party_size }}</dd></div>
+    <div><dt>Div/h</dt><dd>{% if method.est_div_per_hour is not none %}{{ "%g"|format(method.est_div_per_hour) }}{% else %}<span class="muted">—</span>{% endif %}</dd></div>
+    <div><dt>Confidence</dt><dd>{{ conf_bar(method.confidence) }}</dd></div>
+    <div><dt>First seen</dt><dd>{{ (method.first_seen_at or "")[:10] or "—" }}</dd></div>
+  </dl>
+  {% if method.origin_id %}<p class="muted">Carried over from an earlier league.</p>{% endif %}
+  {% if method.summary or method.atlas_setup %}
+  <div class="method-summary">
+    {% if method.summary %}<p>{{ method.summary }}</p>{% endif %}
+    {% if method.atlas_setup %}<p><strong>Atlas setup:</strong> {{ method.atlas_setup }}</p>{% endif %}
+  </div>
+  {% endif %}
+</header>
 
-<div class="panel">
-  <h2>Roles</h2>
+<section class="panel method-panel" id="party">
+  <h2>Party composition</h2>
+  {% if roles %}
+  <ul class="role-cards">
+    {% for r in roles %}
+    <li class="role-card">
+      <div class="role-card-head">
+        <span class="role-tag role-{{ r.role }}">{{ r.role }}</span>
+        <span class="role-count">&times;{{ r.count }}</span>
+      </div>
+      {% if r.hints %}<p class="role-hint">{{ r.hints|join("; ") }}</p>{% endif %}
+      {% if r.builds %}
+      <p class="role-builds">
+        {% for b in r.builds %}<a class="chip{% if b.linked %} chip-linked{% endif %}" href="/l/{{ league.slug }}/builds/{{ b.id }}" title="{{ b.name }}{{ '' if b.linked else ' (fits this role)' }}">{{ b.name }}</a>{% endfor %}
+      </p>
+      {% else %}<p class="muted role-builds">No build linked yet.</p>{% endif %}
+      {% if r.ninja %}<p class="role-ninja"><a href="{{ r.ninja }}" rel="noopener">find players on poe.ninja</a></p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No roles recorded.</p>
+  {% endif %}
+</section>
+
+<section class="panel method-panel" id="setup">
+  <h2>Setup</h2>
+  {% if setup %}
+  <p class="muted">Hover, focus or tap a name for its stats where known.</p>
+  {% for g in setup %}
+  <h3>{{ g.label }}</h3>
   <div class="table-wrap"><table>
-    <thead>
-      <tr>
-        <th>Role</th>
-        <th>Count</th>
-        <th>Build hint</th>
-        <th>Build</th>
-        <th>poe.ninja</th>
-      </tr>
-    </thead>
+    <thead><tr><th>Name</th><th>Priority</th><th>Note</th><th>Links</th></tr></thead>
     <tbody>
-      {% for r in roles %}
+      {% for r in g.rows %}
       <tr>
-        <td>{{ r.role.role }}</td>
-        <td>{{ r.role.count }}</td>
-        <td>{{ r.role.build_hint or "—" }}</td>
+        <td>{{ item_tip(r.card, g.kind ~ loop.index, r.name) }}</td>
+        <td>{{ r.priority }}</td>
+        <td>{{ r.note or "" }}</td>
         <td>
-          {% if r.build %}
-          <a href="/l/{{ league.slug }}/builds/{{ r.build.id }}">{{ r.build.name }}</a>
-          {% else %}—{% endif %}
-        </td>
-        <td>
-          {% if r.ninja %}
-          <a href="{{ r.ninja }}">find players on poe.ninja</a>
-          {% else %}—{% endif %}
+          {% if r.trade_url %}<a href="{{ r.trade_url }}" rel="noopener">trade</a>{% endif %}
+          {% if r.trade_url and r.info_url %} - {% endif %}
+          {% if r.info_url %}<a href="{{ r.info_url|safe_href }}" rel="noopener">{{ "poe2wiki" if "poe2wiki" in r.info_url else "poe2db" }}</a>{% endif %}
+          {% if not r.trade_url and not r.info_url %}-{% endif %}
         </td>
       </tr>
-      {% else %}
-      <tr><td colspan="5" class="muted">No roles recorded.</td></tr>
       {% endfor %}
     </tbody>
   </table></div>
-</div>
+  {% endfor %}
+  {% else %}
+  <p class="muted">No tablets, map types or waystone mods recorded yet.</p>
+  {% endif %}
+</section>
 
-<div class="panel">
-  <h2>Sources</h2>
+<section class="panel method-panel" id="facts">
+  <h2>Key facts</h2>
+  {% if method.facts %}
+  <ul class="fact-list">
+    {% for f in method.facts %}<li>{{ f }}</li>{% endfor %}
+  </ul>
+  {% else %}
+  <p class="muted">No key facts recorded.</p>
+  {% endif %}
+</section>
+
+<section class="panel method-panel" id="profit">
+  <h2>Profit</h2>
+  <p>{{ method.profit_claim or "No profit claim recorded." }}</p>
+  {% if method.est_div_per_hour is not none %}
+  <p class="muted">Estimated {{ "%.1f"|format(method.est_div_per_hour) }} div/h.</p>
+  {% endif %}
+</section>
+
+<details class="panel method-panel method-sources" id="sources">
+  <summary><h2>Sources <span class="muted">({{ claims|length }})</span></h2></summary>
   {% for c in claims %}
-  <div class="stack">
+  <div class="source">
     <p>
       {% if c.url %}
       <a href="{{ c.url|safe_href }}">{{ c.title or c.url }}</a>
@@ -99,5 +130,6 @@
   {% else %}
   <p class="muted">No sources yet.</p>
   {% endfor %}
+</details>
 </div>
 {% endblock %}

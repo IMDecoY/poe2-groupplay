@@ -48,3 +48,31 @@ def test_inline_schema_no_refs() -> None:
     method = schema["properties"]["items"]["items"]["properties"]["methods"]["items"]
     assert method["additionalProperties"] is False
     assert "evidence_quote" in method["required"]
+
+
+def test_setup_fields_are_lenient() -> None:
+    from poe2gp.research.schemas import BuildItem
+
+    b = BuildItem.model_validate(
+        {
+            "name": "B", "evidence_quote": "q", "playstyle": " Fast spins ",
+            "budget_tier": "Medium", "party_size_min": "2", "party_size_max": 9,
+            "pob_url": "https://pobb.in/abcdef",
+        }
+    )  # fmt: skip
+    assert (b.playstyle, b.budget_tier, b.party_size_min, b.party_size_max) == (
+        "Fast spins", "mid", 2, None,
+    )  # fmt: skip
+    assert BuildItem.model_validate({"name": "B", "evidence_quote": "q"}).budget_tier is None
+    assert (
+        BuildItem.model_validate(
+            {"name": "B", "evidence_quote": "q", "budget_tier": "lots"}
+        ).budget_tier
+        is None
+    )
+    m = MethodItem.model_validate(
+        _method(tablets=["T"] * 30, map_types=["Vaal"], waystone_mods=["R"])
+    )
+    assert len(m.tablets) == 20 and m.map_types == ["Vaal"] and m.waystone_mods == ["R"]
+    props = inline_json_schema(DocExtraction)["properties"]["builds"]["items"]["properties"]
+    assert {"playstyle", "budget_tier", "pob_url", "party_size_min"} <= set(props)

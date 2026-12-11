@@ -1,0 +1,61 @@
+{% extends "base.html" %}
+{% from "_item_card.html" import item_tip %}
+{% block title %}Import PoB - {{ build.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block content %}
+<h1>Import PoB into {{ build.name }}</h1>
+<p><a href="/l/{{ league.slug }}/builds/{{ build.id }}">Back to the build</a></p>
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+{% if preview %}
+<div class="panel">
+  <h2>Preview</h2>
+  <p>
+    <strong>{{ preview.class_name or "?" }}{% if preview.ascendancy %} / {{ preview.ascendancy }}{% endif %}</strong>
+    {% if preview.level %}- level {{ preview.level }}{% endif %}
+    {% if preview.game_version %}- version {{ preview.game_version }}{% endif %}
+    {% if preview.main_skill %}- main skill {{ preview.main_skill }}{% endif %}
+  </p>
+  <p class="muted">Nothing is saved yet. Confirming adds the uniques and rares below (and the gem groups) to this build; nothing is ever removed.</p>
+  <h3>Items</h3>
+  {% if preview.gear %}
+  <div class="table-wrap"><table>
+    <thead><tr><th>Slot</th><th>Item</th><th>Kind</th><th>Status</th></tr></thead>
+    <tbody>
+      {% for item in preview.gear %}
+      <tr>
+        <td>{{ item.slot or "-" }}</td>
+        <td>{{ item_tip(item.card, "p" ~ loop.index, item.name) }}{% if item.base_type %} <span class="muted">({{ item.base_type }})</span>{% endif %}</td>
+        <td>{{ item.rarity }}</td>
+        <td>{% if item.is_new %}new{% else %}<span class="muted">already listed</span>{% endif %}</td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No unique or rare items in this PoB.</p>
+  {% endif %}
+  <h3>Gem groups</h3>
+  {% for g in preview.groups %}
+  <div class="gem-group"><strong>{{ g.skill }}</strong>{% if g.supports %}: {{ g.supports|join(", ") }}{% endif %}</div>
+  {% else %}
+  <p class="muted">No enabled gem groups.</p>
+  {% endfor %}
+  <form method="post" action="/l/{{ league.slug }}/builds/{{ build.id }}/import-pob/confirm" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="code" value="{{ preview.code }}">
+    {% if preview.url %}<input type="hidden" name="url" value="{{ preview.url }}"><input type="hidden" name="sig" value="{{ preview.sig }}">{% endif %}
+    <div><button type="submit">Add to this build</button></div>
+  </form>
+</div>
+{% else %}
+<div class="panel">
+  <h2>Import PoB</h2>
+  <form method="post" action="/l/{{ league.slug }}/builds/{{ build.id }}/import-pob" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>pobb.in link or PoB code
+      <textarea name="source" class="import-box" maxlength="200000" required spellcheck="false" autocomplete="off">{{ source }}</textarea>
+    </label>
+    <div><button type="submit">Preview import</button></div>
+  </form>
+</div>
+{% endif %}
+{% endblock %}

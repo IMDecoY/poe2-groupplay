@@ -5,7 +5,14 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>{% block title %}PoE2 Group Play{% endblock %}</title>
   <link rel="stylesheet" href="/static/app.css">
+  <link rel="stylesheet" href="/static/nav.css">
+  <link rel="stylesheet" href="/static/lists.css">
+  <link rel="stylesheet" href="/static/build.css">
+  <link rel="stylesheet" href="/static/tree.css">
+  {% block head %}{% endblock %}
   <script src="/static/htmx.min.js" defer></script>
+  <script src="/static/items.js" defer></script>
+  <script src="/static/nav.js" defer></script>
 </head>
 <body{% if csrf_token %} hx-headers='{"X-CSRF-Token": "{{ csrf_token }}"}'{% endif %}>
   <header class="site-header">
@@ -16,38 +23,70 @@
     <label for="nav-toggle" class="nav-toggle" aria-label="Menu">&#9776; Menu</label>
     {% endif %}
     <div class="nav-drawer">
-    <nav>
+    <nav aria-label="Main">
     {% block nav %}
       {% if user %}
         {% set nav_league = league or (leagues[0] if leagues else none) %}
+        {% set admin_path = request.url.path.startswith("/admin") %}
+        {% set more_active = section in ("backtest", "sources", "research") or admin_path %}
         {% if nav_league %}
           {% set base = "/l/" ~ nav_league.slug ~ "/" %}
-          <a href="{{ base }}"{% if not section and league %} class="active"{% endif %}>Overview</a>
-          <a href="{{ base }}methods"{% if section == "methods" %} class="active"{% endif %}>Methods</a>
-          <a href="{{ base }}builds"{% if section == "builds" %} class="active"{% endif %}>Builds</a>
-          <a href="{{ base }}mechanics"{% if section == "mechanics" %} class="active"{% endif %}>Mechanics</a>
-          <a href="{{ base }}emerging"{% if section == "emerging" %} class="active"{% endif %}>Emerging</a>
+          <a href="{{ base }}"{% if not section and league %} class="active" aria-current="page"{% endif %}>Overview</a>
+          <a href="{{ base }}methods"{% if section == "methods" %} class="active" aria-current="page"{% endif %}>Methods</a>
+          <a href="{{ base }}builds"{% if section == "builds" %} class="active" aria-current="page"{% endif %}>Builds</a>
+          <a href="{{ base }}emerging"{% if section == "emerging" %} class="active" aria-current="page"{% endif %}>Emerging</a>
+          <a href="{{ base }}group"{% if section == "group" %} class="active" aria-current="page"{% endif %}>Group</a>
+        {% endif %}
+        {% if nav_league or user.is_admin %}
+        <details class="menu more-menu{% if more_active %} active{% endif %}">
+          <summary>More <span class="caret" aria-hidden="true">&#9662;</span></summary>
+          <div class="menu-pop" role="group" aria-label="More">
+            {% if nav_league %}
+            <a href="{{ base }}backtest"{% if section == "backtest" %} class="active" aria-current="page"{% endif %}>Backtest</a>
+            <a href="{{ base }}sources"{% if section == "sources" %} class="active" aria-current="page"{% endif %}>Sources</a>
+            {% if user.is_admin %}<a href="{{ base }}research"{% if section == "research" %} class="active" aria-current="page"{% endif %}>Research</a>{% endif %}
+            {% endif %}
+            {% if user.is_admin %}
+            <a href="/admin/leagues"{% if request.url.path == "/admin/leagues" %} class="active" aria-current="page"{% endif %}>Leagues</a>
+            <a href="/admin/users"{% if admin_path and request.url.path != "/admin/leagues" %} class="active" aria-current="page"{% endif %}>Admin</a>
+            {% endif %}
+          </div>
+        </details>
+        <div class="nav-group" role="group" aria-label="More">
+          <span class="nav-group-label">More</span>
+          {% if nav_league %}
           <a href="{{ base }}backtest"{% if section == "backtest" %} class="active"{% endif %}>Backtest</a>
           <a href="{{ base }}sources"{% if section == "sources" %} class="active"{% endif %}>Sources</a>
-          <a href="{{ base }}group"{% if section == "group" %} class="active"{% endif %}>Group</a>
           {% if user.is_admin %}<a href="{{ base }}research"{% if section == "research" %} class="active"{% endif %}>Research</a>{% endif %}
-        {% endif %}
-        {% if user.is_admin %}
-          <a href="/admin/leagues">Leagues</a>
-          <a href="/admin/users">Admin</a>
+          {% endif %}
+          {% if user.is_admin %}
+          <a href="/admin/leagues"{% if request.url.path == "/admin/leagues" %} class="active"{% endif %}>Leagues</a>
+          <a href="/admin/users"{% if admin_path and request.url.path != "/admin/leagues" %} class="active"{% endif %}>Admin</a>
+          {% endif %}
+        </div>
         {% endif %}
       {% endif %}
     {% endblock %}
     </nav>
     {% if user %}
-    <div class="user-menu">
-      <span class="user-name">{{ user.username }}{% if user.is_admin %} <span class="badge-emerging">admin</span>{% endif %}</span>
-      <a href="/account">Account</a>
-      <form method="post" action="/logout" class="inline-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <button type="submit" class="link-button">Log out</button>
-      </form>
-    </div>
+    <details class="menu user-menu">
+      <summary aria-label="Account menu for {{ user.username }}">
+        <span class="avatar" aria-hidden="true">{{ user.username[:1]|upper }}</span>
+        <span class="user-name">{{ user.username }}</span>
+        {% if user.is_admin %}<span class="badge-emerging">admin</span>{% endif %}
+        <span class="caret" aria-hidden="true">&#9662;</span>
+      </summary>
+      <div class="menu-pop menu-pop-right">
+        <a href="/account">Account</a>
+        {% if user.is_admin %}<a href="/admin/users">Admin</a>{% endif %}
+        <form method="post" action="/logout" class="inline-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <button type="submit" class="menu-item">Log out</button>
+        </form>
+      </div>
+    </details>
+    {% elif request.url.path != "/login" %}
+    <a class="btn-login" href="/login">Log in</a>
     {% endif %}
     </div>
   </header>

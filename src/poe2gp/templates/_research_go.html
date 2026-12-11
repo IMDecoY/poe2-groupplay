@@ -1,0 +1,15 @@
+{# One-click research start (admin). go = view.go_ctx(); posts the normal defaults. #}
+{% macro go_form(league, go, csrf_token, label="Go") -%}
+{% if go.active %}
+<span role="status"><a class="go-btn go-running" href="/l/{{ go.active.slug }}/research/runs/{{ go.active.id }}">
+  <span class="go-spin" aria-hidden="true"></span>Running&hellip; (view progress)</a></span>
+{% if not go.same_league %}<p class="muted go-note">Run #{{ go.active.id }} is active in {{ go.active.name }}; one run at a time.</p>{% endif %}
+{% else %}
+<form method="post" action="/l/{{ league.slug }}/research/run" class="go-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="backend" value="{{ go.backend }}">
+  <input type="hidden" name="mode" value="normal">
+  <button type="submit" class="go-btn">{{ label }}</button>
+</form>
+{% endif %}
+{%- endmacro %}

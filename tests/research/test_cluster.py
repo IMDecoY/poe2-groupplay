@@ -761,3 +761,40 @@ def test_adjudication_sees_matching_alias(conn: sqlite3.Connection) -> None:
     assert llm.count("SameAnswer") == 1
     user = llm.calls[0][1]
     assert "Name A: rarity farm duo" in user and "Name B: Rarity farm squads" in user
+
+
+def test_merge_keeps_gear_data_and_method_items(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    keep = kb.create_build(conn, lid, name="Ritualist Aurabot", role="aurabot")
+    drop = kb.create_build(
+        conn, lid, name="Ritualist Aura Bot", role="aurabot", party_size_min=2, party_size_max=4
+    )
+    kb.add_build_items(conn, keep, [{"item_name": "Gravebind", "seen_in": 1}])
+    kb.add_build_items(
+        conn,
+        drop,
+        [
+            {"item_name": "gravebind", "seen_in": 3, "mods_json": {"x": 1}, "source": "pob"},
+            {"item_name": "Alpha's Howl", "seen_in": 2, "source": "pob", "mods_json": {}},
+        ],
+    )
+    conn.execute("UPDATE builds SET pob_count = 3 WHERE id = ?", (drop,))
+    cluster.merge_entities(conn, "build", keep, drop)
+    b = kb.get_build(conn, keep)
+    assert b["pob_count"] == 3 and (b["party_size_min"], b["party_size_max"]) == (2, 4)
+    by_name = {i["item_name"].lower(): i for i in b["items"]}
+    assert by_name["gravebind"]["seen_in"] == 3 and by_name["alpha's howl"]["seen_in"] == 2
+    assert by_name["alpha's howl"]["source"] == "pob"  # moved, not recreated
+
+    m_keep = kb.create_method(conn, lid, name="Rarity Duo A")
+    m_drop = kb.create_method(conn, lid, name="Rarity Duo B")
+    kb.add_method_items(conn, m_keep, [{"kind": "tablet", "name": "Breach Tablet"}])
+    kb.add_method_items(
+        conn,
+        m_drop,
+        [{"kind": "tablet", "name": "Breach Tablet"}, {"kind": "map", "name": "Vaal Temple"}],
+    )
+    cluster.merge_entities(conn, "method", m_keep, m_drop)
+    got = sorted((i["kind"], i["name"]) for i in kb.get_method_items(conn, m_keep))
+    assert got == [("map", "Vaal Temple"), ("tablet", "Breach Tablet")]
+    assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 2

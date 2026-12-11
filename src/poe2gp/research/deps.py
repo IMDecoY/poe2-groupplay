@@ -6,7 +6,7 @@ import httpx
 
 from poe2gp.config import Settings
 from poe2gp.research._http import HostBlocks, RobotsGuard, Throttle, user_agent
-from poe2gp.research.fetch import Fetcher
+from poe2gp.research.fetch import Fetcher, permitted_hosts
 from poe2gp.research.llm import ClaudeCodeRunner, HermesRunner, QwenLlm
 from poe2gp.research.netguard import GuardedTransport
 from poe2gp.research.pipeline import Deps
@@ -101,6 +101,7 @@ def make_fetcher(
         host_blocks=HostBlocks(),
         owns_clients=owns,
         reddit_api=make_reddit_api(settings, client),
+        permitted_hosts=permitted_hosts(settings),
     )
 
 
@@ -150,6 +151,7 @@ def build_deps(
         robots=robots,
         host_blocks=blocks,
         reddit_api=reddit_api,
+        permitted_hosts=permitted_hosts(settings),
     )
     llm = QwenLlm(client, settings.qwen_url, settings.qwen_model)
     runner: ClaudeCodeRunner | HermesRunner | None = None

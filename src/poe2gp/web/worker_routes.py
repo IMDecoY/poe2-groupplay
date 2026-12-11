@@ -136,6 +136,16 @@ def _validate[M: BaseModel](model: type[M], data: Any) -> M:
         raise HTTPException(status_code=422, detail=errors[:20]) from exc  # type: ignore[arg-type]
 
 
+def _snapshot(conn: sqlite3.Connection, run_id: int, league_id: int, phase: str) -> None:
+    """Confidence snapshot for the run summary's top movers (own transaction; a failure is
+    logged and never blocks or changes a claim / finish)."""
+    try:
+        with db.transaction(conn):
+            kb.snapshot_run_scores(conn, run_id, league_id, phase)
+    except Exception:  # noqa: BLE001
+        logger.exception("score snapshot (%s) failed for run %d", phase, run_id)
+
+
 def _claimed_run(conn: sqlite3.Connection, run_id: int) -> sqlite3.Row:
     """A worker-claimed run that is still running (404 unknown, 409 otherwise)."""
     row = conn.execute("SELECT * FROM research_runs WHERE id = ?", (run_id,)).fetchone()
@@ -193,6 +203,7 @@ def claim(
     if not rows:
         return {"run": None}
     row = rows[0]
+    _snapshot(conn, row["id"], row["league_id"], "before")
     league = conn.execute("SELECT * FROM leagues WHERE id = ?", (row["league_id"],)).fetchone()
     logger.info("run %d claimed by %s", row["id"], claimed_by)
     return {
@@ -471,6 +482,7 @@ def finish(
     except Exception as exc:  # noqa: BLE001 - scoring must not hide the run's real outcome
         logger.exception("scoring failed for run %d", run_id)
         run.event("score", f"scoring failed: {type(exc).__name__}: {exc}", "error")
+    _snapshot(conn, run_id, run.league_id, "after")
     with db.transaction(conn):
         updated = conn.execute(
             "UPDATE research_runs SET status = ?, finished_at = ?, error = ?, stats_json = ? "

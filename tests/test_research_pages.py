@@ -197,7 +197,7 @@ def test_events_partial(admin: TestClient) -> None:
     resp = admin.get(f"/l/{SLUG}/research/runs/{run_id}/events")
     assert resp.status_code == 200
     assert "<html" not in resp.text
-    assert 'hx-trigger="every 3s"' in resp.text
+    assert 'hx-trigger="every 3s [!document.hidden]"' in resp.text
     assert f"/l/{SLUG}/research/runs/{run_id}/events" in resp.text
     assert "&lt;b&gt;hello&lt;/b&gt; events" in resp.text
     assert "<script>x" not in resp.text

@@ -1,0 +1,19 @@
+{# Shared UI bits for lists and the overview. #}
+{% macro conf_bar(value) -%}
+{% set v = value or 0 %}
+<span class="conf" title="Confidence {{ '%.2f'|format(v) }}">
+  <span class="conf-bar" aria-hidden="true"><span class="conf-fill{% if v < 0.33 %} low{% elif v < 0.66 %} mid{% endif %}" style="width: {{ (v * 100)|round|int }}%"></span></span>
+  <span class="conf-num">{{ "%.2f"|format(v) }}</span>
+</span>
+{%- endmacro %}
+
+{% macro chips(items, url="", limit=3) -%}
+{% for item in items[:limit] %}<a class="chip" href="{{ url }}{{ item|urlencode }}" title="{{ item }}">{{ item }}</a>{% else %}<span class="muted">—</span>{% endfor %}
+{%- if items|length > limit %}<span class="chip chip-more" title="{{ items[limit:]|join(' · ') }}">+{{ items|length - limit }}</span>{% endif %}
+{%- endmacro %}
+
+{% macro sort_th(col, target="#list-results") -%}
+<th scope="col" aria-sort="{{ col.aria }}"{% if col.num %} class="num"{% endif %}>
+  <a class="sort-link" href="{{ col.href }}" hx-get="{{ col.href }}" hx-target="{{ target }}" hx-push-url="true">{{ col.label }}<span class="sort-arrow" aria-hidden="true">{% if col.arrow %} {{ col.arrow }}{% endif %}</span></a>
+</th>
+{%- endmacro %}

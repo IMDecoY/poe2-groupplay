@@ -9,12 +9,15 @@ from collections.abc import Callable, Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from difflib import SequenceMatcher
+from functools import lru_cache
 from typing import Any, Protocol
 
 from pydantic import BaseModel
 
 from poe2gp import kb
+from poe2gp.links import pob_link
 from poe2gp.research import cluster, taxonomy
+from poe2gp.research import mechanics as mech_vocab
 from poe2gp.research.errors import LlmError
 from poe2gp.research.extract import ExtractedItem
 from poe2gp.research.score import parse_ts, to_iso
@@ -114,6 +117,123 @@ def _clean(values: Sequence[str] | None) -> list[str]:
             seen.add(key)
             out.append(v.strip())
     return out
+
+
+# --- setup details (tablets, maps, rates) -------------------------------------------------
+
+_NUM = r"(\d+(?:[.,]\d+)?)"
+_DIV_RATE = re.compile(
+    rf"(?<![\w.]){_NUM}(?:\s*[-\u2013]\s*{_NUM})?\s*(?:divs?|divines?)\s*"
+    r"(?:/|per|an?|every)\s*(?:h|hr|hrs|hour|hours)\b",
+    re.IGNORECASE,
+)
+_PER_MAP = re.compile(
+    r"(?:/|\bper\b|\ban?\b|\bevery\b)\s*(?:\d+\s*)?(?:maps?|runs?)\b", re.IGNORECASE
+)
+MAX_DIV_PER_HOUR = 1000.0
+_ITEM_KINDS = (("tablet", "tablets"), ("map", "map_types"), ("waystone_mod", "waystone_mods"))
+
+
+def _number(raw: str) -> float:
+    return float(raw.replace(",", "."))
+
+
+def parse_div_per_hour(text: str | None) -> float | None:
+    """Divines per hour from a clear rate in a profit claim ("12 div/h", "~30 divines per
+    hour", "10 div an hour", "10-15 div/h" -> midpoint); None when absent or ambiguous
+    (per map / per N maps, or several different rates)."""
+    if not text or _PER_MAP.search(text):
+        return None
+    rates: set[float] = set()
+    for m in _DIV_RATE.finditer(text):
+        lo = _number(m.group(1))
+        hi = _number(m.group(2)) if m.group(2) else lo
+        if hi < lo:
+            return None
+        rates.add(round((lo + hi) / 2, 2))
+    if len(rates) != 1:
+        return None
+    value = next(iter(rates))
+    return value if 0 < value <= MAX_DIV_PER_HOUR else None
+
+
+@lru_cache(maxsize=1)
+def _catalog() -> Any:
+    """The bundled item catalog, or None when unavailable (names then stay as written)."""
+    try:
+        from poe2gp.research.catalog import load_catalog
+
+        return load_catalog()
+    except Exception as exc:  # noqa: BLE001 - a missing catalog must never break a merge
+        logger.warning("item catalog unavailable: %s", exc)
+        return None
+
+
+def canonical_item_name(kind: str, name: str) -> str:
+    """Catalog's exact name for tablets and maps, else the cleaned name as written."""
+    name = " ".join(name.split())
+    if kind not in ("tablet", "map"):
+        return name
+    catalog = _catalog()
+    if catalog is None:
+        return name
+    try:
+        hit = catalog.lookup(name, kind=kind)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("catalog lookup failed for %r: %s", name, exc)
+        return name
+    return str(hit.name) if hit is not None else name
+
+
+# Waystone tiers written into map types: "T16", "t 15", "tier 16", "T15+",
+# "tier 14-16", "T16 waystones", "waystone tier 15".
+_TIER_RE = re.compile(
+    r"^(?:waystones?\s+)?(?:tier\s+)?t?\s*(\d+)"
+    r"(?:\s*[-–]\s*t?\s*(\d+))?"
+    r"\s*(\+?)\s*(?:waystones?)?$",
+    re.IGNORECASE,
+)
+
+
+def _catalog_name(name: str, kind: str) -> str | None:
+    """The catalog's exact name for ``name`` under ``kind``, or None (missing catalog too)."""
+    catalog = _catalog()
+    if catalog is None:
+        return None
+    try:
+        hit = catalog.lookup(name, kind=kind)
+    except Exception as exc:  # noqa: BLE001
+        logger.debug("catalog lookup failed for %r: %s", name, exc)
+        return None
+    return str(hit.name) if hit is not None else None
+
+
+def classify_setup_item(kind: str, name: str) -> tuple[str, str] | None:
+    """The (kind, canonical name) to store for a method setup item; None when empty.
+
+    Map types split three ways: a catalog map stays kind 'map' (canonical name),
+    a waystone tier becomes kind 'waystone_tier' ("Tier 16" / "Tier 15+" /
+    "Tier 14–16"), anything else becomes kind 'other' (cleaned name). Tablets get
+    the catalog name when known (kinds tablet or unique), else stay as written.
+    """
+    cleaned = " ".join(name.split())
+    if not cleaned:
+        return None
+    if kind == "map":
+        tier = _TIER_RE.match(cleaned)
+        if tier is not None:
+            low, high, plus = tier.group(1), tier.group(2), tier.group(3)
+            label = f"Tier {low}–{high}" if high else f"Tier {low}{plus}"
+            return ("waystone_tier", label)
+        canonical = _catalog_name(cleaned, "map")
+        return ("map", canonical) if canonical is not None else ("other", cleaned)
+    if kind == "tablet":
+        for catalog_kind in ("tablet", "unique"):
+            canonical = _catalog_name(cleaned, catalog_kind)
+            if canonical is not None:
+                return ("tablet", canonical)
+        return ("tablet", cleaned)
+    return (kind, cleaned)
 
 
 class Merger:
@@ -281,6 +401,7 @@ class Merger:
         if existing is not None and created_canonical:
             kb.add_alias(self.conn, self.league_id, "build", existing, item.name)
             self._set_build_children(existing, skills, items)
+            self._fill_build_extras(existing, d)
             return existing, True
         if existing is None:
             fields: dict[str, Any] = {
@@ -297,6 +418,7 @@ class Merger:
             bid = kb.create_build(self.conn, self.league_id, **fields)
             kb.add_alias(self.conn, self.league_id, "build", bid, item.name)
             self._set_build_children(bid, skills, items)
+            self._fill_build_extras(bid, d)
             return bid, True
         kb.add_alias(self.conn, self.league_id, "build", existing, item.name)
         row = kb.get_build(self.conn, existing)
@@ -319,7 +441,33 @@ class Merger:
             if updates:
                 kb.update_build(self.conn, existing, **updates)
             self._set_build_children(existing, skills, items, row)
+            self._fill_build_extras(existing, d)
         return existing, False
+
+    def _fill_build_extras(self, build_id: int, d: dict[str, Any]) -> None:
+        """Playstyle, budget tier, party size and PoB link: fill empty fields only, never an
+        admin-locked build."""
+        row = self.conn.execute(
+            "SELECT locked, playstyle, budget_tier, party_size_min, party_size_max, pob_url "
+            "FROM builds WHERE id = ?",
+            (build_id,),
+        ).fetchone()
+        if row is None or row["locked"]:
+            return
+        lo, hi = d.get("party_size_min"), d.get("party_size_max")
+        if lo and hi and lo > hi:
+            lo, hi = hi, lo
+        pob = d.get("pob_url")
+        candidates = {
+            "playstyle": d.get("playstyle"),
+            "budget_tier": d.get("budget_tier"),
+            "party_size_min": lo,
+            "party_size_max": hi,
+            "pob_url": pob if isinstance(pob, str) and pob_link(pob) else None,
+        }
+        updates = {k: v for k, v in candidates.items() if v and not row[k]}
+        if updates:
+            kb.update_build(self.conn, build_id, **updates)
 
     def _set_build_children(
         self,
@@ -358,7 +506,11 @@ class Merger:
     ) -> tuple[int, bool]:
         d = item.data
         names = [item.name, *_clean(d.get("aliases"))]
-        mechanics = _clean(d.get("mechanics"))
+        mechanics, facts = mech_vocab.split_mechanics(
+            [*_clean(d.get("mechanics")), *_clean(d.get("key_facts"))]
+        )
+        facts = facts[: mech_vocab.MAX_FACTS]
+        mechanics = mech_vocab.merge_unique(mechanics, mech_vocab.name_mechanics(item.name))
         lo, hi = d.get("party_size_min"), d.get("party_size_max")
         if lo and hi and lo > hi:
             lo, hi = hi, lo
@@ -384,6 +536,7 @@ class Merger:
                 self.league_id,
                 name=item.name,
                 mechanics_json=mechanics,
+                facts_json=facts,
                 summary=item.quote if item.quote_verified >= 0.5 else None,
                 atlas_setup=d.get("atlas_setup"),
                 party_size_min=lo,
@@ -423,6 +576,9 @@ class Merger:
             extra = [m for m in mechanics if kb.normalize_name(m) not in have]
             if extra:
                 updates["mechanics_json"] = [*row["mechanics"], *extra]
+            more_facts = mech_vocab.merge_facts(row["facts"], facts)
+            if more_facts != row["facts"]:
+                updates["facts_json"] = more_facts
             first = self._earlier(row["first_seen_at"], published_at)
             if first:
                 updates["first_seen_at"] = first
@@ -430,7 +586,38 @@ class Merger:
                 kb.update_method(self.conn, mid, **updates)
         if not row["locked"]:
             self._merge_roles(mid, row["roles"], d.get("roles") or [])
+            self._merge_method_setup(mid, d)
         return mid, created
+
+    def _merge_method_setup(self, method_id: int, d: dict[str, Any]) -> None:
+        """Add-only tablets / map types / waystone mods, and est_div_per_hour from a clear rate."""
+        have = {
+            (r["kind"], kb.normalize_name(r["name"]))
+            for r in kb.get_method_items(self.conn, method_id)
+        }
+        new: list[dict[str, Any]] = []
+        for kind, key in _ITEM_KINDS:
+            for raw in _clean(d.get(key)):
+                classified = classify_setup_item(kind, raw)
+                if classified is None:
+                    continue
+                item_kind, name = classified
+                sig = (item_kind, kb.normalize_name(name))
+                if not sig[1] or sig in have:
+                    continue
+                have.add(sig)
+                new.append(
+                    {"kind": item_kind, "name": name, "priority": "core", "source": "research"}
+                )
+        if new:
+            kb.add_method_items(self.conn, method_id, new)
+        row = self.conn.execute(
+            "SELECT profit_claim, est_div_per_hour FROM farm_methods WHERE id = ?", (method_id,)
+        ).fetchone()
+        if row is not None and row["est_div_per_hour"] is None:
+            rate = parse_div_per_hour(row["profit_claim"])
+            if rate is not None:
+                kb.update_method(self.conn, method_id, est_div_per_hour=rate)
 
     def _find_build(self, hint: str | None) -> int | None:
         if not hint or not kb.normalize_name(hint):

@@ -310,3 +310,34 @@ def test_empty_names_are_dropped_after_glossary_mapping() -> None:
     res = _run(ext, text=quote, glossary=GLOSS)
     assert res.items == []
     assert res.dropped.get("empty_name") == 1
+
+
+def test_pob_url_kept_only_when_verbatim_on_the_page() -> None:
+    from poe2gp.research.extract import process_extraction
+    from poe2gp.research.schemas import DocExtraction
+
+    page = "My build guide, PoB here: https://pobb.in/abcdef and a vid https://www.youtube.com/x"
+
+    def run(url: str | None, text: str | None = page) -> object:
+        ext = DocExtraction.model_validate(
+            {
+                "relevant": True,
+                "builds": [{"name": "B", "evidence_quote": "My build guide", "pob_url": url}],
+            }
+        )
+        out = process_extraction(
+            ext,
+            norm_text="my build guide pob here",
+            allowed_urls=["https://guide.example/x"],
+            league_name="L",
+            other_leagues=[],
+            page_text=text,
+        )
+        assert len(out) == 1  # a copied PoB link never gets the item dropped as foreign
+        return out[0].data["pob_url"]
+
+    assert run("https://pobb.in/abcdef") == "https://pobb.in/abcdef"
+    assert run("https://pobb.in/zzzzzz") is None  # not on the page
+    assert run("https://www.youtube.com/x") is None  # on the page, but not a PoB host
+    assert run("https://pobb.in/abcdef", None) is None  # page unreadable: cannot verify
+    assert run(None) is None

@@ -1,71 +1,40 @@
 {% extends "base.html" %}
 {% block title %}Methods - {{ league.name }} - PoE2 Group Play{% endblock %}
 {% block content %}
-<h1>Farming methods</h1>
+<div class="page-head">
+  <h1>Farming methods</h1>
+  <p class="muted">Group-friendly ways to farm in {{ league.name }}, best confidence first.</p>
+</div>
 
-<form method="get" action="/l/{{ league.slug }}/methods" class="panel" aria-label="Filter methods">
-  <div class="stack">
-    <label>Group focus
-      <select name="group_only">
-        <option value="1"{% if group_only %} selected{% endif %}>group-focused only</option>
-        <option value="0"{% if not group_only %} selected{% endif %}>all methods</option>
-      </select>
-    </label>
-    <label>Status
-      <select name="status">
-        <option value="">any</option>
-        {% for s in statuses %}
-        <option value="{{ s }}"{% if status == s %} selected{% endif %}>{{ s }}</option>
-        {% endfor %}
-      </select>
-    </label>
-    <label>Mechanic
-      <input type="text" name="mechanic" value="{{ mechanic }}" class="wide" placeholder="e.g. delirium">
-    </label>
-    <div><button type="submit">Filter</button></div>
-  </div>
+<form class="list-filters" method="get" action="/l/{{ league.slug }}/methods" aria-label="Filter methods"
+      hx-get="/l/{{ league.slug }}/methods" hx-target="#list-results" hx-push-url="true"
+      hx-trigger="change, input delay:300ms from:find input[type=search]">
+  <input type="hidden" id="f-sort" name="sort" value="{{ sort }}">
+  <input type="hidden" id="f-dir" name="dir" value="{{ dir }}">
+  <label class="grow">Search
+    <input type="search" name="q" value="{{ q }}" placeholder="Name or alias">
+  </label>
+  <label>Mechanic
+    <select name="mechanic">
+      <option value="">Any</option>
+      {% for m in mechanics_options %}
+      <option value="{{ m }}"{% if mechanic|lower == m|lower %} selected{% endif %}>{{ m }}</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label>Party size
+    <select name="party">
+      <option value="">Any</option>
+      {% for n in party_sizes %}
+      <option value="{{ n }}"{% if party == n|string %} selected{% endif %}>{{ n }} players</option>
+      {% endfor %}
+    </select>
+  </label>
+  <label class="check"><input type="checkbox" name="outdated" value="1"{% if outdated %} checked{% endif %}> Include outdated</label>
+  <noscript><button type="submit">Apply</button></noscript>
 </form>
 
-<div class="panel">
-  <div class="table-wrap"><table>
-    <thead>
-      <tr>
-        <th>Rank</th>
-        <th>Name</th>
-        <th>Group</th>
-        <th>Confidence</th>
-        <th>Roles</th>
-        <th>Party size</th>
-        <th>First seen</th>
-      </tr>
-    </thead>
-    <tbody>
-      {% for row in rows %}
-      <tr>
-        <td>{{ row.rank }}</td>
-        <td>
-          <a href="/l/{{ league.slug }}/methods/{{ row.entity.id }}">{{ row.entity.name }}</a>
-          {% if row.emerging %}<span class="badge-emerging">emerging</span>{% endif %}
-        </td>
-        <td>
-          {% if (row.entity.group_score or 0) >= 0.2 %}
-          <span class="badge-verified">{{ "%.2f"|format(row.entity.group_score or 0) }}</span>
-          {% else %}
-          <span class="badge-unverified">{{ "%.2f"|format(row.entity.group_score or 0) }}</span>
-          {% endif %}
-        </td>
-        <td>
-          {{ "%.2f"|format(row.entity.confidence or 0) }}
-          <meter min="0" max="1" low="0.33" high="0.66" optimum="1" value="{{ row.entity.confidence or 0 }}"></meter>
-        </td>
-        <td>{{ row.roles or "—" }}</td>
-        <td>{{ row.party_size }}</td>
-        <td>{{ row.first_seen or "—" }}</td>
-      </tr>
-      {% else %}
-      <tr><td colspan="7" class="muted">No methods yet — run research.</td></tr>
-      {% endfor %}
-    </tbody>
-  </table></div>
+<div id="list-results" class="panel list-results" aria-live="polite">
+  {% include "_methods_results.html" %}
 </div>
 {% endblock %}

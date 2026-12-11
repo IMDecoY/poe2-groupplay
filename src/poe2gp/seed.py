@@ -102,7 +102,7 @@ def load_seed(conn: sqlite3.Connection, path: Path | None = None) -> dict[str, i
         kb.add_alias(conn, league_id, "build", build_id, name)
         items = build.get("items") or []
         if items:
-            kb.set_build_items(conn, build_id, [dict(item) for item in items])
+            kb.set_build_items(conn, build_id, [{"source": "seed", **dict(item)} for item in items])
         add_claims("build", build_id, [str(u) for u in build.get("source_urls", [])])
         counts["builds"] += 1
 
@@ -141,6 +141,9 @@ def load_seed(conn: sqlite3.Connection, path: Path | None = None) -> dict[str, i
                 entry["build_id"] = kb.find_by_alias(conn, league_id, "build", str(hint))
             roles.append(entry)
         kb.set_method_roles(conn, method_id, roles)
+        setup_items = [{"source": "seed", **dict(i)} for i in method.get("items") or []]
+        if setup_items:
+            kb.add_method_items(conn, method_id, setup_items)
         add_claims("method", method_id, [str(u) for u in method.get("source_urls", [])])
         counts["methods"] += 1
 

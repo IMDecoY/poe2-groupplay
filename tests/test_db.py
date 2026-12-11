@@ -27,6 +27,7 @@ EXPECTED_TABLES = {
     "entity_aliases",
     "metric_snapshots",
     "settings",
+    "method_items",
 }
 
 
@@ -38,7 +39,7 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 def test_migrate_fresh(tmp_path: Path) -> None:
     conn = connect(tmp_path / "test.db")
     try:
-        assert migrate(conn) == [1, 2, 3, 4, 5, 6, 7]
+        assert migrate(conn) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13]
         tables = _tables(conn)
         assert EXPECTED_TABLES <= tables, f"missing: {EXPECTED_TABLES - tables}"
     finally:
@@ -118,6 +119,175 @@ def test_migration_007_rebuild_keeps_claims(tmp_path: Path) -> None:
         # the claims FK still points at the rebuilt table, so cascades keep working
         conn.execute("DELETE FROM sources WHERE id = 1")
         assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def _migrate_up_to(conn: sqlite3.Connection, last: int) -> None:
+    """Apply only migrations <= `last` (a DB as it was before a later migration shipped)."""
+    from poe2gp import db
+
+    conn.execute(
+        "CREATE TABLE IF NOT EXISTS schema_version (version INTEGER PRIMARY KEY, "
+        "name TEXT NOT NULL, applied_at TEXT NOT NULL DEFAULT (datetime('now')))"
+    )
+    for path in sorted((Path(db.__file__).parent / "migrations").glob("[0-9][0-9][0-9]_*.sql")):
+        version = int(path.name[:3])
+        if version > last:
+            continue
+        sql = path.read_text(encoding="utf-8")
+        rebuild = db._REBUILD_MARKER in sql
+        if rebuild:
+            conn.execute("PRAGMA foreign_keys=OFF")
+        db._apply(conn, version, path, sql, rebuild, [])
+        if rebuild:
+            conn.execute("PRAGMA foreign_keys=ON")
+
+
+def test_migration_008_keeps_data_and_adds_gear_schema(tmp_path: Path) -> None:
+    # regression guard: the sources rebuild must not cascade-delete claims / build items
+    conn = connect(tmp_path / "test.db")
+    try:
+        _migrate_up_to(conn, 7)
+        conn.execute(
+            "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
+        )
+        conn.execute("INSERT INTO users (id, username, pw_hash) VALUES (1, 'u', 'x')")
+        conn.execute("INSERT INTO sources (id, url, kind) VALUES (1, 'https://x/1', 'reddit')")
+        conn.execute("INSERT INTO builds (id, league_id, slug, name) VALUES (1, 1, 'b', 'B')")
+        conn.execute(
+            "INSERT INTO build_items (id, build_id, item_name) VALUES (1, 1, 'Headhunter')"
+        )
+        conn.execute(
+            "INSERT INTO characters (id, user_id, league_id, name, build_id) "
+            "VALUES (1, 1, 1, 'C', 1)"
+        )
+        conn.execute(
+            "INSERT INTO character_gear (character_id, build_item_id, have) VALUES (1, 1, 1)"
+        )
+        conn.execute(
+            "INSERT INTO claims (source_id, league_id, entity_type, entity_id, quote)"
+            " VALUES (1, 1, 'build', 1, 'q')"
+        )
+        assert migrate(conn) == [8, 9, 10, 11, 12, 13]
+        assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM build_items").fetchone()[0] == 1
+        assert conn.execute("SELECT COUNT(*) FROM character_gear").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        item = conn.execute("SELECT * FROM build_items").fetchone()
+        assert (item["source"], item["seen_in"], item["mods_json"]) == ("research", 0, None)
+        build = conn.execute("SELECT pob_count, gear_checked_at FROM builds").fetchone()
+        assert (build["pob_count"], build["gear_checked_at"]) == (0, None)
+        # new source kind, still-working cascade from the rebuilt table
+        conn.execute("INSERT INTO sources (id, url, kind) VALUES (2, 'https://pobb.in/a', 'pob')")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute("INSERT INTO sources (url, kind) VALUES ('https://x/9', 'nope')")
+        conn.execute("DELETE FROM sources WHERE id = 1")
+        assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 0
+        assert conn.execute("SELECT COUNT(*) FROM build_items").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_migration_009_keeps_method_items_and_adds_waystone_tier(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "test.db")
+    try:
+        _migrate_up_to(conn, 8)
+        conn.execute(
+            "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
+        )
+        conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
+        conn.execute(
+            "INSERT INTO method_items (id, method_id, kind, name, priority, source) "
+            "VALUES (1, 1, 'map', 'T16', 'core', 'research'), "
+            "(2, 1, 'tablet', 'Breach Tablet', 'optional', 'user')"
+        )
+        assert migrate(conn) == [9, 10, 11, 12, 13]
+        assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 2
+        rows = conn.execute(
+            "SELECT id, method_id, kind, name, priority, source FROM method_items ORDER BY id"
+        ).fetchall()
+        assert [(r["id"], r["kind"], r["name"], r["priority"], r["source"]) for r in rows] == [
+            (1, "map", "T16", "core", "research"),
+            (2, "tablet", "Breach Tablet", "optional", "user"),
+        ]
+        assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+        assert conn.execute("PRAGMA foreign_key_check").fetchall() == []
+        idx = conn.execute(
+            "SELECT name FROM sqlite_master WHERE type='index' AND name='idx_method_items_method'"
+        ).fetchone()
+        assert idx is not None
+        # the new kind is accepted, an unknown one still rejected, cascade still works
+        conn.execute(
+            "INSERT INTO method_items (method_id, kind, name) "
+            "VALUES (1, 'waystone_tier', 'Tier 16')"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO method_items (method_id, kind, name) VALUES (1, 'bogus', 'X')"
+            )
+        conn.execute("DELETE FROM farm_methods WHERE id = 1")
+        assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
+def test_migration_010_adds_ref_pob_column_to_populated_db(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "test.db")
+    try:
+        _migrate_up_to(conn, 9)
+        conn.execute(
+            "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
+        )
+        conn.execute("INSERT INTO builds (id, league_id, slug, name) VALUES (1, 1, 'b', 'B')")
+        assert migrate(conn) == [10, 11, 12, 13]
+        row = conn.execute("SELECT name, ref_pob_json FROM builds").fetchone()
+        assert (row["name"], row["ref_pob_json"]) == ("B", None)
+        conn.execute("UPDATE builds SET ref_pob_json = '{}' WHERE id = 1")
+    finally:
+        conn.close()
+
+
+def test_migration_011_adds_facts_json_default_to_populated_db(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "test.db")
+    try:
+        _migrate_up_to(conn, 10)
+        conn.execute(
+            "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
+        )
+        conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
+        assert migrate(conn) == [11, 12, 13]
+        row = conn.execute("SELECT name, facts_json FROM farm_methods").fetchone()
+        assert (row["name"], row["facts_json"]) == ("M", "[]")
+    finally:
+        conn.close()
+
+
+def test_method_items_constraints(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "test.db")
+    try:
+        migrate(conn)
+        conn.execute(
+            "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
+        )
+        conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
+        conn.execute("INSERT INTO method_items (method_id, kind, name) VALUES (1, 'tablet', 'T')")
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO method_items (method_id, kind, name) VALUES (1, 'tablet', 'T')"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO method_items (method_id, kind, name) VALUES (1, 'bogus', 'X')"
+            )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO method_items (method_id, kind, name, priority) "
+                "VALUES (1, 'map', 'X', 'upgrade')"
+            )
+        conn.execute("DELETE FROM farm_methods WHERE id = 1")
+        assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 0
     finally:
         conn.close()
 

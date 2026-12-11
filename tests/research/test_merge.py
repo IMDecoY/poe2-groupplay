@@ -3,9 +3,18 @@ from __future__ import annotations
 import sqlite3
 from datetime import UTC
 
+import pytest
+
 from poe2gp import kb
+from poe2gp.research import merge as merge_mod
 from poe2gp.research.errors import ExtractionError
-from poe2gp.research.merge import ContradictAnswer, Merger, SameAnswer
+from poe2gp.research.merge import (
+    ContradictAnswer,
+    Merger,
+    SameAnswer,
+    canonical_item_name,
+    parse_div_per_hour,
+)
 
 from .helpers import FakeLlm, add_source, item, league_id
 
@@ -278,3 +287,143 @@ def test_before_league_flag(conn: sqlite3.Connection) -> None:
     assert old_claim["data"]["before_league"] is True
     new_claim = _claims(conn, "mechanic", new_id)[0]
     assert "before_league" not in new_claim["data"]
+
+
+# --- T32: setup details, tablets/maps, est_div_per_hour -----------------------------------
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("12 div/h", 12.0),
+        ("~30 divines per hour", 30.0),
+        ("10 div an hour", 10.0),
+        ("Roughly 2.5 divs/hr with a juiced map", 2.5),
+        ("10-15 div/h", 12.5),
+        ("5 div per map", None),
+        ("about 40 div per 10 maps", None),
+        ("12 div/h solo, 30 div/h in party", None),
+        ("great profit", None),
+        ("", None),
+        (None, None),
+        ("5000 div/h", None),
+    ],
+)
+def test_parse_div_per_hour(text: str | None, expected: float | None) -> None:
+    assert parse_div_per_hour(text) == expected
+
+
+def test_build_extras_fill_only_empty_and_respect_lock(conn: sqlite3.Connection) -> None:
+    m = _merger(conn)
+    s1 = add_source(conn, "https://r/1")
+    s2 = add_source(conn, "https://r/2")
+    first = item(
+        "build", "Ritualist Aurabot", Q1, role="aurabot", class_name="Witch",
+        playstyle="Stands back and buffs", budget_tier="mid", party_size_min=3,
+        party_size_max=6, pob_url="https://pobb.in/abcdef",
+    )  # fmt: skip
+    stats = m.merge_document([first], s1, None)
+    bid = next(iter(stats.new["build"]))
+    b = kb.get_build(conn, bid)
+    assert (b["playstyle"], b["budget_tier"], b["party_size_min"], b["party_size_max"]) == (
+        "Stands back and buffs", "mid", 3, 6,
+    )  # fmt: skip
+    assert b["pob_url"] == "https://pobb.in/abcdef"
+    second = item(
+        "build", "Ritualist Aurabot", Q1, role="aurabot", playstyle="Other", budget_tier="high",
+        party_size_min=1, pob_url="https://pobb.in/zzzzzz",
+    )  # fmt: skip
+    m.merge_document([second], s2, None)
+    b = kb.get_build(conn, bid)
+    assert (b["playstyle"], b["budget_tier"], b["party_size_min"]) == (
+        "Stands back and buffs",
+        "mid",
+        3,
+    )
+    assert b["pob_url"] == "https://pobb.in/abcdef"
+    # a locked build is never touched; an off-site pob_url is never stored
+    kb.update_build(conn, bid, respect_lock=False, locked=1, playstyle=None, pob_url=None)
+    m.merge_document([second], s2, None)
+    b = kb.get_build(conn, bid)
+    assert b["playstyle"] is None and b["pob_url"] is None
+    kb.update_build(conn, bid, respect_lock=False, locked=0)
+    m.merge_document(
+        [item("build", "Ritualist Aurabot", Q1, role="aurabot", pob_url="https://evil.test/x")],
+        s2,
+        None,
+    )
+    assert kb.get_build(conn, bid)["pob_url"] is None
+
+
+def test_method_setup_items_add_only_and_normalized(conn: sqlite3.Connection) -> None:
+    m = _merger(conn)
+    s1 = add_source(conn, "https://r/1")
+    s2 = add_source(conn, "https://r/2")
+    stats = m.merge_document(
+        [
+            item(
+                "method", "Ritualist Aurabot Duo", Q1, party_size_min=2,
+                tablets=["Breach Tablet", " breach  tablet ", ""], map_types=["Vaal Temple"],
+                waystone_mods=["Rarity of Items found"], profit_claim="~30 divines per hour",
+            )
+        ],
+        s1,
+        None,
+    )  # fmt: skip
+    mid = next(iter(stats.new["method"]))
+    got = [
+        (i["kind"], i["name"], i["priority"], i["source"]) for i in kb.get_method_items(conn, mid)
+    ]
+    assert got == [
+        ("tablet", "Breach Tablet", "core", "research"),
+        ("waystone_mod", "Rarity of Items found", "core", "research"),
+        # "Vaal Temple" is not one of the 128 catalog maps -> kind 'other' (H2)
+        ("other", "Vaal Temple", "core", "research"),
+    ]
+    assert kb.get_method(conn, mid)["est_div_per_hour"] == 30.0
+    m.merge_document(
+        [
+            item(
+                "method", "Ritualist Aurabot Duo", Q1, party_size_min=2,
+                tablets=["breach tablet", "Delirium Tablet"], profit_claim="9 div/h",
+            )
+        ],
+        s2,
+        None,
+    )  # fmt: skip
+    names = [i["name"] for i in kb.get_method_items(conn, mid)]
+    assert names.count("Breach Tablet") == 1 and "Delirium Tablet" in names
+    assert kb.get_method(conn, mid)["est_div_per_hour"] == 30.0  # never overwritten
+    # a user-added item is kept, and a locked method gets nothing new
+    kb.add_method_items(conn, mid, [{"kind": "other", "name": "Mine", "source": "user"}])
+    kb.update_method(conn, mid, respect_lock=False, locked=1)
+    m.merge_document(
+        [item("method", "Ritualist Aurabot Duo", Q1, tablets=["New Tablet"])], s2, None
+    )
+    names = [i["name"] for i in kb.get_method_items(conn, mid)]
+    assert "Mine" in names and "New Tablet" not in names
+
+
+def test_ambiguous_rate_leaves_est_empty(conn: sqlite3.Connection) -> None:
+    m = _merger(conn)
+    s1 = add_source(conn, "https://r/1")
+    stats = m.merge_document(
+        [item("method", "Rarity Duo", Q1, party_size_min=2, profit_claim="5 div per map")], s1, None
+    )
+    assert kb.get_method(conn, next(iter(stats.new["method"])))["est_div_per_hour"] is None
+
+
+def test_catalog_name_preferred_for_tablets_and_maps(monkeypatch: pytest.MonkeyPatch) -> None:
+    class Hit:
+        name = "Breach Precursor Tablet"
+
+    class Cat:
+        def lookup(self, name: str, kind: str | None = None):
+            return Hit() if kind == "tablet" and "breach" in name.lower() else None
+
+    monkeypatch.setattr(merge_mod, "_catalog", lambda: Cat())
+    assert canonical_item_name("tablet", "breach tablet") == "Breach Precursor Tablet"
+    assert canonical_item_name("tablet", "Unknown Tablet") == "Unknown Tablet"
+    assert canonical_item_name("waystone_mod", "breach tablet") == "breach tablet"
+    monkeypatch.setattr(merge_mod, "_catalog", lambda: None)
+    assert canonical_item_name("tablet", "breach  tablet") == "breach tablet"

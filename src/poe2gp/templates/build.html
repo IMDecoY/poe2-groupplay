@@ -1,90 +1,173 @@
 {% extends "base.html" %}
+{% from "_item_card.html" import item_tip, slot_tip %}
+{% from "_macros.html" import conf_bar %}
+{% from "_tree.html" import passive_tree %}
 {% block title %}{{ build.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
 {% macro source_list(claims) %}
-<div class="panel">
-  <h2>Sources</h2>
-  {% if claims %}
-  <div class="stack">
-    {% for c in claims %}
-    <div>
-      {% if c.url %}
-      <a href="{{ c.url|safe_href }}">{% if c.title %}{{ c.title }}{% else %}{{ c.url }}{% endif %}</a>
-      {% else %}
-      <span class="muted">Unknown source</span>
-      {% endif %}
-      <span class="muted">{{ c.source_kind }}{% if c.published_at %} - {{ c.published_at }}{% endif %}</span>
-      {% if c.quote %}
-      <blockquote><p>&ldquo;{{ c.quote }}&rdquo;</p></blockquote>
-      {% endif %}
-      {% if c.quote_verified and c.quote_verified >= 1 %}
-      <span class="badge badge-verified">quote verified</span>
-      {% else %}
-      <span class="badge badge-unverified">unverified</span>
-      {% endif %}
-      {% if c.data.get("party_evidence_verified") %}
-      <span class="badge badge-emerging">party evidence</span>
-      {% endif %}
-    </div>
-    {% endfor %}
+{% if claims %}
+<div class="stack source-list">
+  {% for c in claims %}
+  <div class="source-item">
+    {% if c.url %}
+    <a href="{{ c.url|safe_href }}">{% if c.title %}{{ c.title }}{% else %}{{ c.url }}{% endif %}</a>
+    {% else %}
+    <span class="muted">Unknown source</span>
+    {% endif %}
+    <span class="muted">{{ c.source_kind }}{% if c.published_at %} - {{ c.published_at }}{% endif %}</span>
+    {% if c.quote %}
+    <blockquote><p>&ldquo;{{ c.quote }}&rdquo;</p></blockquote>
+    {% endif %}
+    {% if c.quote_verified and c.quote_verified >= 1 %}
+    <span class="badge badge-verified">quote verified</span>
+    {% else %}
+    <span class="badge badge-unverified">unverified</span>
+    {% endif %}
+    {% if c.data.get("party_evidence_verified") %}
+    <span class="badge badge-emerging">party evidence</span>
+    {% endif %}
   </div>
-  {% else %}
-  <p class="muted">No sources recorded for this build yet.</p>
+  {% endfor %}
+</div>
+{% else %}
+<p class="muted">No sources recorded for this build yet.</p>
+{% endif %}
+{% endmacro %}
+{% macro gem_card(g) %}
+      <div class="gem-card{% if g.main %} is-main{% endif %}{% if not g.enabled %} is-off{% endif %}">
+  <p class="gem-skill"><a href="{{ g.skill_url }}" rel="noopener">{{ g.skill }}</a>{% if g.main %} <span class="gem-tag">main</span>{% endif %}{% if g.swap %} <span class="gem-tag gem-tag-swap">swap</span>{% endif %}{% if not g.enabled %} <span class="gem-tag gem-tag-off">disabled</span>{% endif %}</p>
+  {% if g.supports %}
+  <ul class="gem-supports">{% for s in g.supports %}<li><a href="{{ s.url }}" rel="noopener">{{ s.name }}</a></li>{% endfor %}</ul>
   {% endif %}
 </div>
 {% endmacro %}
+{% macro doll_slot(s, set_class="") %}
+<div class="slot s-{{ s.key }}{% if set_class %} {{ set_class }}{% endif %}{% if s.item %} filled r-{{ s.item.rarity }}{% else %} empty{% endif %}">
+  {% if s.item %}{{ slot_tip(s.item, s.img_w, s.img_h) }}{% else %}<span class="slot-label">{{ s.label }}</span>{% endif %}
+</div>
+{% endmacro %}
+{% macro doll_row(label, slots, cls) %}
+{% if slots %}
+<div class="doll-row doll-row-{{ cls }}">
+  <p class="doll-row-label">{{ label }}</p>
+  <div class="doll-row-slots">{% for s in slots %}{{ doll_slot(s) }}{% endfor %}</div>
+</div>
+{% endif %}
+{% endmacro %}
 {% block content %}
-<h1>{{ build.name }}</h1>
-<p class="muted">
-  {{ build.role }}{% if build.class_name %} - {{ build.class_name }}{% endif %}{% if build.ascendancy %} / {{ build.ascendancy }}{% endif %}
-  - {{ build.status }}{% if build.budget_tier %} - {{ build.budget_tier }} budget{% endif %}
-</p>
-<div class="panel">
-  <h2>Overview</h2>
-  {% if build.summary %}<p>{{ build.summary }}</p>{% else %}<p class="muted">No summary yet.</p>{% endif %}
-  {% if build.playstyle %}<p><strong>Playstyle:</strong> {{ build.playstyle }}</p>{% endif %}
-  <p>
-    <strong>Party size:</strong>
-    {% if build.party_size_min or build.party_size_max %}
-    {{ build.party_size_min or "?" }}-{{ build.party_size_max or "?" }} players
-    {% else %}{{ "any" }}{% endif %}
-  </p>
-  <p class="muted">Confidence {{ "%.2f"|format(build.confidence or 0) }}, group score {{ "%.2f"|format(build.group_score or 0) }}.</p>
-</div>
-<div class="panel">
-  <h2>Links</h2>
-  <div class="stack">
-    {% if ninja_url %}
-    <p><a href="{{ ninja_url }}" rel="noopener">Find players on poe.ninja</a></p>
-    {% endif %}
-    {% for tm in time_machine %}
-    <p><a href="{{ tm.url|safe_href }}" rel="noopener">{{ tm.label }}</a></p>
-    {% endfor %}
-    {% if pob %}
-    <p><a href="{{ pob }}" rel="noopener">Path of Building</a></p>
-    {% endif %}
+{% set ref = build.ref_pob %}
+{% set cls_line = [build.class_name, build.ascendancy] | select | join(" › ") %}
+<header class="build-head panel">
+  <div class="bh-main">
+    <h1>{{ build.name }}</h1>
+    {% if cls_line %}<p class="bh-class">{{ cls_line }}</p>{% endif %}
+    <p class="bh-chips">
+      {% for r in roles %}<span class="role-tag role-{{ r|lower }}">{{ r }}</span>{% endfor %}
+      {% if build.budget_tier %}<span class="budget budget-{{ build.budget_tier }}">{{ build.budget_tier }} budget</span>{% endif %}
+      <span class="bh-chip">{{ party_label }}</span>
+      {% if ref and ref.level %}<span class="bh-chip bh-level">Level {{ ref.level }}</span>{% endif %}
+      {% if build.status and build.status != "active" %}<span class="status-tag">{{ build.status }}</span>{% endif %}
+    </p>
   </div>
+  <dl class="bh-stats">
+    <div><dt>Confidence</dt><dd>{{ conf_bar(build.confidence) }}</dd></div>
+    <div><dt>PoBs checked</dt><dd>{{ build.pob_count or 0 }} PoB{{ "" if build.pob_count == 1 else "s" }}</dd></div>
+    <div><dt>Group score</dt><dd class="bh-num">{{ "%.2f"|format(build.group_score or 0) }}</dd></div>
+  </dl>
+  <p class="bh-sr visually-hidden">Confidence {{ "%.2f"|format(build.confidence or 0) }}, group score {{ "%.2f"|format(build.group_score or 0) }}.</p>
+  <div class="bh-actions">
+    {% if ninja_url %}<a class="btn-link btn-primary" href="{{ ninja_url }}" rel="noopener">Find players on poe.ninja</a>{% endif %}
+    {% for tm in time_machine %}<a class="btn-link" href="{{ tm.url|safe_href }}" rel="noopener">{{ tm.label }}</a>{% endfor %}
+    {% if pob %}<a class="btn-link" href="{{ pob }}" rel="noopener">Path of Building</a>{% endif %}
+    {% if trade_url %}<a class="btn-link" href="{{ trade_url }}" rel="noopener">Trade search</a>{% endif %}
+    {% if user.is_admin %}<a class="btn-link btn-ghost" href="/l/{{ league.slug }}/builds/{{ build.id }}/edit">Edit</a>{% endif %}
+  </div>
+</header>
+
+<div class="char-grid">
+  <section class="panel char-panel" aria-labelledby="h-char">
+    <h2 id="h-char">Character</h2>
+    {% if doll.from_ref %}
+    <p class="muted char-sub">Reference PoB{% if ref.level %}, level {{ ref.level }}{% endif %}{% if ref.url %} - <a href="{{ ref.url|safe_href }}" rel="noopener">{{ ref.url }}</a>{% endif %}. Hover, focus or tap an item for its rolls.</p>
+    {% else %}
+    <p class="muted char-sub no-pob-note">No PoB yet &mdash; import one below. Showing the unique items this build is known for.</p>
+    {% endif %}
+    <div class="doll-panel">
+      {% if doll.swap_slots %}
+      <input type="checkbox" id="swap-toggle" class="swap-input">
+      <label for="swap-toggle" class="swap-toggle"><span class="swap-to-swap">Show weapon swap</span><span class="swap-to-main">Show main weapons</span></label>
+      {% endif %}
+      <div class="doll" role="group" aria-label="Equipped items">
+        {% for s in doll.slots %}{{ doll_slot(s, "set-main" if s.key in ("w1", "w2") else "") }}{% endfor %}
+        {% for s in doll.swap_slots %}{{ doll_slot(s, "set-swap") }}{% endfor %}
+      </div>
+      {{ doll_row("Charms", doll.charms, "charms") }}
+      {{ doll_row("Flasks", doll.flasks, "flasks") }}
+      {{ doll_row("Jewels", doll.jewels, "jewels") }}
+    </div>
+  </section>
+
+  <section class="panel gems-panel" aria-labelledby="h-gems">
+    <h2 id="h-gems">Skills</h2>
+    {% if gem_groups %}
+    {% if ref and ref.main_skill %}<p class="muted char-sub">Main skill: <strong class="gem-main-name">{{ ref.main_skill }}</strong></p>{% endif %}
+    {% set many = gem_groups|length > 20 %}
+    <div class="gem-list">
+      {% for g in (gem_groups[:14] if many else gem_groups) %}{{ gem_card(g) }}{% endfor %}
+    </div>
+    {% if many %}
+    <details class="gem-more">
+      <summary>Show {{ gem_groups|length - 14 }} more skills</summary>
+      <div class="gem-list">{% for g in gem_groups[14:] %}{{ gem_card(g) }}{% endfor %}</div>
+    </details>
+    {% endif %}
+    {% else %}
+    <p class="muted">No skills recorded.</p>
+    {% endif %}
+  </section>
 </div>
-<div class="panel">
-  <h2>Key skills</h2>
-  {% if skills %}
-  <ul>{% for s in skills %}<li>{{ s }}</li>{% endfor %}</ul>
-  {% else %}
-  <p class="muted">No skills recorded.</p>
+
+{% if tree %}
+<section class="panel tree-panel" aria-labelledby="h-tree">
+  <h2 id="h-tree">Passive tree</h2>
+  <p class="muted char-sub">{{ tree.nodes|length }} allocated passives{% if build.ascendancy %}, {{ build.ascendancy }} ascendancy{% endif %}. Drag to pan, scroll or pinch to zoom, hover or tap a passive for its stats.</p>
+  {% if tree.note %}<p class="tree-note">{{ tree.note }}</p>{% endif %}
+  {{ passive_tree(tree.version, tree.nodes, tree.ascendancy, tree.class_name, tree.notables) }}
+</section>
+{% endif %}
+
+{% if build.summary or build.playstyle or build.party_size_min or build.party_size_max %}
+<section class="panel prose-panel" aria-labelledby="h-notes">
+  <h2 id="h-notes">Playstyle &amp; notes</h2>
+  {% if build.summary %}<p>{{ build.summary }}</p>{% endif %}
+  {% if build.playstyle %}<p><strong>Playstyle:</strong> {{ build.playstyle }}</p>{% endif %}
+  {% if build.party_size_min or build.party_size_max %}
+  <p><strong>Party size:</strong> {{ build.party_size_min or "?" }}-{{ build.party_size_max or "?" }} players</p>
   {% endif %}
-</div>
-<div class="panel">
-  <h2>Items</h2>
+</section>
+{% endif %}
+
+<section class="panel items-panel" aria-labelledby="h-items">
+  <h2 id="h-items">What other PoBs use</h2>
+  {% if build.pob_count %}
+  <p class="muted">Checked against {{ build.pob_count }} PoB{{ "" if build.pob_count == 1 else "s" }}{% if build.gear_checked_at %} on {{ build.gear_checked_at[:10] }}{% endif %}. Hover, focus or tap an item name for its stats.</p>
+  {% else %}
+  <p class="muted">Hover, focus or tap an item name for its stats where known.</p>
+  {% endif %}
   {% if items %}
-  <div class="table-wrap"><table>
-    <thead><tr><th>Slot</th><th>Item</th><th>Kind</th><th>Priority</th><th>Links</th></tr></thead>
+  <div class="table-wrap"><table class="items-table">
+    <thead><tr><th scope="col">Slot</th><th scope="col">Item</th><th scope="col">Kind</th><th scope="col">Priority</th><th scope="col">Links</th></tr></thead>
     <tbody>
       {% for item in items %}
       <tr>
-        <td>{{ item.slot or "-" }}</td>
-        <td>{{ item.item_name }}{% if item.base_type %} <span class="muted">({{ item.base_type }})</span>{% endif %}</td>
+        <td class="slot-cell">{{ item.slot or "-" }}</td>
+        <td>
+          {{ item_tip(item.card, "i" ~ loop.index, item.item_name) }}{% if item.base_type %} <span class="muted">({{ item.base_type }})</span>{% endif %}
+          {% if build.pob_count and item.seen_in %}<span class="seen-in">in {{ item.seen_in }} of {{ build.pob_count }} PoBs</span>{% endif %}
+          {% if item.source and item.source != "research" %}<span class="source-badge src-{{ item.source }}">{{ {"pob": "PoB", "user": "imported", "seed": "seed"}.get(item.source, item.source) }}</span>{% endif %}
+        </td>
         <td>{{ item.kind }}</td>
         <td>{{ item.priority }}</td>
-        <td>
+        <td class="links-cell">
           <a href="{{ item.trade_url }}" rel="noopener">trade</a>
           -
           <a href="{{ item.poe2db_url }}" rel="noopener">poe2db</a>
@@ -96,9 +179,25 @@
   {% else %}
   <p class="muted">No items recorded.</p>
   {% endif %}
-</div>
-{{ source_list(claims) }}
-{% if user.is_admin %}
-<p><a href="/l/{{ league.slug }}/builds/{{ build.id }}/edit">Edit</a></p>
-{% endif %}
+</section>
+
+<details class="panel fold import-fold" id="import-pob"{% if import_notice %} open{% endif %}>
+  <summary>Import PoB</summary>
+  <div class="fold-body">
+    {% if import_notice %}<p class="notice" role="status">{{ import_notice }}</p>{% endif %}
+    <p class="muted">Paste a pobb.in link or a Path of Building export code (for example the one poe.ninja shows on a character page). You get a preview before anything is saved; imports only add items and skills.</p>
+    <form method="post" action="/l/{{ league.slug }}/builds/{{ build.id }}/import-pob" class="stack">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>pobb.in link or PoB code
+        <textarea name="source" class="import-box" maxlength="200000" required spellcheck="false" autocomplete="off"></textarea>
+      </label>
+      <div><button type="submit">Preview import</button></div>
+    </form>
+  </div>
+</details>
+
+<details class="panel fold sources-fold" id="sources">
+  <summary>Sources <span class="fold-count">({{ claims|length }})</span></summary>
+  <div class="fold-body">{{ source_list(claims) }}</div>
+</details>
 {% endblock %}

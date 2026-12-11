@@ -6,6 +6,7 @@ import json
 import logging
 import re
 import sqlite3
+from collections.abc import Callable
 from datetime import UTC, datetime
 from typing import Any
 
@@ -45,6 +46,7 @@ BUILD_FIELDS: tuple[str, ...] = (
 METHOD_FIELDS: tuple[str, ...] = (
     "name",
     "mechanics_json",
+    "facts_json",
     "summary",
     "atlas_setup",
     "party_size_min",
@@ -81,7 +83,12 @@ ITEM_FIELDS: tuple[str, ...] = (
     "priority",
     "note",
     "stat_filters_json",
+    "mods_json",
+    "source",
+    "seen_in",
 )
+
+METHOD_ITEM_FIELDS: tuple[str, ...] = ("kind", "name", "note", "priority", "source")
 
 SKILL_FIELDS: tuple[str, ...] = ("skill_name", "supports_json", "note")
 
@@ -278,7 +285,58 @@ def get_build(conn: sqlite3.Connection, build_id: int) -> dict[str, Any] | None:
             "SELECT * FROM build_skills WHERE build_id = ? ORDER BY id", (build_id,)
         )
     ]
+    data["ref_pob"] = _parse_ref_pob(data.get("ref_pob_json"))
     return data
+
+
+def _parse_ref_pob(raw: Any) -> dict[str, Any] | None:
+    """Parsed reference-PoB JSON (a dict) or None when empty / malformed."""
+    if not isinstance(raw, str) or not raw:
+        return None
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return None
+    return parsed if isinstance(parsed, dict) else None
+
+
+def set_build_ref_pob(
+    conn: sqlite3.Connection, build_id: int, ref: dict[str, Any], *, replace: bool
+) -> bool:
+    """Store the build's reference PoB snapshot (T33); True when written.
+
+    Writes only when the column is empty or ``replace`` is set. Not subject to the build lock
+    (it is derived evidence, like pob_count).
+    """
+    row = conn.execute("SELECT ref_pob_json FROM builds WHERE id = ?", (build_id,)).fetchone()
+    if row is None:
+        raise ValueError(f"builds {build_id} not found")
+    if row["ref_pob_json"] and not replace:
+        return False
+    conn.execute(
+        "UPDATE builds SET ref_pob_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(ref, ensure_ascii=False), now_iso(), build_id),
+    )
+    return True
+
+
+def snapshot_run_scores(conn: sqlite3.Connection, run_id: int, league_id: int, phase: str) -> int:
+    """Record the confidence of the league's builds and methods for a run ('before' | 'after').
+
+    Re-taking a phase overwrites it. Returns the number of rows stored.
+    """
+    if phase not in ("before", "after"):
+        raise ValueError(f"phase must be 'before' or 'after', not {phase!r}")
+    total = 0
+    for etype, table in (("build", "builds"), ("method", "farm_methods")):
+        cur = conn.execute(
+            "INSERT OR REPLACE INTO run_scores "
+            "(run_id, entity_type, entity_id, phase, confidence) "
+            f"SELECT ?, ?, id, ?, confidence FROM {table} WHERE league_id = ?",
+            (run_id, etype, phase, league_id),
+        )
+        total += max(0, cur.rowcount)
+    return total
 
 
 def list_builds(
@@ -335,7 +393,13 @@ def _replace_children(
 def set_build_items(conn: sqlite3.Connection, build_id: int, items: list[dict[str, Any]]) -> None:
     """Replace all items of a build (keys = build_items columns)."""
     _replace_children(
-        conn, "build_items", "build_id", build_id, items, ITEM_FIELDS, ("stat_filters_json",)
+        conn,
+        "build_items",
+        "build_id",
+        build_id,
+        items,
+        ITEM_FIELDS,
+        ("stat_filters_json", "mods_json"),
     )
 
 
@@ -357,7 +421,8 @@ def _append_children(
         _check_fields(row, allowed, table)
         cols = ["build_id", *row]
         sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})"
-        conn.execute(sql, [parent_id, *row.values()])
+        vals = [v if not isinstance(v, (dict, list)) else json.dumps(v) for v in row.values()]
+        conn.execute(sql, [parent_id, *vals])
 
 
 def add_build_items(conn: sqlite3.Connection, build_id: int, items: list[dict[str, Any]]) -> None:
@@ -378,8 +443,9 @@ def create_method(conn: sqlite3.Connection, league_id: int, **fields: Any) -> in
     _check_fields(fields, METHOD_FIELDS, "method")
     if "name" not in fields:
         raise ValueError("method requires 'name'")
-    if isinstance(fields.get("mechanics_json"), list):
-        fields["mechanics_json"] = json.dumps(fields["mechanics_json"])
+    for key in ("mechanics_json", "facts_json"):
+        if isinstance(fields.get(key), list):
+            fields[key] = json.dumps(fields[key])
     slug = _unique_slug(conn, "farm_methods", league_id, slugify(str(fields["name"])))
     cols = ["league_id", "slug", *fields]
     vals: list[Any] = [league_id, slug, *fields.values()]
@@ -394,9 +460,78 @@ def update_method(
     conn: sqlite3.Connection, method_id: int, *, respect_lock: bool = True, **fields: Any
 ) -> None:
     """Update method columns; while locked only score-ish fields apply."""
-    if isinstance(fields.get("mechanics_json"), list):
-        fields["mechanics_json"] = json.dumps(fields["mechanics_json"])
+    for key in ("mechanics_json", "facts_json"):
+        if isinstance(fields.get(key), list):
+            fields[key] = json.dumps(fields[key])
     _update_entity(conn, "farm_methods", method_id, METHOD_FIELDS, fields, respect_lock)
+
+
+def get_method_items(conn: sqlite3.Connection, method_id: int) -> list[dict[str, Any]]:
+    """Setup items (tablets, maps, waystone mods, ...) of a method, core first."""
+    return [
+        _row_to_dict(r)
+        for r in conn.execute(
+            "SELECT * FROM method_items WHERE method_id = ? "
+            "ORDER BY CASE priority WHEN 'core' THEN 0 ELSE 1 END, "
+            "CASE kind WHEN 'map' THEN 0 WHEN 'tablet' THEN 1 WHEN 'waystone_mod' THEN 2 "
+            "WHEN 'fragment' THEN 3 WHEN 'currency' THEN 4 ELSE 5 END, id",
+            (method_id,),
+        )
+    ]
+
+
+def add_method_items(conn: sqlite3.Connection, method_id: int, items: list[dict[str, Any]]) -> int:
+    """Add setup items without touching existing rows; (kind, name) duplicates are ignored.
+
+    Returns the number of rows actually inserted.
+    """
+    added = 0
+    for item in items:
+        _check_fields(item, METHOD_ITEM_FIELDS, "method_items")
+        if "kind" not in item or not str(item.get("name") or "").strip():
+            raise ValueError("method item requires 'kind' and 'name'")
+        cols = ["method_id", *item]
+        sql = (
+            f"INSERT OR IGNORE INTO method_items ({', '.join(cols)}) "
+            f"VALUES ({', '.join('?' * len(cols))})"
+        )
+        added += conn.execute(sql, [method_id, *item.values()]).rowcount
+    return added
+
+
+def tidy_method_items(
+    conn: sqlite3.Connection, classify: Callable[[str, str], tuple[str, str] | None]
+) -> int:
+    """Re-classify every method_items row with ``classify(kind, name)``.
+
+    A row whose classification changed is UPDATEd; when the target
+    (method_id, kind, name) already exists the row is DELETEd instead (nothing
+    references method_items rows, so both are safe). Returns rows changed.
+    """
+    changed = 0
+    rows = conn.execute("SELECT id, method_id, kind, name FROM method_items ORDER BY id").fetchall()
+    for row in rows:
+        result = classify(row["kind"], row["name"])
+        if result is None:
+            conn.execute("DELETE FROM method_items WHERE id = ?", (row["id"],))
+            changed += 1
+            continue
+        kind, name = result
+        if kind == row["kind"] and name == row["name"]:
+            continue
+        duplicate = conn.execute(
+            "SELECT 1 FROM method_items WHERE method_id = ? AND kind = ? AND name = ? AND id != ?",
+            (row["method_id"], kind, name, row["id"]),
+        ).fetchone()
+        if duplicate is not None:
+            conn.execute("DELETE FROM method_items WHERE id = ?", (row["id"],))
+        else:
+            conn.execute(
+                "UPDATE method_items SET kind = ?, name = ? WHERE id = ?", (kind, name, row["id"])
+            )
+        changed += 1
+        logger.debug("method_items row %d -> %s/%s", row["id"], kind, name)
+    return changed
 
 
 def get_method(conn: sqlite3.Connection, method_id: int) -> dict[str, Any] | None:
@@ -406,6 +541,8 @@ def get_method(conn: sqlite3.Connection, method_id: int) -> dict[str, Any] | Non
         return None
     data = _row_to_dict(row)
     data["mechanics"] = json.loads(data.pop("mechanics_json"))
+    data["facts"] = json.loads(data.pop("facts_json", None) or "[]")
+    data["items"] = get_method_items(conn, method_id)
     data["roles"] = [
         _row_to_dict(r)
         for r in conn.execute(
@@ -446,6 +583,7 @@ def list_methods(
     for r in conn.execute(sql, vals):
         data = _row_to_dict(r)
         data["mechanics"] = json.loads(data.pop("mechanics_json"))
+        data["facts"] = json.loads(data.pop("facts_json", None) or "[]")
         out.append(data)
     return out
 
@@ -679,6 +817,8 @@ def _clone_entity(
     values["created_by"] = "carry"
     values["origin_id"] = row["id"]
     values["locked"] = 0
+    if "gear_checked_at" in values:  # the carried build gets its own gear pass in the new league
+        values["gear_checked_at"] = None
     cols = list(values)
     sql = f"INSERT INTO {table} ({', '.join(cols)}) VALUES ({', '.join('?' * len(cols))})"
     cur = conn.execute(sql, [values[c] for c in cols])
@@ -766,6 +906,7 @@ def copy_forward(
             _copy_children(
                 conn, "method_roles", "method_id", int(r["id"]), new_id, remap_build_ids=build_map
             )
+            _copy_children(conn, "method_items", "method_id", int(r["id"]), new_id)
         for entity_type, id_map in (("build", build_map), ("method", method_map)):
             _copy_aliases_and_clusters(
                 conn, entity_type, id_map, from_league_id=from_league_id, to_league_id=to_league_id

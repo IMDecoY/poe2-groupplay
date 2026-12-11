@@ -1,21 +1,65 @@
-<div id="run-events"{% if active %} hx-get="/l/{{ league.slug }}/research/runs/{{ run.id }}/events" hx-trigger="every 3s" hx-swap="outerHTML"{% endif %}>
-  <p>Status: <strong>{{ run.status }}</strong>{% if cancel_requested and active %} (cancel requested){% endif %}
-    · fetched {{ run.stats.fetched }} · relevant {{ run.stats.relevant }}
-    · items {{ run.stats.items }} · new {{ run.stats.new }}</p>
+{% from "_research_summary.html" import summary_panel %}
+{% from "_research_go.html" import go_form %}
+{% if oob %}<div id="run-announce" hx-swap-oob="innerHTML">{{ announce }}</div>{% endif %}
+<div id="run-events"{% if active %} hx-get="/l/{{ league.slug }}/research/runs/{{ run.id }}/events?seen={{ state_key|urlencode }}" hx-trigger="every 3s [!document.hidden]" hx-swap="outerHTML"{% endif %}>
+  <div class="run-status-row">
+    <p class="run-status">Status: <strong>{{ run.status }}</strong>{% if cancel_requested and active %} (cancel requested){% endif %}
+      {% if active and progress.current %}<span class="muted"> · stage {{ progress.current }}</span>{% endif %}
+      {% if active %}<span class="muted"> · updates every few seconds</span>{% endif %}</p>
+    {% if active %}
+    <form method="post" action="/l/{{ league.slug }}/research/runs/{{ run.id }}/cancel" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <button type="submit" class="btn-secondary">Cancel run</button>
+    </form>
+    {% endif %}
+  </div>
   {% if run_error %}<p class="error">{{ run_error }}</p>{% endif %}
-  <h2>Events</h2>
-  <div class="table-wrap"><table>
-    <thead><tr><th>Time</th><th>Stage</th><th>Level</th><th>Message</th></tr></thead>
-    <tbody>
-    {% for e in events %}
-      <tr><td>{{ e.ts }}</td><td>{{ e.stage }}</td><td>{{ e.level }}</td><td>{{ e.message }}</td></tr>
-    {% else %}
-      <tr><td colspan="4" class="muted">No events yet.</td></tr>
-    {% endfor %}
-    </tbody>
-  </table></div>
+  {% if summary %}{{ summary_panel(summary, run.status) }}{% endif %}
+
+  <section class="panel" aria-label="Progress">
+    <ol class="stepper">
+      {% for s in progress.steps %}
+      <li class="step step-{{ s.state }}"{% if s.state == "current" %} aria-current="step"{% endif %}>
+        <span class="step-dot" aria-hidden="true">{% if s.state == "done" %}&#10003;{% elif s.state == "stopped" %}&#33;{% else %}{{ loop.index }}{% endif %}</span>
+        <span class="step-label">{{ s.label }}<span class="sr-only"> ({{ s.state }})</span></span>
+      </li>
+      {% endfor %}
+    </ol>
+    <dl class="counters">
+      {% for label, n in progress.counters %}
+      <div><dt>{{ label }}</dt><dd>{{ n }}</dd></div>
+      {% endfor %}
+    </dl>
+    {% if progress.bars %}
+    <div class="bars">
+      {% for b in progress.bars %}
+      <div class="bar-row">
+        <span class="bar-label">{{ b.label }}</span>
+        <span class="bar" role="progressbar" aria-label="{{ b.label }} budget" aria-valuemin="0" aria-valuemax="{{ b.max }}" aria-valuenow="{{ [b.value, b.max]|min }}"><span class="bar-fill" style="width: {{ b.pct }}%"></span></span>
+        <span class="bar-num">{{ b.value }} / {{ b.max }} {{ b.unit }}</span>
+      </div>
+      {% endfor %}
+    </div>
+    {% endif %}
+  </section>
+
+  <details class="panel events" aria-live="off"{% if active %} open{% endif %}>
+    <summary><h2>Events <span class="muted sub-inline">({{ events|length }})</span></h2></summary>
+    <div class="table-wrap"><table>
+      <thead><tr><th>Time</th><th>Stage</th><th>Level</th><th>Message</th></tr></thead>
+      <tbody>
+      {% for e in events %}
+        <tr class="ev-{{ e.level }}"><td class="nowrap">{{ e.ts }}</td><td>{{ e.stage }}</td><td>{{ e.level }}</td><td class="ev-msg">{{ e.message }}</td></tr>
+      {% else %}
+        <tr><td colspan="4" class="muted">No events yet.</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </details>
   {% if report_md %}
-  <h2>Report</h2>
-  <pre>{{ report_md }}</pre>
+  <section class="panel">
+    <h2>Report</h2>
+    <pre class="report">{{ report_md }}</pre>
+  </section>
   {% endif %}
 </div>

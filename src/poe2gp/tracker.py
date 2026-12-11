@@ -146,7 +146,7 @@ def gear_checklist(conn: sqlite3.Connection, char_id: int) -> list[dict[str, Any
     rows = conn.execute(
         """
         SELECT bi.id AS build_item_id, bi.slot, bi.item_name, bi.base_type, bi.kind,
-               bi.priority, bi.note AS item_note,
+               bi.priority, bi.note AS item_note, bi.mods_json, bi.seen_in, bi.source,
                COALESCE(cg.have, 0) AS have, cg.note AS gear_note
         FROM characters c
         JOIN build_items bi ON bi.build_id = c.build_id

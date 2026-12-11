@@ -15,7 +15,7 @@ from pathlib import Path
 
 import httpx
 
-from poe2gp import db, leagues
+from poe2gp import db, kb, leagues
 from poe2gp.config import ConfigError, Settings, load_settings
 from poe2gp.research.pipeline import (
     Deps,
@@ -30,7 +30,7 @@ logger = logging.getLogger(__name__)
 BACKENDS = ("local", "hermes", "claude-code")
 MODES = ("normal", "backtest")
 # stages whose info events are echoed live; warnings/errors are always shown
-_LIVE_STAGES = frozenset({"plan", "search", "rank", "extract", "score", "report", "run"})
+_LIVE_STAGES = frozenset({"plan", "search", "rank", "extract", "score", "report", "run", "gear"})
 
 DepsFactory = Callable[[Settings, str], Deps]
 ClientFactory = Callable[[Settings], httpx.Client]
@@ -109,6 +109,13 @@ def _parser() -> argparse.ArgumentParser:
     rs.add_argument("--report", metavar="PATH", help="write the Markdown report here")
     rs.add_argument("--html", metavar="PATH", help="also write a standalone HTML report")
 
+    gr = sub.add_parser("gear", help="Find PoBs / build guides and fill build gear for a league")
+    gr.add_argument("--league", required=True)
+    gr.add_argument(
+        "--build", type=int, action="append", default=None, metavar="ID",
+        help="only this build id (repeatable; ignores the 24 h recheck window)",
+    )  # fmt: skip
+
     rp = sub.add_parser("report", help="Re-render the report of a stored run")
     rp.add_argument("--run", type=int, required=True, help="research run id")
     rp.add_argument("--out", metavar="PATH", help="write Markdown here (default: stdout)")
@@ -143,6 +150,37 @@ def _parser() -> argparse.ArgumentParser:
     )
     gl_refresh.add_argument(
         "--force", action="store_true", help="save even if far fewer entries than before"
+    )
+
+    ct = sub.add_parser(
+        "catalog", help="Refresh the item/tablet/map catalog from poe2db and the wiki"
+    )
+    ct_sub = ct.add_subparsers(dest="catalog_command")
+    ct_refresh = ct_sub.add_parser(
+        "refresh", help="Re-scrape the source pages and save the catalog"
+    )
+    ct_refresh.add_argument(
+        "--out", metavar="PATH", help="where to save (default: bundled seed file)"
+    )
+    ct_refresh.add_argument(
+        "--force",
+        action="store_true",
+        help="save even if a kind is empty or far smaller than before",
+    )
+
+    tr = sub.add_parser("tree", help="Passive tree data (Path of Building PoE2, MIT)")
+    tr_sub = tr.add_subparsers(dest="tree_command")
+    tr_fetch = tr_sub.add_parser("fetch", help="Download a tree version and write the compact file")
+    tr_fetch.add_argument("--version", required=True, help="tree version, like 0_5")
+    tr_fetch.add_argument("--out", metavar="DIR", help="target directory (default: static/tree)")
+
+    sub.add_parser(
+        "tidy-setup",
+        help="Re-classify method setup items (waystone tiers out of map types)",
+    )
+    sub.add_parser(
+        "tidy-methods",
+        help="Canonicalise method mechanics, move sentence facts to key facts, reject memes",
     )
     return parser
 
@@ -197,6 +235,10 @@ def main(
         return _cmd_worker(cfg, args)
     if args.command == "glossary":
         return _cmd_glossary(cfg, args, client_factory)
+    if args.command == "catalog":
+        return _cmd_catalog(cfg, args, client_factory)
+    if args.command == "tree":
+        return _cmd_tree(cfg, args, client_factory)
     conn = _open_db(cfg)
     try:
         if args.command == "leagues":
@@ -205,12 +247,18 @@ def main(
             return _cmd_seed(conn)
         if args.command == "research":
             return _cmd_research(conn, cfg, args, deps_factory, client_factory)
+        if args.command == "gear":
+            return _cmd_gear(conn, cfg, args, deps_factory, client_factory)
         if args.command == "report":
             return _cmd_report(conn, args)
         if args.command == "backtest":
             return _cmd_backtest(conn, args)
         if args.command == "recluster":
             return _cmd_recluster(conn, cfg, args, deps_factory, client_factory)
+        if args.command == "tidy-setup":
+            return _cmd_tidy_setup(conn)
+        if args.command == "tidy-methods":
+            return _cmd_tidy_methods(conn)
     finally:
         conn.close()
     parser.print_help()
@@ -258,6 +306,66 @@ def _cmd_glossary(cfg: Settings, args: argparse.Namespace, factory: ClientFactor
         return 1
     save_glossary(glossary, out)
     _out(f"glossary saved: {len(glossary)} entries -> {out}")
+    return 0
+
+
+def _cmd_catalog(cfg: Settings, args: argparse.Namespace, factory: ClientFactory | None) -> int:
+    from poe2gp.research.catalog import BUNDLED_PATH, fetch_catalog, load_catalog, save_catalog
+    from poe2gp.research.deps import make_web_client
+
+    if args.catalog_command is None:
+        _parser().parse_args(["catalog", "--help"])
+        return 2
+    out = Path(args.out) if args.out else BUNDLED_PATH
+    failed: list[str] = []
+    with (factory or make_web_client)(cfg) as client:
+        data = fetch_catalog(client, failed=failed)
+    current = load_catalog(out)
+    if not args.force:
+        if failed:
+            # kinds like "base" span many pages: the per-kind guard below cannot see one gone
+            names = ", ".join(failed)
+            _out(f"refusing to save: {len(failed)} page(s) failed ({names}) (use --force)")
+            return 1
+        for kind, rows in data.items():
+            before = len(current.by_kind(kind))
+            if not rows or len(rows) < before // 2:
+                # a page was down or its markup changed: never replace a good catalog with it
+                _out(
+                    f"refusing to save {len(rows)} {kind} entries over {before} existing ones"
+                    " (use --force)"
+                )
+                return 1
+    save_catalog(out, data)
+    _out("catalog saved: " + ", ".join(f"{k} {len(v)}" for k, v in data.items()) + f" -> {out}")
+    return 0
+
+
+def _cmd_tree(cfg: Settings, args: argparse.Namespace, factory: ClientFactory | None) -> int:
+    from poe2gp import tree
+    from poe2gp.research.deps import make_web_client
+
+    if args.tree_command is None:
+        _parser().parse_args(["tree", "--help"])
+        return 2
+    try:
+        with (factory or make_web_client)(cfg) as client:
+            raw = tree.fetch_tree(client, args.version)
+        try:
+            compact = tree.convert_tree(raw, args.version)
+        except (KeyError, IndexError, TypeError, ValueError, AttributeError) as exc:
+            raise tree.TreeError(f"unexpected tree data ({type(exc).__name__}: {exc})") from exc
+    except tree.TreeError as exc:
+        _err(f"tree: {exc}")
+        return 1
+    if len(compact["nodes"]) < tree.MIN_NODES:
+        _err(f"tree: only {len(compact['nodes'])} nodes, not saving")
+        return 1
+    path = tree.save_compact(compact, args.version, Path(args.out) if args.out else None)
+    _out(
+        f"tree {args.version} saved: {len(compact['nodes'])} nodes, "
+        f"{len(compact['edges'])} edges, {path.stat().st_size // 1024} KB -> {path}"
+    )
     return 0
 
 
@@ -360,6 +468,46 @@ def _cmd_research(
     return 0 if status in ("done", "budget_exhausted") else 1
 
 
+def _cmd_gear(
+    conn: sqlite3.Connection,
+    cfg: Settings,
+    args: argparse.Namespace,
+    deps_factory: DepsFactory | None,
+    client_factory: ClientFactory | None,
+) -> int:
+    from poe2gp.research.gear import enrich_builds
+
+    league = leagues.get_league(conn, args.league)
+    if league is None:
+        _err(f"unknown league {args.league!r}")
+        return 2
+
+    def live(stage: str, level: str, message: str) -> None:
+        if level == "info" and stage not in _LIVE_STAGES:
+            return
+        prefix = "" if level == "info" else f"{level.upper()} "
+        _out(f"[{stage}] {prefix}{message}")
+
+    if deps_factory is not None:
+        deps = deps_factory(cfg, "local")
+    else:
+        from poe2gp.research.deps import build_deps
+
+        deps = build_deps(cfg, "local", _client(cfg, client_factory))
+    deps.on_event = live
+    try:
+        summary = enrich_builds(conn, deps, cfg, int(league["id"]), args.build)
+    except RunInProgress as exc:
+        _err(str(exc))
+        return 3
+    _out(
+        f"gear run #{summary.run_id} {summary.status}: {summary.builds} builds, "
+        f"{summary.pobs_seen} PoB pages ({summary.pobs_matched} matched), {summary.guides} guides, "
+        f"{summary.items} items, {summary.skills} skills, {summary.fetched} fetches"
+    )
+    return 0 if summary.status in ("done", "budget_exhausted") else 1
+
+
 def _cmd_report(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
     from poe2gp.research.report import build_report_html, build_report_md
 
@@ -394,6 +542,35 @@ def _cmd_backtest(conn: sqlite3.Connection, args: argparse.Namespace) -> int:
         _write(args.out, md, "backtest")
     else:
         sys.stdout.write(md)
+    return 0
+
+
+def _cmd_tidy_setup(conn: sqlite3.Connection) -> int:
+    from poe2gp.research.gear import tidy_single_pob_priorities
+    from poe2gp.research.merge import classify_setup_item
+
+    with db.transaction(conn):
+        changed = kb.tidy_method_items(conn, classify_setup_item)
+        demoted = tidy_single_pob_priorities(conn)
+    _out(f"{changed} method setup item(s) re-classified")
+    _out(f"{demoted} single-PoB build item(s) demoted from core to optional")
+    return 0
+
+
+def _cmd_tidy_methods(conn: sqlite3.Connection) -> int:
+    from poe2gp.research.mechanics import tidy_methods
+
+    with db.transaction(conn):
+        report = tidy_methods(conn)
+    _out(
+        f"{report.methods} method(s) checked, {report.methods_changed} changed: "
+        f"{report.mechanics_canonicalised} mechanic(s) canonicalised, "
+        f"{report.facts_moved} fact(s) moved to key facts, {len(report.rejected)} rejected"
+    )
+    for mid, name, reason in report.rejected:
+        _out(f"  rejected #{mid} {name}: {reason}")
+    for mid, name, reason in report.candidates:
+        _out(f"  candidate (not rejected) #{mid} {name}: {reason}")
     return 0
 
 

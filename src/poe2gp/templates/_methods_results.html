@@ -1,0 +1,37 @@
+{% from "_macros.html" import conf_bar, chips, sort_th %}
+<p class="count muted" role="status">{{ count }} method{{ "" if count == 1 else "s" }}{% if filtered %} <span class="sep">·</span> <a href="/l/{{ league.slug }}/methods">reset filters</a>{% endif %}</p>
+{% if rows %}
+<div class="table-wrap"><table class="list-table">
+  <thead>
+    <tr>{% for col in columns %}{{ sort_th(col) }}{% endfor %}</tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    <tr>
+      <td class="name-cell">
+        <a href="/l/{{ league.slug }}/methods/{{ row.entity.id }}">{{ row.entity.name }}</a>
+        {% if row.emerging %}<span class="badge-emerging">emerging</span>{% endif %}
+        {% if row.entity.status != "active" %}<span class="status-tag">{{ row.entity.status }}</span>{% endif %}
+        {% if row.roles %}<span class="roles">{{ row.roles }}</span>{% endif %}
+      </td>
+      <td class="chips-cell">{{ chips(row.entity.mechanics, "/l/" ~ league.slug ~ "/methods?mechanic=") }}</td>
+      <td class="nowrap">{{ row.party_size }}</td>
+      <td class="num">{% if row.entity.est_div_per_hour is not none %}{{ "%g"|format(row.entity.est_div_per_hour) }}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="num">{{ conf_bar(row.entity.confidence) }}</td>
+      <td class="nowrap muted">{{ row.first_seen or "—" }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<div class="empty-state">
+  {% if filtered %}
+  <strong>No methods match these filters.</strong>
+  <span class="muted">Try another mechanic or party size, or <a href="/l/{{ league.slug }}/methods">reset the filters</a>.</span>
+  {% else %}
+  <strong>No farming methods yet.</strong>
+  <span class="muted">They show up once a research run has finished for this league.</span>
+  {% endif %}
+</div>
+{% endif %}
+{% if oob %}<input type="hidden" id="f-sort" name="sort" value="{{ sort }}" hx-swap-oob="true"><input type="hidden" id="f-dir" name="dir" value="{{ dir }}" hx-swap-oob="true">{% endif %}

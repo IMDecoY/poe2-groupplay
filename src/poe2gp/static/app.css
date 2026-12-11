@@ -186,3 +186,52 @@ button { background: var(--accent); color: #1a1405; border: none; border-radius:
   .cards { grid-template-columns: repeat(2, 1fr); gap: 0.5rem; }
   .card strong { font-size: 1.4rem; }
 }
+
+/* --- item cards (PoE-style tooltips): hover, keyboard focus, tap; bottom sheet on phones --- */
+.item-tip { position: relative; display: inline-block; cursor: help; border-bottom: 1px dotted currentColor; outline-offset: 2px; }
+.item-tip-name { font-weight: 600; }
+.item-tip-name.rarity-unique { color: #af6025; }
+.item-tip-name.rarity-rare { color: #ffff77; }
+.item-tip-name.rarity-magic { color: #8888ff; }
+.item-tip-name.rarity-normal { color: #c8c8c8; }
+.item-tip-name.rarity-tablet, .item-tip-name.rarity-map { color: #c8c8c8; }
+.item-card {
+  display: none; position: absolute; z-index: 60; left: 0; top: 100%; margin-top: 0.25rem;
+  width: 20rem; max-width: calc(100vw - 1rem); text-align: center; cursor: default;
+  background: #0d0c0a; color: #c8c8c8; border: 1px solid #5a4a30; border-radius: 4px;
+  box-shadow: 0 6px 18px rgba(0, 0, 0, 0.7); font-size: 0.9rem; line-height: 1.35; font-weight: 400;
+  white-space: normal; overflow-wrap: anywhere;
+}
+.item-card > span { display: block; padding: 0.15rem 0.6rem; }
+.item-card .ic-head { padding: 0.4rem 0.6rem; background: #1f1a12; border-bottom: 1px solid #5a4a30; }
+.item-card .ic-name { display: block; font-weight: 700; font-size: 1.05rem; }
+.item-card .ic-base { display: block; }
+.item-card.rarity-unique .ic-head { color: #af6025; background: #2a1a0c; }
+.item-card.rarity-rare .ic-head { color: #ffff77; }
+.item-card.rarity-magic .ic-head { color: #8888ff; }
+.item-card.rarity-normal .ic-head, .item-card.rarity-tablet .ic-head, .item-card.rarity-map .ic-head { color: #e6e0d3; }
+.item-card .ic-req { color: #9a9385; font-size: 0.82rem; }
+.item-card .ic-block { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+.item-card .ic-mod { display: block; color: #8888ff; }
+.item-card .ic-note { display: block; color: #c8c8c8; }
+.item-card .ic-sep { height: 1px; padding: 0; margin: 0.15rem 1rem; background: linear-gradient(90deg, transparent, #5a4a30, transparent); }
+.item-card .ic-foot { color: #7d776a; font-size: 0.75rem; text-align: right; }
+@media (hover: hover) { .item-tip:hover > .item-card { display: block; } }
+.item-tip:focus-visible > .item-card, .item-tip.open > .item-card { display: block; }
+html:not(.js) .item-tip:focus > .item-card { display: block; }
+.item-tip.item-tip-fixed > .item-card { position: fixed; margin: 0; }
+html.tips-hold .item-tip.item-tip-fixed > .item-card { display: none !important; }
+.gem-group { margin: 0.25rem 0; }
+.gem-group ul { margin: 0.1rem 0 0.4rem 1.2rem; padding: 0; }
+.source-badge { display: inline-block; padding: 0 0.4rem; border-radius: 999px; font-size: 0.72rem; border: 1px solid #3a372f; color: var(--muted); }
+.source-badge.src-pob { border-color: var(--green); color: var(--green); }
+.source-badge.src-user { border-color: var(--purple); color: var(--purple); }
+.import-box { width: 100%; min-height: 7rem; font-family: ui-monospace, monospace; }
+@media (max-width: 600px) {
+  .item-card, .item-tip.item-tip-fixed > .item-card {
+    position: fixed; left: 0; right: 0; bottom: 0; top: auto; margin: 0; width: auto; max-width: none;
+    max-height: 70vh; overflow-y: auto; border-radius: 10px 10px 0 0; font-size: 1rem;
+    padding-bottom: env(safe-area-inset-bottom, 0);
+  }
+  .item-tip { min-height: 1.5rem; }
+}

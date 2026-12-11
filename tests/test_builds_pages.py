@@ -68,18 +68,19 @@ def test_build_filters(member_client: TestClient, seeded: dict[str, int]) -> Non
     page = member_client.get(base)
     assert page.status_code == 200
     assert "Carry Build" in page.text
-    # group_only defaults on: solo build (group_score 0.1) is hidden
-    assert "Solo Culler" not in page.text
-    page = member_client.get(base, params={"group_only": "0"})
+    # the old group_only filter is gone: both builds show, stale params are ignored
+    assert "Solo Culler" in page.text
+    page = member_client.get(base, params={"group_only": "1"})
     assert "Solo Culler" in page.text
     page = member_client.get(base, params={"role": "carry"})
     assert "Carry Build" in page.text
     assert "Solo Culler" not in page.text
-    page = member_client.get(base, params={"class_name": "Monk", "group_only": "0"})
+    page = member_client.get(base, params={"class_name": "Monk"})
     assert "Solo Culler" in page.text
     assert "Carry Build" not in page.text
+    # the old status param is ignored (outdated builds have their own toggle)
     page = member_client.get(base, params={"status": "outdated"})
-    assert "No builds yet" in page.text
+    assert "Carry Build" in page.text and "No builds match" not in page.text
 
 
 def test_build_page_links(member_client: TestClient, seeded: dict[str, int]) -> None:

@@ -18,6 +18,7 @@ from pydantic import BaseModel
 
 from poe2gp import kb
 from poe2gp.db import transaction
+from poe2gp.research import mechanics as mech_vocab
 from poe2gp.research import taxonomy
 from poe2gp.research.errors import LlmError
 from poe2gp.research.score import rescore_league
@@ -215,6 +216,10 @@ def _merge_method_fields(
     extra = [m for m in json.loads(drop["mechanics_json"]) if kb.normalize_name(m) not in have]
     if extra:
         updates["mechanics_json"] = [*json.loads(keep["mechanics_json"]), *extra]
+    keep_facts = json.loads(keep["facts_json"] or "[]")
+    all_facts = mech_vocab.merge_facts(keep_facts, json.loads(drop["facts_json"] or "[]"))
+    if all_facts != keep_facts:
+        updates["facts_json"] = all_facts
     if drop["first_seen_at"] and (
         not keep["first_seen_at"] or drop["first_seen_at"] < keep["first_seen_at"]
     ):
@@ -236,6 +241,11 @@ def _merge_method_fields(
             conn.execute(
                 "UPDATE method_roles SET method_id = ? WHERE id = ?", (keep["id"], r["id"])
             )
+    if not keep["locked"]:  # add-only; duplicates (same kind+name) stay behind and cascade away
+        conn.execute(
+            "UPDATE OR IGNORE method_items SET method_id = ? WHERE method_id = ?",
+            (keep["id"], drop["id"]),
+        )
 
 
 def _merge_build_fields(
@@ -243,6 +253,9 @@ def _merge_build_fields(
 ) -> None:
     updates: dict[str, Any] = {}
     for col in ("class_name", "ascendancy", "summary", "playstyle", "pob_url", "budget_tier"):
+        if drop[col] and not keep[col]:
+            updates[col] = drop[col]
+    for col in ("party_size_min", "party_size_max"):
         if drop[col] and not keep[col]:
             updates[col] = drop[col]
     if keep["role"] == "flex" and drop["role"] != "flex":
@@ -253,6 +266,10 @@ def _merge_build_fields(
         updates["first_seen_at"] = drop["first_seen_at"]
     if updates:
         kb.update_build(conn, int(keep["id"]), **updates)
+    if (drop["pob_count"] or 0) > (keep["pob_count"] or 0):
+        conn.execute(
+            "UPDATE builds SET pob_count = ? WHERE id = ?", (drop["pob_count"], keep["id"])
+        )
 
 
 def _merge_build_children(
@@ -281,10 +298,14 @@ def _merge_build_children(
         )
     }
     for r in conn.execute(
-        "SELECT id, item_name FROM build_items WHERE build_id = ?", (drop_id,)
+        "SELECT id, item_name, seen_in FROM build_items WHERE build_id = ?", (drop_id,)
     ).fetchall():
         n = kb.normalize_name(r["item_name"])
         if n in have_i:
+            conn.execute(
+                "UPDATE build_items SET seen_in = MAX(seen_in, ?) WHERE id = ?",
+                (r["seen_in"] or 0, have_i[n]),
+            )
             conn.execute(
                 "INSERT OR IGNORE INTO character_gear (character_id, build_item_id, have, note) "
                 "SELECT character_id, ?, have, note FROM character_gear WHERE build_item_id = ?",

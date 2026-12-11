@@ -1,0 +1,182 @@
+/* nav styles (T33): global polish, header, menus, overview. */
+
+/* --- global polish shared by every page --- */
+:root {
+  --line: #2c2a26;
+  --line-strong: #3a372f;
+  --hover: #26241f;
+  --accent-soft: #2a2518;
+  --radius: 8px;
+}
+html { -webkit-text-size-adjust: 100%; }
+h1 { font-size: 1.7rem; line-height: 1.25; margin: 0.5rem 0 0.35rem; letter-spacing: 0.005em; }
+h2 { font-size: 1.15rem; line-height: 1.3; margin: 0 0 0.6rem; }
+h3 { font-size: 1rem; margin: 0 0 0.4rem; }
+p { margin: 0 0 0.75rem; }
+a { text-underline-offset: 2px; }
+a:hover { color: #e0bf7a; }
+:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; border-radius: 4px; }
+input:focus-visible, select:focus-visible, textarea:focus-visible { outline-offset: 0; border-color: var(--accent); }
+button { transition: filter 0.12s ease, background-color 0.12s ease; }
+button:hover { filter: brightness(1.12); }
+button:active { filter: brightness(0.95); }
+.panel { border: 1px solid var(--line); }
+tbody tr { transition: background-color 0.1s ease; }
+tbody tr:hover { background: rgba(200, 163, 90, 0.05); }
+.page-head { margin-bottom: 1rem; }
+.page-head p { margin-bottom: 0; }
+@media (prefers-reduced-motion: reduce) {
+  * { transition: none !important; }
+}
+
+/* --- header --- */
+.site-header { gap: 1.25rem; padding: 0.55rem 1.25rem; border-bottom: 1px solid var(--line-strong); box-shadow: inset 0 -2px 0 var(--accent); }
+.site-name { color: var(--accent); white-space: nowrap; letter-spacing: 0.01em; }
+.site-name:hover { color: #e0bf7a; }
+.league-select select { cursor: pointer; transition: border-color 0.12s ease; }
+.league-select select:hover { border-color: #e0bf7a; }
+nav { display: flex; align-items: center; gap: 0.2rem; flex-wrap: wrap; }
+nav a, .menu > summary {
+  margin: 0; padding: 0.4rem 0.75rem; border-radius: 6px; color: var(--text);
+  text-decoration: none; transition: background-color 0.12s ease, color 0.12s ease;
+}
+nav a:hover, .menu > summary:hover, .menu[open] > summary { background: var(--hover); color: #fff; }
+nav a.active, .menu.active > summary { font-weight: 600; text-decoration: none; color: var(--accent); background: var(--accent-soft); }
+nav a.active:hover, .menu.active > summary:hover { color: #e0bf7a; }
+
+/* --- <details> menus (More, user) --- */
+.menu { position: relative; }
+.menu > summary { display: inline-flex; align-items: center; gap: 0.4rem; cursor: pointer; list-style: none; user-select: none; }
+.menu > summary::-webkit-details-marker { display: none; }
+.menu > summary::marker { content: ""; }
+.caret { font-size: 0.7em; opacity: 0.8; transition: transform 0.15s ease; }
+.menu[open] > summary .caret { transform: rotate(180deg); }
+.menu-pop {
+  position: absolute; top: calc(100% + 0.2rem); left: 0; z-index: 50; min-width: 12rem;
+  display: flex; flex-direction: column; gap: 0.1rem; padding: 0.35rem;
+  background: var(--panel); border: 1px solid var(--line-strong); border-radius: var(--radius);
+  box-shadow: 0 10px 28px rgba(0, 0, 0, 0.55);
+}
+/* invisible bridge so hover-open menus survive the gap */
+.menu-pop::before { content: ""; position: absolute; left: 0; right: 0; top: -0.4rem; height: 0.4rem; }
+.menu-pop-right { left: auto; right: 0; }
+.menu-pop a, .menu-pop .menu-item {
+  display: block; width: 100%; text-align: left; margin: 0; padding: 0.5rem 0.75rem;
+  border: 0; border-radius: 6px; background: none; color: var(--text); font: inherit;
+  text-decoration: none; cursor: pointer; filter: none; min-height: 0;
+}
+.menu-pop a:hover, .menu-pop .menu-item:hover { background: var(--hover); color: #fff; filter: none; }
+.menu-pop .menu-item { color: #e8a39b; }
+.menu-pop .menu-item:hover { color: #ffb8b0; }
+.menu-pop .inline-form { display: block; margin: 0.25rem 0 0; padding-top: 0.25rem; border-top: 1px solid var(--line); }
+.menu-pop a.active { color: var(--accent); font-weight: 600; background: var(--accent-soft); }
+.nav-group { display: none; }
+
+/* --- user menu --- */
+.nav-drawer > .user-menu { margin-left: auto; }
+.user-menu > summary { padding: 0.25rem 0.6rem 0.25rem 0.3rem; border: 1px solid var(--line-strong); border-radius: 999px; background: var(--bg); color: var(--text); }
+.user-menu > summary:hover, .user-menu[open] > summary { border-color: var(--accent); }
+.avatar {
+  display: inline-flex; align-items: center; justify-content: center; width: 1.75rem; height: 1.75rem;
+  border-radius: 50%; background: var(--accent); color: #1a1405; font-weight: 700; font-size: 0.9rem; line-height: 1;
+}
+.user-name { color: var(--text); font-weight: 500; }
+.btn-login {
+  display: inline-block; margin-left: auto; padding: 0.4rem 1rem; border-radius: 6px;
+  background: var(--accent); color: #1a1405; font-weight: 600; text-decoration: none;
+}
+.btn-login:hover { color: #1a1405; filter: brightness(1.1); }
+
+/* --- phones: the burger drawer; More becomes a labelled group --- */
+@media (max-width: 720px) {
+  .site-header { gap: 0.5rem; padding: 0.5rem 0.75rem; }
+  nav { display: grid; grid-template-columns: 1fr 1fr; gap: 0.35rem; }
+  nav a { padding: 0.6rem 0.75rem; background: var(--bg); }
+  nav a:hover { background: var(--hover); }
+  nav a.active { background: var(--accent); color: #1a1405; }
+  .more-menu { display: none; }
+  .nav-group { display: grid; grid-column: 1 / -1; grid-template-columns: 1fr 1fr; gap: 0.35rem; padding-top: 0.5rem; margin-top: 0.15rem; border-top: 1px solid var(--line); }
+  .nav-group-label { grid-column: 1 / -1; font-size: 0.75rem; text-transform: uppercase; letter-spacing: 0.08em; color: var(--muted); }
+  .nav-drawer > .user-menu { margin-left: 0; width: 100%; }
+  .user-menu > summary { display: flex; width: 100%; padding: 0.4rem 0.75rem 0.4rem 0.4rem; min-height: 44px; }
+  .user-menu > summary .caret { margin-left: auto; }
+  .user-menu .menu-pop { position: static; margin-top: 0.35rem; box-shadow: none; background: var(--bg); }
+  .user-menu .menu-pop::before { display: none; }
+  .menu-pop a, .menu-pop .menu-item { padding: 0.65rem 0.75rem; }
+  .btn-login { margin-left: 0; }
+}
+
+/* --- overview --- */
+.home-head { display: flex; flex-wrap: wrap; align-items: flex-end; justify-content: space-between; gap: 0.75rem 1.5rem; }
+.league-status {
+  display: inline-block; padding: 0.05rem 0.55rem; border-radius: 999px; font-size: 0.75rem; font-weight: 600;
+  text-transform: uppercase; letter-spacing: 0.05em; border: 1px solid var(--line-strong); color: var(--muted);
+}
+.league-status.status-current { color: var(--green); border-color: var(--green); }
+.league-status.status-upcoming { color: var(--amber); border-color: var(--amber); }
+.home-stats { display: flex; gap: 0.75rem; }
+.home-stats a {
+  display: flex; flex-direction: column; align-items: center; min-width: 5.5rem; padding: 0.4rem 1rem;
+  border: 1px solid var(--line-strong); border-radius: var(--radius); background: var(--panel);
+  text-decoration: none; color: var(--muted); font-size: 0.8rem; transition: border-color 0.12s ease;
+}
+.home-stats a:hover { border-color: var(--accent); color: var(--text); }
+.home-stats strong { font-size: 1.5rem; line-height: 1.2; color: var(--accent); font-variant-numeric: tabular-nums; }
+.home-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 1rem; align-items: start; }
+.home-panel { margin-bottom: 0; }
+.panel-head { display: flex; align-items: baseline; justify-content: space-between; gap: 1rem; margin-bottom: 0.6rem; padding-bottom: 0.5rem; border-bottom: 1px solid var(--line); }
+.panel-head h2 { margin: 0; }
+.see-all { font-size: 0.85rem; white-space: nowrap; text-decoration: none; }
+.see-all:hover { text-decoration: underline; }
+.empty-line { margin: 0.25rem 0 0.1rem; padding: 0.75rem; border: 1px dashed var(--line-strong); border-radius: 6px; text-align: center; }
+.rank-list { list-style: none; margin: 0; padding: 0; }
+.rank-list li { display: grid; grid-template-columns: 1.6rem minmax(0, 1fr) auto; gap: 0.75rem; align-items: center; padding: 0.55rem 0; border-bottom: 1px solid var(--line); }
+.rank-list li:last-child { border-bottom: 0; }
+.rank-no { width: 1.6rem; height: 1.6rem; display: inline-flex; align-items: center; justify-content: center; border-radius: 50%; background: var(--accent-soft); color: var(--accent); font-size: 0.8rem; font-weight: 700; }
+.rank-main { min-width: 0; }
+.rank-name { font-weight: 600; text-decoration: none; display: block; overflow-wrap: anywhere; }
+.rank-name:hover { text-decoration: underline; }
+.rank-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 0.2rem 0.5rem; margin-top: 0.15rem; font-size: 0.82rem; color: var(--muted); }
+.rank-meta .chip { margin: 0; }
+.rank-side { white-space: nowrap; }
+.plain-list { list-style: none; margin: 0; padding: 0; }
+.plain-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.6rem; padding: 0.35rem 0; border-bottom: 1px solid var(--line); }
+.plain-list li:last-child { border-bottom: 0; }
+.sub-inline { font-size: 0.85rem; }
+.pob-count, .trend { margin-left: auto; font-size: 0.8rem; color: var(--muted); font-variant-numeric: tabular-nums; white-space: nowrap; }
+.role-groups { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 0.75rem 1.25rem; }
+.role-group h3 { margin-bottom: 0.15rem; }
+.role-group a { text-decoration: none; }
+.role-group .plain-list li a { font-weight: 500; }
+.hot-list .badge-emerging, .hot-list .badge-unverified { font-size: 0.7rem; padding: 0 0.45rem; }
+.my-group + .my-group { margin-top: 1rem; padding-top: 0.75rem; border-top: 1px solid var(--line); }
+.my-group h4 { margin: 0.75rem 0 0.25rem; font-size: 0.8rem; text-transform: uppercase; letter-spacing: 0.06em; color: var(--muted); }
+.char-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.3rem; }
+.char-list li { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0.1rem 0.6rem; }
+.admin-line { margin-top: 1rem; font-size: 0.85rem; }
+@media (max-width: 900px) {
+  .home-grid { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 720px) {
+  .home-stats { width: 100%; }
+  .home-stats a { flex: 1; }
+  .rank-list li { grid-template-columns: 1.6rem minmax(0, 1fr); }
+  .rank-side { grid-column: 2; }
+  .role-groups { grid-template-columns: minmax(0, 1fr); }
+}
+
+/* --- desktop header: one row --- */
+@media (min-width: 721px) {
+  .league-select select { max-width: 13rem; }
+  nav { flex: 1 1 auto; flex-wrap: nowrap; }
+  nav a, .menu > summary { white-space: nowrap; }
+}
+.rank-main { overflow: hidden; }
+.rank-meta { flex-wrap: wrap; }
+
+/* app.css styled the old .user-menu as a flex row; it is a <details> now */
+details.user-menu { display: block; padding: 0; justify-content: normal; }
+@media (max-width: 720px) {
+  .rank-list li { row-gap: 0.15rem; }
+  .rank-side { margin-bottom: 0.1rem; }
+}

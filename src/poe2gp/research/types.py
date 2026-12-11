@@ -30,6 +30,9 @@ class FetchedDoc:
     status: FetchStatus
     content_hash: str
     error: str | None = None
+    # Outgoing links worth following (set only for pages the fetcher was asked to harvest, e.g. a
+    # caimogu.cc board index); the pipeline decides which to enqueue.
+    links: list[str] = field(default_factory=list)
 
 
 def content_hash(text: str) -> str:

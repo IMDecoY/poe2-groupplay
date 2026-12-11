@@ -313,3 +313,65 @@ def test_invite_redacting_filter_tuple_args() -> None:
     rec = _record(("/invite/abc", 200))
     assert f.filter(rec) is True
     assert rec.args == ("/invite/<redacted>", 200)
+
+
+def test_gear_cli(
+    cfg: Settings,
+    conn: sqlite3.Connection,
+    capsys: pytest.CaptureFixture[str],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from research.helpers import FakeFetcher, FakeSearch, make_doc, make_result
+
+    from poe2gp.research import pob as pob_mod
+    from poe2gp.research.pipeline import start_run
+    from poe2gp.research.pob import PobBuild, PobGemGroup, PobItem
+
+    conn.execute("UPDATE leagues SET patch = '0.2' WHERE slug = 'forbiddenrites'")
+    lid = conn.execute("SELECT id FROM leagues WHERE slug = 'forbiddenrites'").fetchone()["id"]
+    bid = kb.create_build(conn, lid, name="Ritualist", ascendancy="Ritualist", confidence=0.5)
+    url = "https://pobb.in/abcdef"
+    title = "Level 90 Whirling Slash Ritualist [PoE 2]"
+    doc = make_doc(url, f"{title}\nPath of Building code:\neN{'A' * 300}", kind="pob", title=title)
+    built = PobBuild(
+        "Huntress", "Ritualist", 90, "0.2", "Whirling Slash",
+        (PobItem("Headhunter", "Heavy Belt", "unique", "Belt", (), ("+1 mod",)),),
+        (PobGemGroup(None, True, ("Whirling Slash", "Fortify")),),
+    )  # fmt: skip
+    monkeypatch.setattr(pob_mod, "decode", lambda code: built, raising=False)
+    fetcher = FakeFetcher({url: doc})
+    search = FakeSearch([make_result(url, title)])
+    factory = lambda c, b: make_deps({"searxng-general": search}, fetcher)  # noqa: E731
+    rc = main(["gear", "--league", "forbiddenrites"], settings=cfg, deps_factory=factory)
+    assert rc == 0
+    out = capsys.readouterr().out
+    assert "[gear]" in out and "1 builds, 1 PoB pages (1 matched)" in out
+    assert kb.get_build(conn, bid)["pob_count"] == 1
+    # unknown league; a running run blocks it; --build ignores the 24 h window
+    assert main(["gear", "--league", "nope"], settings=cfg, deps_factory=factory) == 2
+    assert main(["gear", "--league", "forbiddenrites", "--build", str(bid)], settings=cfg,
+                deps_factory=factory) == 0  # fmt: skip
+    assert "1 builds" in capsys.readouterr().out
+    start_run(conn, "forbiddenrites")
+    assert main(["gear", "--league", "forbiddenrites"], settings=cfg, deps_factory=factory) == 3
+
+
+def test_tidy_methods_command(cfg: Settings, capsys: pytest.CaptureFixture[str]) -> None:
+    c = db.connect(cfg.db_path)
+    db.migrate(c)
+    c.execute("INSERT INTO leagues (slug, name, status) VALUES ('fr', 'FR', 'current')")
+    lid = c.execute("SELECT id FROM leagues").fetchone()[0]
+    kb.create_method(c, lid, name="Ritual duo", mechanics_json=["ritual", "464% item rarity"])
+    kb.create_method(
+        c, lid, name="Six totem accountants", mechanics_json=["Meme six-character party"]
+    )
+    kb.create_method(c, lid, name="Maybe", mechanics_json=["a joke gem that is great"])
+    c.commit()
+    c.close()
+    assert main(["tidy-methods"], settings=cfg) == 0
+    out = capsys.readouterr().out
+    assert "3 method(s) checked, 3 changed" in out and "1 rejected" in out
+    assert "rejected #2 Six totem accountants" in out
+    assert "candidate (not rejected) #3 Maybe" in out
+    assert main(["tidy-methods"], settings=cfg) == 0
+    assert "0 changed" in capsys.readouterr().out

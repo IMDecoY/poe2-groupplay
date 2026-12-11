@@ -1,0 +1,59 @@
+/* tree styles (T33 / U1): passive tree viewer, see tree.js */
+.pt-wrap { position: relative; margin: 0.5rem 0; }
+.pt-bar { display: flex; flex-wrap: wrap; gap: 0.35rem; align-items: center; margin-bottom: 0.35rem; }
+.pt-btn {
+  background: #1f1a12; color: #e6e0d3; border: 1px solid #5a4a30; border-radius: 4px;
+  padding: 0.25rem 0.7rem; font: inherit; cursor: pointer; min-width: 2.2rem; min-height: 2rem;
+}
+.pt-btn:hover, .pt-btn:focus-visible { background: #2a2216; border-color: #c9a24a; }
+.pt-count { margin-left: auto; color: #9a9385; font-size: 0.85rem; }
+.passive-tree {
+  position: relative; width: 100%; height: min(72vh, 640px); min-height: 18rem; overflow: hidden;
+  background: radial-gradient(ellipse at center, #14110d 0%, #0a0908 100%);
+  border: 1px solid #3a2f1d; border-radius: 6px; touch-action: none; cursor: grab;
+  -webkit-user-select: none; user-select: none; color: #9a9385;
+}
+.passive-tree:active { cursor: grabbing; }
+.pt-hint {
+  display: none; position: absolute; left: 50%; bottom: 0.5rem; transform: translateX(-50%);
+  padding: 0.2rem 0.6rem; border-radius: 4px; background: rgba(10, 9, 8, 0.85); color: #c9bfa8;
+  font-size: 0.8rem; pointer-events: none; white-space: nowrap;
+}
+@media (hover: hover) { .passive-tree:hover:not(.pt-active) .pt-hint { display: block; } }
+.passive-tree:not(.pt-ready) { display: flex; align-items: center; justify-content: center; }
+.passive-tree.pt-error { cursor: default; padding: 1rem; text-align: center; }
+.pt-svg { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
+.pt-edge { fill: none; stroke: #2e2c33; stroke-width: 1px; vector-effect: non-scaling-stroke; }
+.pt-edge.pt-on { stroke: #d9a93c; stroke-width: 2.5px; }
+.pt-node { fill: #3d3c46; }
+.pt-node.pt-on { fill: #f0c75a; }
+.pt-node.pt-t1 { fill: #5a5560; }
+.pt-node.pt-t2 { fill: #6b5a58; }
+.pt-node.pt-t3 { fill: #4a5a6a; }
+.pt-node.pt-t4 { fill: #c9a24a; }
+.pt-node.pt-t5 { fill: #5a7a7a; }
+.pt-node.pt-on.pt-t1, .pt-node.pt-on.pt-t2, .pt-node.pt-on.pt-t3, .pt-node.pt-on.pt-t4, .pt-node.pt-on.pt-t5 { fill: #ffd86b; }
+.pt-asc.pt-edge { stroke: #2f4040; }
+.pt-asc.pt-edge.pt-on { stroke: #d9a93c; }
+.pt-asc.pt-node { fill: #3a5252; }
+.pt-asc.pt-node.pt-on { fill: #f0c75a; }
+.pt-asc-bg { fill: #0c1212; stroke: #3d5a5a; stroke-width: 2px; vector-effect: non-scaling-stroke; }
+.pt-asc-title { fill: #8fb5b5; font-size: 150px; font-family: inherit; pointer-events: none; }
+.pt-hover { fill: none; stroke: #ffffff; stroke-width: 2px; vector-effect: non-scaling-stroke; pointer-events: none; }
+.pt-card { display: none; position: absolute; z-index: 5; width: 17rem; pointer-events: none; }
+.pt-card.show { display: block; }
+.pt-card > div, .pt-card .ic-head { display: block; padding: 0.15rem 0.6rem; }
+.pt-card .ic-head { padding: 0.4rem 0.6rem; }
+.pt-card .ic-block { padding-top: 0.25rem; padding-bottom: 0.25rem; }
+.pt-badge {
+  display: inline-block; margin: 0.15rem 0 0.35rem; padding: 0 0.5rem; border-radius: 999px;
+  border: 1px solid #d9a93c; color: #ffd86b; font-size: 0.75rem;
+}
+.pt-fallback { margin: 0.35rem 0; font-size: 0.9rem; }
+.pt-fallback ul { margin: 0.25rem 0 0.25rem 1.2rem; padding: 0; }
+.pt-fallback .pt-keystone { color: #ffd86b; font-weight: 600; }
+.pt-fallback .pt-stats { color: #8888ff; }
+@media (max-width: 600px) {
+  .passive-tree { height: 62vh; }
+  .pt-card { pointer-events: auto; z-index: 70; }
+}

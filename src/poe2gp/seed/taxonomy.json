@@ -290,5 +290,169 @@
     "sorceress",
     "monk",
     "druid"
+  ],
+  "mechanics": [
+    {
+      "id": "ritual",
+      "name": "Ritual",
+      "aliases": [
+        "tribute",
+        "ritual altar",
+        "ritual favour"
+      ]
+    },
+    {
+      "id": "breach",
+      "name": "Breach",
+      "aliases": [
+        "breachstone",
+        "breach hand",
+        "breach splinter",
+        "genesis tree",
+        "wombgift",
+        "hiveblood"
+      ]
+    },
+    {
+      "id": "delirium",
+      "name": "Delirium",
+      "aliases": [
+        "delirious",
+        "delirium fog",
+        "simulacrum fog"
+      ]
+    },
+    {
+      "id": "expedition",
+      "name": "Expedition",
+      "aliases": [
+        "grand expedition",
+        "logbook",
+        "expedition logbook",
+        "expedition remnant"
+      ]
+    },
+    {
+      "id": "abyss",
+      "name": "Abyss",
+      "aliases": [
+        "abyssal",
+        "abyssal depths",
+        "abyss pit"
+      ]
+    },
+    {
+      "id": "essence",
+      "name": "Essence",
+      "aliases": [
+        "essences",
+        "essence monster"
+      ]
+    },
+    {
+      "id": "strongbox",
+      "name": "Strongbox",
+      "aliases": [
+        "strongboxes"
+      ]
+    },
+    {
+      "id": "rogue-exiles",
+      "name": "Rogue Exiles",
+      "aliases": [
+        "rogue exile"
+      ]
+    },
+    {
+      "id": "azmeri-spirits",
+      "name": "Azmeri Spirits",
+      "aliases": [
+        "azmeri",
+        "wildwood",
+        "sacred bloom",
+        "primal wisp",
+        "vivid wisp",
+        "wild wisp"
+      ]
+    },
+    {
+      "id": "simulacrum",
+      "name": "Simulacrum",
+      "aliases": []
+    },
+    {
+      "id": "trial-of-chaos",
+      "name": "Trial of Chaos",
+      "aliases": [
+        "chaos trial",
+        "ultimatum",
+        "inscribed ultimatum"
+      ]
+    },
+    {
+      "id": "trial-of-the-sekhemas",
+      "name": "Trial of the Sekhemas",
+      "aliases": [
+        "sekhema",
+        "sekhemas",
+        "trial of sekhemas",
+        "sekhema trial",
+        "djinn barya"
+      ]
+    },
+    {
+      "id": "runes-of-aldur",
+      "name": "Runes of Aldur",
+      "aliases": [
+        "verisium",
+        "aldur",
+        "aldur's saga"
+      ]
+    },
+    {
+      "id": "forbidden-rites",
+      "name": "Forbidden Rites",
+      "aliases": [
+        "forbidden rite"
+      ]
+    },
+    {
+      "id": "bosses",
+      "name": "Bosses",
+      "aliases": [
+        "boss",
+        "bossing",
+        "pinnacle",
+        "pinnacle boss",
+        "map boss",
+        "boss rush"
+      ],
+      "strict": true
+    },
+    {
+      "id": "tablets",
+      "name": "Tablets",
+      "aliases": [
+        "tablet",
+        "precursor tablet",
+        "precursor tower",
+        "precursor"
+      ],
+      "strict": true
+    },
+    {
+      "id": "mapping",
+      "name": "Mapping",
+      "aliases": [
+        "map",
+        "maps",
+        "waystone",
+        "waystones",
+        "atlas",
+        "atlas mapping",
+        "map farming"
+      ],
+      "strict": true
+    }
   ]
 }

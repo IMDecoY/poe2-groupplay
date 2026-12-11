@@ -6,6 +6,7 @@ import logging
 import re
 import sqlite3
 from collections.abc import Callable
+from datetime import UTC, datetime
 from typing import Any
 from urllib.parse import quote
 
@@ -13,8 +14,10 @@ import httpx
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from poe2gp import kb, leagues
+from poe2gp import kb, leagues, tracker, trends
 from poe2gp.auth import User, csrf_protect, require_admin, require_user
+from poe2gp.party import party_label
+from poe2gp.web import research_view
 from poe2gp.web.deps import LEAGUE_COOKIE, get_conn, league_dep, render, set_league_cookie
 
 logger = logging.getLogger(__name__)
@@ -97,23 +100,117 @@ def _count(conn: sqlite3.Connection, table: str, league_id: int) -> int:
     return int(row[0])
 
 
+LIVE_STATUSES = ("active", "carried-over")
+HOME_ROLE_ORDER: tuple[str, ...] = ("carry", "aurabot", "culler", "support")
+HOME_PANEL_SIZE = 5
+
+
+def _best_farms(conn: sqlite3.Connection, league_id: int) -> list[dict[str, Any]]:
+    """Top farm methods of the league by confidence (live statuses only)."""
+    methods = [m for m in kb.list_methods(conn, league_id) if m["status"] in LIVE_STATUSES]
+    methods.sort(key=lambda m: (-float(m["confidence"] or 0.0), str(m["name"]).casefold()))
+    return [
+        {
+            **m,
+            "party_label": party_label(
+                m.get("party_size_min"), m.get("party_size_max"), short=True
+            ),
+        }
+        for m in methods[:HOME_PANEL_SIZE]
+    ]
+
+
+def _top_builds_by_role(
+    conn: sqlite3.Connection, league_id: int, per_role: int = 2
+) -> list[dict[str, Any]]:
+    """[{role, builds: [top ``per_role`` by confidence]}] - core roles first, others after."""
+    by_role: dict[str, list[dict[str, Any]]] = {}
+    for b in kb.list_builds(conn, league_id):  # already confidence-ordered
+        if b["status"] in LIVE_STATUSES:
+            by_role.setdefault(str(b["role"]), []).append(b)
+    order = [r for r in HOME_ROLE_ORDER if r in by_role]
+    order += sorted(r for r in by_role if r not in HOME_ROLE_ORDER)
+    return [{"role": r, "builds": by_role[r][:per_role]} for r in order]
+
+
+def _emerging_watch(
+    conn: sqlite3.Connection, league: sqlite3.Row, limit: int = HOME_PANEL_SIZE
+) -> list[dict[str, Any]]:
+    """Top emerging entities, topped up with watch entities (same data as the Emerging page)."""
+    now = datetime.now(UTC)
+    emerging = trends.emerging_entities(conn, league["id"], now)
+    watch = trends.watch_entities(
+        conn, league["id"], now, emerging_ids={(e["entity_type"], e["id"]) for e in emerging}
+    )
+    rows = [{**e, "kind": "emerging"} for e in emerging] + [{**e, "kind": "watch"} for e in watch]
+    out = []
+    for e in rows[:limit]:
+        section = "methods" if e["entity_type"] == "method" else "builds"
+        out.append(
+            {
+                **e,
+                "url": f"/l/{league['slug']}/{section}/{e['id']}",
+                "trend": f"{e['trend_score']:.1f}",
+            }
+        )
+    return out
+
+
+def _my_groups(
+    conn: sqlite3.Connection, league_id: int, user_id: int, max_groups: int = 2
+) -> list[dict[str, Any]]:
+    """The user's groups with their characters and the last three farm sessions."""
+    out: list[dict[str, Any]] = []
+    for g in tracker.groups_for_user(conn, league_id, user_id)[:max_groups]:
+        full = tracker.get_group(conn, int(g["id"])) or g
+        sessions = conn.execute(
+            "SELECT s.id, s.started_at, s.duration_min, s.total_value_div, m.name AS method_name"
+            " FROM farm_sessions s LEFT JOIN farm_methods m ON m.id = s.method_id"
+            " WHERE s.group_id = ? ORDER BY s.started_at DESC, s.id DESC LIMIT 3",
+            (g["id"],),
+        ).fetchall()
+        out.append(
+            {
+                "id": g["id"],
+                "name": g["name"],
+                "member_count": g.get("member_count", len(full.get("members", []))),
+                "characters": full.get("characters", []),
+                "sessions": [dict(r) for r in sessions],
+            }
+        )
+    return out
+
+
 @router.get("/l/{slug}/", response_class=HTMLResponse, dependencies=[Depends(require_user)])
 def league_home(
     request: Request,
     league: sqlite3.Row = Depends(league_dep),
     conn: sqlite3.Connection = Depends(get_conn),
+    user: User = Depends(require_user),
 ):
-    run = conn.execute(
-        "SELECT id, status, mode, created_at, finished_at FROM research_runs"
-        " WHERE league_id = ? ORDER BY id DESC LIMIT 1",
-        (league["id"],),
-    ).fetchone()
-    counts = {
-        "methods": _count(conn, "farm_methods", league["id"]),
-        "builds": _count(conn, "builds", league["id"]),
-        "facts": _count(conn, "mechanics_facts", league["id"]),
+    league_id = int(league["id"])
+    run = None
+    if user.is_admin:
+        run = conn.execute(
+            "SELECT * FROM research_runs WHERE league_id = ? ORDER BY id DESC LIMIT 1",
+            (league_id,),
+        ).fetchone()
+    ctx = {
+        "counts": {
+            "methods": _count(conn, "farm_methods", league_id),
+            "builds": _count(conn, "builds", league_id),
+        },
+        "run": run,
+        "go": research_view.go_ctx(conn, league, request.app.state.settings)
+        if user.is_admin
+        else None,
+        "run_summary": research_view.summary_view(conn, league, run) if run is not None else None,
+        "farms": _best_farms(conn, league_id),
+        "role_builds": _top_builds_by_role(conn, league_id),
+        "hot": _emerging_watch(conn, league),
+        "groups": _my_groups(conn, league_id, user.id),
     }
-    return render(request, "league_home.html", {"counts": counts, "run": run}, league=league)
+    return render(request, "league_home.html", ctx, league=league)
 
 
 # --------------------------------------------------------------------------- admin

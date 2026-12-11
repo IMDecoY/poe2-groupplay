@@ -1,0 +1,62 @@
+{# End-of-run summary panel. s = view.normalize_summary(); full=False gives the one-line form. #}
+{% macro summary_line(s) -%}
+{{ s.headline }}{% if s.movers and s.movers[0].delta is not none and s.movers[0].delta > 0 %} · top mover {{ s.movers[0].name }} &#9650;{{ "%+g"|format(s.movers[0].delta) }}{% endif %}
+{%- endmacro %}
+
+{% macro summary_panel(s, run_status) -%}
+<section class="panel run-summary" aria-labelledby="h-summary">
+  <h2 id="h-summary">{% if run_status in ("failed", "cancelled") %}Partial result{% else %}Summary{% endif %}</h2>
+  <p class="summary-headline">
+    <span class="sum-stat"><strong>{{ s.n_methods }}</strong> new method{{ "" if s.n_methods == 1 else "s" }}</span>
+    <span class="sum-stat"><strong>{{ s.n_builds }}</strong> new build{{ "" if s.n_builds == 1 else "s" }}</span>
+    <span class="sum-stat"><strong>{{ s.n_views }}</strong> new character view{{ "" if s.n_views == 1 else "s" }}</span>
+  </p>
+  {% if s.empty %}<p class="muted">Nothing new or updated in this run.</p>{% endif %}
+  <div class="sum-grid">
+    {% if s.new_methods or s.updated_methods %}
+    <div>
+      <h3>Methods</h3>
+      <ul class="plain-list sum-list">
+        {% for e in s.new_methods %}<li><a href="{{ e.url }}">{{ e.name }}</a> <span class="badge-emerging">new</span></li>{% endfor %}
+        {% for e in s.updated_methods %}<li><a href="{{ e.url }}">{{ e.name }}</a> <span class="muted sub-inline">updated</span></li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% if s.new_builds or s.updated_builds %}
+    <div>
+      <h3>Builds</h3>
+      <ul class="plain-list sum-list">
+        {% for e in s.new_builds %}<li><a href="{{ e.url }}">{{ e.name }}</a> <span class="badge-emerging">new</span></li>{% endfor %}
+        {% for e in s.updated_builds %}<li><a href="{{ e.url }}">{{ e.name }}</a> <span class="muted sub-inline">updated</span></li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% if s.character_views %}
+    <div>
+      <h3>New character views</h3>
+      <ul class="plain-list sum-list">
+        {% for e in s.character_views %}<li><a href="{{ e.url }}">{{ e.name }}</a></li>{% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+    {% if s.movers %}
+    <div>
+      <h3>Top movers</h3>
+      {% if s.movers_note %}<p class="muted sum-note">{{ s.movers_note }}</p>{% endif %}
+      <ul class="plain-list sum-list">
+        {% for m in s.movers %}
+        <li>{% if m.url %}<a href="{{ m.url }}">{{ m.name }}</a>{% else %}{{ m.name }}{% endif %}
+          {% if m.type %}<span class="muted sub-inline">{{ m.type }}</span>{% endif %}
+          {% if m.delta is none and m.after is not none %}<span class="muted sub-inline">conf {{ "%.2f"|format(m.after) }}</span>{% endif %}
+          {% if m.delta is not none %}<span class="mover {{ 'up' if m.delta > 0 else 'down' }}">{% if m.delta > 0 %}&#9650;{% else %}&#9660;{% endif %}{{ "%+g"|format(m.delta) }}</span>{% endif %}</li>
+        {% endfor %}
+      </ul>
+    </div>
+    {% endif %}
+  </div>
+  {% if s.sources %}
+  <p class="sum-sources"><span class="muted">Sources</span>
+    {% for c in s.sources %}<span class="chip">{{ c.kind }} <strong>{{ c.count }}</strong></span>{% endfor %}</p>
+  {% endif %}
+</section>
+{%- endmacro %}

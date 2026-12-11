@@ -331,3 +331,49 @@ def test_upsert_source_returns_existing_id_after_other_inserts(conn: sqlite3.Con
     kb.upsert_source(conn, url="https://x.com/b", kind="guide")
     kb.upsert_source(conn, url="https://x.com/c", kind="guide")
     assert kb.upsert_source(conn, url="https://x.com/a", kind="guide", title="again") == first
+
+
+def test_method_items_api_and_copy_forward(conn: sqlite3.Connection) -> None:
+    mid = kb.create_method(conn, 1, name="Expedition", confidence=0.6)
+    added = kb.add_method_items(
+        conn,
+        mid,
+        [
+            {"kind": "tablet", "name": "Breach Tablet"},
+            {"kind": "tablet", "name": "Breach Tablet"},  # duplicate (kind, name): ignored
+            {"kind": "map", "name": "Vaal Temple", "priority": "optional", "note": "n"},
+            {"kind": "waystone_mod", "name": "Rarity", "source": "seed"},
+        ],
+    )
+    assert added == 3
+    items = kb.get_method_items(conn, mid)
+    assert [(i["kind"], i["name"], i["priority"]) for i in items] == [
+        ("tablet", "Breach Tablet", "core"),
+        ("waystone_mod", "Rarity", "core"),
+        ("map", "Vaal Temple", "optional"),
+    ]
+    assert kb.get_method(conn, mid)["items"] == items
+    with pytest.raises(ValueError):
+        kb.add_method_items(conn, mid, [{"kind": "tablet", "name": "x", "bogus": 1}])
+    with pytest.raises(ValueError):
+        kb.add_method_items(conn, mid, [{"kind": "tablet", "name": " "}])
+    bid = kb.create_build(conn, 1, name="B")
+    conn.execute("UPDATE builds SET pob_count = 3, gear_checked_at = '2026-01-01T00:00:00Z'")
+    kb.add_build_items(
+        conn,
+        bid,
+        [{"item_name": "HH", "mods_json": {"explicits": ["a"]}, "source": "pob", "seen_in": 2}],
+    )
+    row = kb.get_build(conn, bid)["items"][0]
+    assert (row["source"], row["seen_in"], row["mods_json"]) == ("pob", 2, '{"explicits": ["a"]}')
+    kb.copy_forward(conn, 1, 2)
+    new_mid = conn.execute("SELECT id FROM farm_methods WHERE league_id = 2").fetchone()["id"]
+    assert [i["name"] for i in kb.get_method_items(conn, new_mid)] == [
+        "Breach Tablet",
+        "Rarity",
+        "Vaal Temple",
+    ]
+    new_b = conn.execute("SELECT * FROM builds WHERE league_id = 2").fetchone()
+    assert new_b["pob_count"] == 3 and new_b["gear_checked_at"] is None  # re-checked there
+    item = kb.get_build(conn, new_b["id"])["items"][0]
+    assert (item["mods_json"], item["seen_in"], item["source"]) == (row["mods_json"], 2, "pob")

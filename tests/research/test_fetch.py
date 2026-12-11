@@ -385,3 +385,61 @@ def test_bilibili_video_scan_is_capped() -> None:
     t = time.perf_counter()
     assert _bilibili_video(page) is None
     assert time.perf_counter() - t < 1.0
+
+
+# --- pobb.in build pages keep their PoB code --------------------------------------------------
+
+_POB_CODE = "eNrtff1z2ziS6M" + "A" * 260
+_POBB_HTML = (
+    "<html><head><title data-x='1'>Level 90 Whirling Slash Ritualist [PoE 2]</title>"
+    '<meta name="description" content="&#10145; Life: 2,251 | DPS: 33,593"/></head><body>'
+    "<nav>Login</nav><textarea aria-label='Path of Building buildcode' readonly>"
+    + _POB_CODE
+    + "</textarea><p>Gear</p></body></html>"
+)
+
+
+def test_pobb_page_keeps_code_title_and_skips_firecrawl() -> None:
+    from poe2gp.research.pob import find_codes
+
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(str(req.url))
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /raw\nDisallow: /api\n")
+        return httpx.Response(200, text=_POBB_HTML, headers=HTML)
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch("https://pobb.in/JRM_JzYr625Y")
+    assert doc.status == "ok" and doc.kind == "pob"
+    assert doc.title == "Level 90 Whirling Slash Ritualist [PoE 2]"
+    assert find_codes(doc.text) == [_POB_CODE]
+    assert doc.text.splitlines()[0] == doc.title and "DPS: 33,593" in doc.text
+    assert not any("fc.test" in u for u in seen)  # a renderer would drop the textarea
+
+
+def test_pobb_raw_is_barred_by_robots() -> None:
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nDisallow: /raw\n")
+        raise AssertionError("must not be fetched")
+
+    doc = _fetcher(handler).fetch("https://pobb.in/raw/JRM_JzYr625Y")
+    assert doc.status == "blocked" and "robots" in (doc.error or "")
+
+
+def test_bot_protected_host_never_fetched() -> None:
+    seen: list[str] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(str(req.url))
+        return httpx.Response(200, text="<html>page</html>", headers=HTML)
+
+    fetcher = _fetcher(handler, firecrawl_url="http://fc.test")
+    doc = fetcher.fetch(
+        "https://mobalytics.gg/poe-2/builds/some-party-build", snippet="Aurabot party build"
+    )
+    assert seen == []
+    assert doc.status == "snippet" and doc.text == "Aurabot party build"
+    assert fetcher.fetch("https://www.mobalytics.gg/poe-2/x").status == "blocked"
+    assert seen == []

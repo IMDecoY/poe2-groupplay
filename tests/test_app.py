@@ -14,6 +14,41 @@ def test_healthz(client: TestClient) -> None:
     assert resp.json() == {"status": "ok"}
 
 
+def test_big_static_json_is_gzipped_when_requested(client: TestClient) -> None:
+    resp = client.get("/static/tree/0_5.json", headers={"Accept-Encoding": "gzip"})
+    assert resp.status_code == 200
+    assert resp.headers["content-encoding"] == "gzip"
+    assert "Accept-Encoding" in resp.headers["vary"]
+    assert resp.headers["content-type"].startswith("application/json")
+    assert resp.headers["cache-control"] == "public, max-age=86400"
+    assert isinstance(resp.json(), dict)  # httpx transparently decodes it
+    # the compressed body is much smaller than the plain file and really is gzip
+    raw = client.get("/static/tree/0_5.json", headers={"Accept-Encoding": "identity"})
+    assert "content-encoding" not in raw.headers
+    assert raw.json() == resp.json()
+    assert int(resp.headers.get("content-length", "0")) < len(raw.content) // 2
+
+
+@pytest.mark.parametrize("path", ["/healthz", "/login", "/static/tree/0_5.json", "/nope"])
+def test_nosniff_on_every_response(client: TestClient, path: str) -> None:
+    resp = client.get(path)
+    assert resp.headers["x-content-type-options"] == "nosniff"
+    assert resp.headers.get_list("x-content-type-options") == ["nosniff"]
+
+
+def test_small_responses_are_not_gzipped(client: TestClient) -> None:
+    resp = client.get("/healthz", headers={"Accept-Encoding": "gzip"})
+    assert resp.status_code == 200
+    assert "content-encoding" not in resp.headers
+
+
+def test_login_page_is_gzipped_and_still_decodes(client: TestClient) -> None:
+    resp = client.get("/login", headers={"Accept-Encoding": "gzip"})
+    assert resp.status_code == 200
+    assert resp.headers.get("content-encoding") == "gzip"
+    assert "<form" in resp.text
+
+
 def test_config_requires_secret() -> None:
     with pytest.raises(ConfigError) as excinfo:
         load_settings({})

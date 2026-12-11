@@ -1,0 +1,46 @@
+/* method detail page (U6): header card, party composition cards, key facts, collapsed sources. */
+.method-page { min-width: 0; }
+.method-head h1 { margin: 0; font-size: 1.6rem; line-height: 1.2; overflow-wrap: anywhere; }
+.method-title { display: flex; flex-wrap: wrap; align-items: center; gap: 0.5rem 0.75rem; }
+.method-edit { margin-left: auto; font-size: 0.9rem; }
+.method-chips { margin: 0.6rem 0 0; }
+.method-chips .chip { font-size: 0.85rem; padding: 0.1rem 0.7rem; }
+.stat-row { display: flex; flex-wrap: wrap; gap: 0.75rem 2rem; margin: 0.75rem 0 0; }
+.stat-row > div { min-width: 5rem; }
+.stat-row dt { font-size: 0.74rem; text-transform: uppercase; letter-spacing: 0.05em; color: var(--muted); }
+.stat-row dd { margin: 0.1rem 0 0; font-size: 1.05rem; font-variant-numeric: tabular-nums; }
+.method-summary { margin-top: 0.75rem; padding-top: 0.75rem; border-top: 1px solid var(--line, #2c2a26); }
+.method-summary p { margin: 0 0 0.5rem; overflow-wrap: anywhere; }
+.method-panel h2 { margin: 0 0 0.6rem; font-size: 1.15rem; }
+.method-panel h3 { margin: 1rem 0 0.4rem; font-size: 0.95rem; color: var(--muted); }
+
+/* party composition: one card per role */
+.role-cards { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.75rem; grid-template-columns: repeat(auto-fill, minmax(14rem, 1fr)); }
+.role-card { padding: 0.7rem 0.85rem; border: 1px solid var(--line-strong, #3a372f); border-radius: 8px; background: #181715; min-width: 0; }
+.role-card-head { display: flex; align-items: baseline; gap: 0.5rem; }
+.role-count { font-weight: 700; font-size: 1.1rem; font-variant-numeric: tabular-nums; }
+.role-hint { margin: 0.4rem 0 0; font-size: 0.85rem; color: var(--muted); overflow-wrap: anywhere; }
+.role-builds { margin: 0.5rem 0 0; }
+.role-builds .chip { max-width: 100%; }
+.chip-linked { border-color: var(--accent); }
+.role-ninja { margin: 0.3rem 0 0; font-size: 0.8rem; }
+
+.fact-list { margin: 0; padding-left: 1.2rem; }
+.fact-list li { margin: 0.25rem 0; overflow-wrap: anywhere; }
+
+/* sources: collapsed by default */
+.method-sources > summary { cursor: pointer; list-style: none; }
+.method-sources > summary::-webkit-details-marker { display: none; }
+.method-sources > summary h2 { display: inline; }
+.method-sources > summary::before { content: "▸"; display: inline-block; width: 1.1rem; color: var(--accent); }
+.method-sources[open] > summary::before { content: "▾"; }
+.method-sources .source { padding: 0.5rem 0; border-top: 1px solid #2c2a26; }
+.method-sources .source p { margin: 0 0 0.3rem; overflow-wrap: anywhere; }
+.method-sources blockquote { margin: 0.3rem 0 0; padding-left: 0.75rem; border-left: 3px solid var(--line-strong, #3a372f); color: var(--muted); overflow-wrap: anywhere; }
+
+@media (max-width: 720px) {
+  .method-head h1 { font-size: 1.3rem; }
+  .stat-row { gap: 0.6rem 1.25rem; }
+  .role-cards { grid-template-columns: 1fr; }
+  .method-panel table { min-width: 30rem; }
+}

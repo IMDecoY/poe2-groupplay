@@ -1,0 +1,37 @@
+{% from "_macros.html" import conf_bar, sort_th %}
+<p class="count muted" role="status">{{ count }} build{{ "" if count == 1 else "s" }}{% if filtered %} <span class="sep">·</span> <a href="/l/{{ league.slug }}/builds">reset filters</a>{% endif %}</p>
+{% if rows %}
+<div class="table-wrap"><table class="list-table">
+  <thead>
+    <tr>{% for col in columns %}{{ sort_th(col) }}{% endfor %}</tr>
+  </thead>
+  <tbody>
+    {% for row in rows %}
+    {% set b = row.build %}
+    <tr>
+      <td class="name-cell">
+        <a href="/l/{{ league.slug }}/builds/{{ b.id }}">{{ b.name }}</a>
+        {% if b.status != "active" %}<span class="status-tag">{{ b.status }}</span>{% endif %}
+      </td>
+      <td>{% if b.class_name or b.ascendancy %}{{ b.class_name or "?" }}{% if b.ascendancy %}<span class="sub">{{ b.ascendancy }}</span>{% endif %}{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td><span class="role-tag role-{{ b.role }}">{{ b.role }}</span></td>
+      <td>{{ row.main_skill or "—" }}</td>
+      <td>{% if b.budget_tier %}<span class="budget budget-{{ b.budget_tier }}">{{ b.budget_tier }}</span>{% else %}<span class="muted">—</span>{% endif %}</td>
+      <td class="num">{{ b.pob_count or 0 }}</td>
+      <td class="num">{{ conf_bar(b.confidence) }}</td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table></div>
+{% else %}
+<div class="empty-state">
+  {% if filtered %}
+  <strong>No builds match these filters.</strong>
+  <span class="muted">Loosen a filter or <a href="/l/{{ league.slug }}/builds">reset them</a>.</span>
+  {% else %}
+  <strong>No builds yet.</strong>
+  <span class="muted">They show up once a research run has finished for this league.</span>
+  {% endif %}
+</div>
+{% endif %}
+{% if oob %}<input type="hidden" id="f-sort" name="sort" value="{{ sort }}" hx-swap-oob="true"><input type="hidden" id="f-dir" name="dir" value="{{ dir }}" hx-swap-oob="true">{% endif %}

@@ -1,0 +1,599 @@
+from __future__ import annotations
+
+import json
+import sqlite3
+from dataclasses import replace
+from pathlib import Path
+
+import pytest
+
+from poe2gp import kb
+from poe2gp.research import gear
+from poe2gp.research import pob as pob_mod
+from poe2gp.research.gear import enrich_builds, major_minor, match_pob
+from poe2gp.research.pipeline import execute_run, start_run
+from poe2gp.research.pob import PobBuild, PobGemGroup, PobItem
+from poe2gp.research.schemas import DocExtraction
+
+from .helpers import (
+    NOW,
+    FakeFetcher,
+    FakeLlm,
+    FakeSearch,
+    league_id,
+    make_deps,
+    make_doc,
+    make_result,
+    settings,
+)
+
+TITLE = "Level 90 Whirling Slash Ritualist [PoE 2]"
+FIXTURE = Path(__file__).parent.parent / "fixtures" / "pob_ritualist.txt"
+
+
+def _code(tag: str) -> str:
+    return "eN" + (tag * 300)[:300]
+
+
+def _url(tag: str) -> str:
+    return f"https://pobb.in/{tag * 6}"
+
+
+def _item(name: str, rarity: str = "unique", slot: str = "Amulet") -> PobItem:
+    return PobItem(
+        name=name,
+        base_type="Base of " + name,
+        rarity=rarity,
+        slot=slot,
+        implicits=("+5 implicit",),
+        explicits=(f"{name} explicit 1", f"{name} explicit 2"),
+    )
+
+
+def _pob(*items: PobItem, **kw: object) -> PobBuild:
+    base = PobBuild(
+        class_name="Huntress",
+        ascendancy="Ritualist",
+        level=90,
+        game_version="0.2",
+        main_skill="Whirling Slash",
+        items=tuple(items),
+        skill_groups=(
+            PobGemGroup("Weapon 1", True, ("Whirling Slash", "Fortify")),
+            PobGemGroup("Body Armour", True, ("Hatred", "Precision")),
+            PobGemGroup("Helmet", False, ("Disabled Skill",)),
+        ),
+    )
+    return replace(base, **kw)  # type: ignore[arg-type]
+
+
+def _page(tag: str, title: str = TITLE) -> tuple[str, object]:
+    text = f"{title}\nLife: 2,251 | DPS: 33,593\nPath of Building code:\n{_code(tag)}"
+    return _url(tag), make_doc(_url(tag), text, kind="pob", title=title)
+
+
+class Env:
+    def __init__(self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.conn = conn
+        self.lid = league_id(conn)
+        conn.execute("UPDATE leagues SET patch = '0.2' WHERE id = ?", (self.lid,))
+        self.pobs: dict[str, PobBuild] = {}
+        self.docs: dict[str, object] = {}
+        self.hits: list = []
+        monkeypatch.setattr(pob_mod, "decode", self._decode, raising=False)
+
+    def _decode(self, code: str) -> PobBuild:
+        if code[2:3] not in self.pobs:
+            raise pob_mod.PobError("unknown code")
+        return self.pobs[code[2:3]]
+
+    def add_pob(self, tag: str, build: PobBuild, *, listed: bool = True, title: str = TITLE) -> str:
+        url, doc = _page(tag, title)
+        self.pobs[tag] = build
+        self.docs[url] = doc
+        if listed:
+            self.hits.append(make_result(url, title))
+        return url
+
+    def build(self, **kw: object) -> int:
+        fields = {
+            "name": "Ritualist Whirler",
+            "class_name": "Huntress",
+            "ascendancy": "Ritualist",
+            "confidence": 0.8,
+            "status": "active",
+        }
+        fields.update(kw)
+        bid = kb.create_build(self.conn, self.lid, **fields)
+        kb.add_build_skills(self.conn, bid, [{"skill_name": "Whirling Slash"}])
+        return bid
+
+    def run(self, build_ids=None, *, llm=None, **settings_kw):
+        self.search = FakeSearch(self.hits)
+        self.fetcher = FakeFetcher(self.docs)  # type: ignore[arg-type]
+        deps = make_deps({"searxng-general": self.search}, self.fetcher, llm)
+        return enrich_builds(self.conn, deps, settings(**settings_kw), self.lid, build_ids, now=NOW)
+
+
+@pytest.fixture
+def env(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> Env:
+    return Env(conn, monkeypatch)
+
+
+def _items(conn: sqlite3.Connection, bid: int) -> dict[str, sqlite3.Row]:
+    return {
+        r["item_name"]: r
+        for r in conn.execute("SELECT * FROM build_items WHERE build_id = ?", (bid,))
+    }
+
+
+def test_match_and_aggregate(env: Env) -> None:
+    ring = _item("Doom Loop", "rare", "Ring 1")
+    hh = _item("Headhunter", slot="Belt")
+    ast = _item("Astramentis")
+    env.add_pob("a", _pob(hh, ring, ast))
+    env.add_pob("b", _pob(hh, ast))
+    env.add_pob("c", _pob(hh, _item("Magic Thing", "magic")))
+    bid = env.build()
+    s = env.run()
+    assert s.status == "done" and s.builds == 1 and s.pobs_matched == 3
+    items = _items(env.conn, bid)
+    assert set(items) == {"Headhunter", "Astramentis", "Doom Loop"}  # magic items are ignored
+    assert (items["Headhunter"]["seen_in"], items["Headhunter"]["priority"]) == (3, "core")
+    assert (items["Astramentis"]["seen_in"], items["Astramentis"]["priority"]) == (2, "core")
+    assert (items["Doom Loop"]["seen_in"], items["Doom Loop"]["priority"]) == (1, "optional")
+    assert items["Doom Loop"]["kind"] == "rare" and items["Headhunter"]["kind"] == "unique"
+    hh_row = items["Headhunter"]
+    assert (hh_row["source"], hh_row["slot"], hh_row["base_type"]) == (
+        "pob",
+        "Belt",
+        "Base of Headhunter",
+    )
+    assert json.loads(hh_row["mods_json"]) == {
+        "implicits": ["+5 implicit"],
+        "explicits": ["Headhunter explicit 1", "Headhunter explicit 2"],
+    }
+    build = kb.get_build(env.conn, bid)
+    assert build["pob_count"] == 3 and build["gear_checked_at"] == "2026-06-01T12:00:00Z"
+    assert build["pob_url"] == _url("a")
+    skills = {s["skill_name"]: s for s in build["skills"]}
+    assert set(skills) == {"Whirling Slash", "Hatred"}  # disabled group ignored, existing kept
+    assert json.loads(skills["Hatred"]["supports_json"]) == ["Precision"]
+    claims = [c for c in kb.claims_for(env.conn, "build", bid) if c["source_kind"] == "pob"]
+    assert len(claims) == 3
+    assert all(c["quote_verified"] == 1.0 and c["quote"] == TITLE for c in claims)
+    kinds = {r["kind"] for r in env.conn.execute("SELECT kind FROM sources")}
+    assert kinds == {"pob"}
+
+
+def test_second_pass_adds_no_rows(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter")))
+    env.add_pob("b", _pob(_item("Headhunter"), _item("Astramentis")))
+    bid = env.build()
+    env.run()
+    before = _items(env.conn, bid)
+    n_claims = env.conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0]
+    n_sources = env.conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0]
+    n_skills = env.conn.execute("SELECT COUNT(*) FROM build_skills").fetchone()[0]
+    s = env.run([bid])  # explicit ids ignore the 24 h window
+    assert s.builds == 1
+    after = _items(env.conn, bid)
+    assert {k: v["id"] for k, v in before.items()} == {k: v["id"] for k, v in after.items()}
+    assert env.conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == n_claims
+    assert env.conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == n_sources
+    assert env.conn.execute("SELECT COUNT(*) FROM build_skills").fetchone()[0] == n_skills
+    assert kb.get_build(env.conn, bid)["pob_count"] == 2
+
+
+def test_existing_items_updated_in_place_and_gear_kept(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter", slot="Belt")))
+    bid = env.build()
+    kb.add_build_items(env.conn, bid, [{"item_name": "headhunter", "kind": "unique"}])
+    row = env.conn.execute("SELECT id FROM build_items").fetchone()
+    env.conn.execute("INSERT INTO users (id, username, pw_hash) VALUES (1, 'u', 'x')")
+    env.conn.execute(
+        "INSERT INTO characters (id, user_id, league_id, name, build_id) VALUES (1, 1, ?, 'C', ?)",
+        (env.lid, bid),
+    )
+    env.conn.execute(
+        "INSERT INTO character_gear (character_id, build_item_id, have) VALUES (1, ?, 1)",
+        (row["id"],),
+    )
+    env.run()
+    rows = env.conn.execute("SELECT * FROM build_items").fetchall()
+    assert len(rows) == 1 and rows[0]["id"] == row["id"]
+    assert rows[0]["source"] == "research"  # provenance kept, data enriched
+    assert rows[0]["slot"] == "Belt" and rows[0]["seen_in"] == 1 and rows[0]["mods_json"]
+    assert env.conn.execute("SELECT have FROM character_gear").fetchone()["have"] == 1
+
+
+@pytest.mark.parametrize(
+    "variant",
+    [
+        {"ascendancy": "Deadeye"},
+        {"game_version": "0.1"},
+        {"skill_groups": (PobGemGroup(None, True, ("Other Skill",)),)},
+        {"skill_groups": (PobGemGroup(None, False, ("Whirling Slash",)),)},  # disabled group
+    ],
+)
+def test_no_match(env: Env, variant: dict) -> None:
+    env.add_pob("a", _pob(_item("Headhunter"), **variant))
+    bid = env.build()
+    s = env.run()
+    assert s.pobs_seen == 1 and s.pobs_matched == 0
+    assert _items(env.conn, bid) == {}
+    assert not [c for c in kb.claims_for(env.conn, "build", bid)]
+    build = kb.get_build(env.conn, bid)
+    assert build["pob_count"] == 0 and build["pob_url"] is None
+    assert build["gear_checked_at"] is not None  # checked, nothing found: wait 24 h
+    # the page itself is still recorded as a source
+    assert env.conn.execute("SELECT COUNT(*) FROM sources WHERE kind = 'pob'").fetchone()[0] == 1
+
+
+def test_class_match_when_build_has_no_ascendancy(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter")))
+    env.add_pob("b", _pob(_item("Other"), class_name="Witch"), listed=True)
+    bid = env.build(ascendancy=None)
+    env.run()
+    assert set(_items(env.conn, bid)) == {"Headhunter"}
+    build = kb.get_build(env.conn, bid)
+    assert build["ascendancy"] == "Ritualist"  # empty field filled from the matched PoB
+    assert build["pob_count"] == 1
+
+
+def test_empty_fields_filled_from_pob(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter")))
+    bid = env.build(class_name=None)
+    env.run()
+    assert kb.get_build(env.conn, bid)["class_name"] == "Huntress"
+
+
+def test_unknown_version_accepted_and_flagged(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter"), game_version=None))
+    bid = env.build()
+    env.run()
+    claim = kb.claims_for(env.conn, "build", bid)[0]
+    assert claim["data"]["pob"]["version_unverified"] is True
+    assert kb.get_build(env.conn, bid)["pob_count"] == 1
+
+
+def test_match_pob_rules() -> None:
+    build = {"ascendancy": "ritualist", "class_name": "Huntress"}
+    assert match_pob(build, "Whirling Slash", _pob(), "0.2.1")[0]
+    assert match_pob(build, None, _pob(ascendancy="Amazon"), "0.2")[0] is False
+    assert match_pob(build, "whirling  slash", _pob(), None) == (True, "ok", True)
+    assert match_pob({}, None, _pob(), "0.2")[0] is False
+    assert match_pob(build, None, _pob(game_version="0.3.0"), "0.2")[0] is False
+
+
+def test_fetch_budget_stops_cleanly(env: Env) -> None:
+    for tag in "abc":
+        env.add_pob(tag, _pob(_item("Headhunter")))
+    bid = env.build()
+    s = env.run(research_gear_fetches=2)
+    assert s.status == "done" and s.budget_exhausted and s.fetched == 2
+    assert len(env.fetcher.fetched) == 2
+    build = kb.get_build(env.conn, bid)
+    assert build["pob_count"] == 2  # what was found is kept
+    assert build["gear_checked_at"] is None  # cut short: retried next pass
+
+
+def test_robots_blocked_url_skipped(env: Env) -> None:
+    url = _url("a")
+    env.hits.append(make_result(url, TITLE))
+    env.docs[url] = make_doc(
+        url, "", kind="pob", status="blocked", error="disallowed by robots.txt"
+    )
+    bid = env.build()
+    s = env.run()
+    assert s.pobs_matched == 0 and s.pobs_seen == 1
+    assert env.conn.execute("SELECT COUNT(*) FROM sources").fetchone()[0] == 0
+    assert _items(env.conn, bid) == {}
+
+
+def test_only_canonical_pobb_pages_are_fetched(env: Env) -> None:
+    env.hits.append(make_result("https://pobb.in/raw/abcdef", "raw"))
+    env.hits.append(make_result("https://pobb.in/abcdef/json", "json"))
+    env.hits.append(make_result("https://pobb.in/api/abcdef", "api"))
+    env.build()
+    env.run()
+    assert env.fetcher.fetched in ([], ["https://pobb.in/abcdef"])
+    assert not any(
+        u.endswith(("/raw/abcdef", "/json")) or "/api/" in u for u in env.fetcher.fetched
+    )
+
+
+def test_links_from_stored_source_texts(env: Env) -> None:
+    url, doc = _page("a")
+    env.pobs["a"] = _pob(_item("Headhunter"))
+    env.docs[url] = doc
+    bid = env.build()
+    sid = kb.upsert_source(
+        env.conn, url="https://reddit.test/1", kind="reddit", text_excerpt=f"my build {url} gg"
+    )
+    kb.add_claim(env.conn, source_id=sid, league_id=env.lid, entity_type="build", entity_id=bid)
+    env.run()
+    assert env.fetcher.fetched == [url]
+    assert kb.get_build(env.conn, bid)["pob_count"] == 1
+
+
+def test_queries_skip_unknown_parts(env: Env) -> None:
+    env.build(ascendancy=None, class_name="Huntress")
+    env.run()
+    assert env.search.queries == [
+        "site:pobb.in Huntress Whirling Slash",
+        "site:maxroll.gg poe2 build guide Whirling Slash Huntress",
+    ]
+
+
+def test_candidates_order_limit_and_recheck_window(env: Env) -> None:
+    low = env.build(name="Low", confidence=0.2)
+    high = env.build(name="High", confidence=0.9)
+    env.build(name="Gone", status="rejected", confidence=1.0)
+    env.build(name="Locked", locked=1, confidence=0.95)
+    env.build(name="Nothing", class_name=None, ascendancy=None, confidence=0.99)
+    s = env.run(research_gear_builds=1)
+    assert s.builds == 1
+    checked = {r["name"]: r["gear_checked_at"] for r in env.conn.execute("SELECT * FROM builds")}
+    assert checked["High"] and not checked["Low"]
+    env.conn.execute(
+        "UPDATE builds SET gear_checked_at = '2026-06-01T00:00:00Z' WHERE id = ?", (high,)
+    )  # 12 h ago: still fresh
+    assert env.run(research_gear_builds=5).builds == 1  # only Low is due
+    env.conn.execute(
+        "UPDATE builds SET gear_checked_at = '2026-05-30T00:00:00Z' WHERE id = ?", (high,)
+    )
+    assert env.run(research_gear_builds=5).builds == 1  # High due again, Low was just checked
+    assert low != high
+
+
+def test_gear_off_when_unconfigured(env: Env) -> None:
+    env.build()
+    assert env.run(research_gear_builds=0).builds == 0
+    assert env.run(research_gear_fetches=0).builds == 0
+    assert env.search.queries == []
+
+
+def test_cancel_stops_the_pass(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter")))
+    env.add_pob("b", _pob(_item("Astramentis")))
+    env.build()
+    env.search = FakeSearch(env.hits)
+    env.fetcher = FakeFetcher(env.docs)  # type: ignore[arg-type]
+    env.fetcher.on_fetch = lambda _u: env.conn.execute(
+        "UPDATE research_runs SET cancel_requested = 1"
+    )
+    deps = make_deps({"searxng-general": env.search}, env.fetcher)
+    s = enrich_builds(env.conn, deps, settings(), env.lid, now=NOW)
+    assert s.status == "cancelled"
+    assert len(env.fetcher.fetched) == 1
+
+
+def test_maxroll_guide_goes_through_document_handling(env: Env) -> None:
+    guide = "https://maxroll.gg/poe2/build-guides/whirling-slash-ritualist"
+    env.hits.append(make_result(guide, "Whirling Slash Ritualist guide"))
+    env.hits.append(make_result("https://maxroll.gg/poe2/planner/abc", "planner"))
+    env.docs[guide] = make_doc(
+        guide, f"Ritualist guide. Gear: see {_url('a')} for the PoB.", kind="guide", title="G"
+    )
+    env.add_pob("a", _pob(_item("Headhunter")), listed=False)  # only reachable through the guide
+    llm = FakeLlm(lambda cls, user: DocExtraction(relevant=False))
+    bid = env.build()
+    env.run(llm=llm)
+    assert guide in env.fetcher.fetched and _url("a") in env.fetcher.fetched
+    assert not any("planner" in u for u in env.fetcher.fetched)
+    assert llm.count("DocExtraction") == 1
+    assert env.conn.execute("SELECT kind FROM sources WHERE url = ?", (guide,)).fetchone()
+    assert kb.get_build(env.conn, bid)["pob_count"] == 1
+
+
+def test_pipeline_run_ends_with_gear_stage(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter")))
+    bid = env.build()
+    search = FakeSearch(env.hits)
+    fetcher = FakeFetcher(env.docs)  # type: ignore[arg-type]
+    llm = FakeLlm(lambda cls, user: DocExtraction(relevant=False))
+    deps = make_deps({"searxng-general": search}, fetcher, llm, expand_queries=False)
+    run_id = start_run(env.conn, "forbiddenrites", backend="local", trigger="cli")
+    status = execute_run(env.conn, run_id, deps, settings())
+    assert status == "done"
+    stages = {r["stage"] for r in env.conn.execute("SELECT stage FROM research_run_events")}
+    assert "gear" in stages
+    stats = json.loads(env.conn.execute("SELECT stats_json FROM research_runs").fetchone()[0])
+    assert stats["gear"]["pobs_matched"] == 1
+    assert _items(env.conn, bid)["Headhunter"]["source"] == "pob"
+    # the PoB is an independent source: confidence is rescored with it
+    assert kb.get_build(env.conn, bid)["evidence_score"] > 0
+
+
+def test_pipeline_gear_failure_does_not_fail_the_run(
+    env: Env, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(*a: object, **k: object) -> None:
+        raise RuntimeError("boom")
+
+    monkeypatch.setattr(gear, "gear_pass", boom)
+    env.build()
+    deps = make_deps(
+        {"searxng-general": FakeSearch()},
+        FakeFetcher(),
+        FakeLlm(lambda cls, user: DocExtraction(relevant=False)),
+        expand_queries=False,
+    )
+    run_id = start_run(env.conn, "forbiddenrites", backend="local", trigger="cli")
+    assert execute_run(env.conn, run_id, deps, settings()) == "done"
+
+
+@pytest.mark.skipif(not hasattr(pob_mod, "decode"), reason="research.pob.decode not available")
+def test_real_decoder_on_fixture(conn: sqlite3.Connection) -> None:
+    decoded = pob_mod.decode(FIXTURE.read_text().strip())
+    assert decoded.ascendancy == "Ritualist" and decoded.game_version == "0.2"
+    assert {u.name for u in decoded.uniques()} >= {"Headhunter", "Astramentis"}
+    main = decoded.main_skill
+    build = {"ascendancy": "Ritualist", "class_name": "Huntress"}
+    assert match_pob(build, main, decoded, "0.2")[0]
+    assert not match_pob(build, main, decoded, "0.3")[0]
+    assert not match_pob({"ascendancy": "Deadeye"}, main, decoded, "0.2")[0]
+
+
+@pytest.mark.parametrize(
+    ("value", "expected"),
+    [
+        ("0.5", (0, 5)),
+        ("0.55", (0, 5)),
+        ("v0.55b", (0, 5)),
+        ("0.5.1", (0, 5)),
+        ("1.0", (1, 0)),
+        ("流放之路降临0.55", (0, 5)),
+        ("", None),
+        (None, None),
+    ],
+)
+def test_major_minor_reads_chinese_patch_notation(
+    value: str | None, expected: tuple[int, int] | None
+) -> None:
+    assert major_minor(value) == expected
+
+
+def _ref(conn: sqlite3.Connection, bid: int) -> dict | None:
+    return kb.get_build(conn, bid)["ref_pob"]
+
+
+def test_reference_pob_is_highest_level_then_most_uniques_then_first(env: Env) -> None:
+    env.add_pob("a", _pob(_item("A1"), level=90))
+    env.add_pob("b", _pob(_item("B1"), _item("B2", slot="Belt"), level=90))
+    env.add_pob("c", _pob(_item("C1"), _item("C2", slot="Belt"), level=90))
+    env.add_pob(
+        "d", _pob(_item("D1"), _item("D2", slot="Belt"), _item("D3", slot="Ring 1"), level=85)
+    )
+    bid = env.build()
+    env.run()
+    ref = _ref(env.conn, bid)
+    assert ref is not None
+    assert ref["url"] == _url("b")  # level 90 ties: most uniques (2), then the first (b before c)
+    assert ref["level"] == 90 and [i["name"] for i in ref["items"]] == ["B1", "B2"]
+    assert ref["source"] == "research"
+    assert ref["tree_version"] is None and ref["tree_nodes"] == []
+
+
+def test_reference_pob_replaced_only_by_higher_level(env: Env) -> None:
+    env.add_pob("a", _pob(_item("A1"), level=90))
+    bid = env.build()
+    env.run()
+    assert _ref(env.conn, bid)["url"] == _url("a")  # type: ignore[index]
+    env.add_pob("b", _pob(_item("B1"), level=90))  # same level, same uniques
+    env.run([bid])
+    assert _ref(env.conn, bid)["url"] == _url("a")  # type: ignore[index]
+    env.add_pob("c", _pob(_item("C1"), level=95))
+    env.run([bid])
+    ref = _ref(env.conn, bid)
+    assert ref is not None and ref["url"] == _url("c") and ref["level"] == 95
+    env.pobs.pop("c")
+    env.hits.clear()
+    env.add_pob("d", _pob(_item("D1"), level=80))  # lower level than the stored 95
+    env.run([bid])
+    assert _ref(env.conn, bid)["url"] == _url("c")  # type: ignore[index]
+
+
+def test_no_match_leaves_reference_empty(env: Env) -> None:
+    env.add_pob("a", _pob(_item("A1"), class_name="Monk", ascendancy="Invoker"))
+    bid = env.build()
+    env.run()
+    assert _ref(env.conn, bid) is None
+
+
+def test_set_build_ref_pob_replace_rule(env: Env) -> None:
+    bid = env.build()
+    assert kb.set_build_ref_pob(env.conn, bid, {"level": 1}, replace=False) is True
+    assert kb.set_build_ref_pob(env.conn, bid, {"level": 2}, replace=False) is False
+    assert _ref(env.conn, bid) == {"level": 1}
+    assert kb.set_build_ref_pob(env.conn, bid, {"level": 3}, replace=True) is True
+    assert _ref(env.conn, bid) == {"level": 3}
+    with pytest.raises(ValueError):
+        kb.set_build_ref_pob(env.conn, 9999, {}, replace=True)
+
+
+def test_reference_pob_tie_on_level_uses_most_uniques_across_passes(env: Env) -> None:
+    env.add_pob("a", _pob(_item("A1"), level=90))
+    bid = env.build()
+    env.run()
+    assert _ref(env.conn, bid)["url"] == _url("a")  # type: ignore[index]
+    env.add_pob("b", _pob(_item("B1"), _item("B2", slot="Belt"), level=90))
+    env.run([bid])
+    ref = _ref(env.conn, bid)
+    assert ref is not None and ref["url"] == _url("b") and ref["source"] == "research"
+
+
+def test_stored_reference_without_level_is_replaceable(env: Env) -> None:
+    bid = env.build()
+    kb.set_build_ref_pob(env.conn, bid, {"level": None, "source": "research"}, replace=True)
+    env.add_pob("a", _pob(_item("A1"), level=70))
+    env.run([bid])
+    ref = _ref(env.conn, bid)
+    assert ref is not None and ref["url"] == _url("a") and ref["level"] == 70
+
+
+def test_imported_reference_is_never_replaced_by_research(env: Env) -> None:
+    bid = env.build()
+    mine = {"level": 10, "url": None, "source": "import", "items": []}
+    kb.set_build_ref_pob(env.conn, bid, mine, replace=True)
+    env.add_pob("a", _pob(_item("A1"), level=100))
+    env.run([bid])
+    assert _ref(env.conn, bid) == mine
+
+
+def test_locked_build_reference_is_untouched(env: Env) -> None:
+    bid = env.build()
+    kb.set_build_ref_pob(env.conn, bid, {"level": 10, "source": "research"}, replace=True)
+    env.conn.execute("UPDATE builds SET locked = 1 WHERE id = ?", (bid,))
+    env.add_pob("a", _pob(_item("A1"), level=100))
+    env.run([bid])
+    assert _ref(env.conn, bid) == {"level": 10, "source": "research"}
+
+
+def test_item_priority_rule() -> None:
+    # T33 Q2: "core" only with >= 2 matched PoBs and the item seen in at least half of them.
+    assert gear.item_priority(1, 1) == "optional"  # single PoB: never core
+    assert gear.item_priority(1, 2) == "core"  # seen in half of two PoBs
+    assert gear.item_priority(1, 3) == "optional"  # 1 of 3
+    assert gear.item_priority(2, 3) == "core"
+    assert gear.item_priority(0, 0) == "optional"  # no PoBs
+    assert gear.item_priority(0, 2) == "optional"
+
+
+def test_single_pob_items_are_not_core(env: Env) -> None:
+    env.add_pob("a", _pob(_item("Headhunter"), _item("Astramentis")))
+    bid = env.build()
+    env.run()
+    assert kb.get_build(env.conn, bid)["pob_count"] == 1
+    items = _items(env.conn, bid)
+    assert set(items) == {"Headhunter", "Astramentis"}
+    assert all(r["priority"] == "optional" for r in items.values())
+
+
+def test_tidy_single_pob_priorities_only_pob_rows_and_idempotent(env: Env) -> None:
+    one = env.build(name="Single PoB")
+    many = env.build(name="Two PoBs")
+    env.conn.execute("UPDATE builds SET pob_count = 1 WHERE id = ?", (one,))
+    env.conn.execute("UPDATE builds SET pob_count = 2 WHERE id = ?", (many,))
+    kb.add_build_items(
+        env.conn,
+        one,
+        [
+            {"item_name": "A", "kind": "unique", "priority": "core", "source": "pob"},
+            {"item_name": "B", "kind": "unique", "priority": "optional", "source": "pob"},
+            {"item_name": "C", "kind": "unique", "priority": "core", "source": "research"},
+        ],
+    )
+    kb.add_build_items(
+        env.conn,
+        many,
+        [{"item_name": "D", "kind": "unique", "priority": "core", "source": "pob"}],
+    )
+    assert gear.tidy_single_pob_priorities(env.conn) == 1
+    rows = {
+        r["item_name"]: r["priority"]
+        for r in env.conn.execute("SELECT item_name, priority FROM build_items")
+    }
+    assert rows == {"A": "optional", "B": "optional", "C": "core", "D": "core"}
+    assert gear.tidy_single_pob_priorities(env.conn) == 0  # idempotent

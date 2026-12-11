@@ -19,6 +19,7 @@ from poe2gp.links import ninja_builds_url
 from poe2gp.research import backtest as backtest_mod
 from poe2gp.research import deps as deps_mod
 from poe2gp.research import pipeline
+from poe2gp.web import research_view as view
 from poe2gp.web.deps import get_conn, league_dep, render
 
 logger = logging.getLogger(__name__)
@@ -83,12 +84,23 @@ def _events(conn: sqlite3.Connection, run_id: int) -> list[sqlite3.Row]:
     return list(reversed(rows))
 
 
-def _index_ctx(conn: sqlite3.Connection, league: sqlite3.Row, **extra: Any) -> dict[str, Any]:
+def _index_ctx(
+    conn: sqlite3.Connection, league: sqlite3.Row, settings: Settings, **extra: Any
+) -> dict[str, Any]:
+    runs = _list_runs(conn, league["id"])
+    last = conn.execute(
+        "SELECT * FROM research_runs WHERE league_id = ? ORDER BY id DESC LIMIT 1", (league["id"],)
+    ).fetchone()
     return {
-        "runs": _list_runs(conn, league["id"]),
+        "runs": runs,
         "backends": pipeline.BACKENDS,
         "modes": pipeline.MODES,
-        "default_fetches": None,
+        "default_fetches": settings.research_max_fetches,
+        "default_backend": settings.research_backend,
+        "go": view.go_ctx(conn, league, settings),
+        "last_run": last,
+        "last_summary": view.summary_view(conn, league, last) if last is not None else None,
+        "sources": view.sources_view(settings),
         **extra,
     }
 
@@ -100,8 +112,7 @@ def research_index(
     user: User = Depends(require_admin),
     league: sqlite3.Row = Depends(league_dep),
 ) -> Response:
-    ctx = _index_ctx(conn, league, error=None)
-    ctx["default_fetches"] = request.app.state.settings.research_max_fetches
+    ctx = _index_ctx(conn, league, request.app.state.settings, error=None)
     return render(request, "research.html", ctx, league=league)
 
 
@@ -182,8 +193,7 @@ def research_run(
     elif error is not None and not queued:
         status_code = 400
     if error is not None:
-        ctx = _index_ctx(conn, league, error=error)
-        ctx["default_fetches"] = settings.research_max_fetches
+        ctx = _index_ctx(conn, league, settings, error=error)
         return render(request, "research.html", ctx, status_code=status_code, league=league)
     if queued:
         return RedirectResponse(f"/l/{league['slug']}/research", status_code=303)
@@ -218,10 +228,17 @@ def research_run(
     return RedirectResponse(f"/l/{league['slug']}/research/runs/{run_id}", status_code=303)
 
 
-def _run_ctx(conn: sqlite3.Connection, run: sqlite3.Row) -> dict[str, Any]:
-    view = _run_view(run)
+def _run_ctx(
+    conn: sqlite3.Connection, run: sqlite3.Row, league: sqlite3.Row, settings: Settings
+) -> dict[str, Any]:
+    progress = view.progress_view(conn, run, settings)
+    summary = view.summary_view(conn, league, run)
     return {
-        "run": view,
+        "run": _run_view(run),
+        "progress": progress,
+        "summary": summary,
+        "state_key": f"{run['status']}:{progress['current'] or ''}",
+        "announce": view.announce_text(run["status"], progress, summary),
         "run_error": run["error"],
         "cancel_requested": bool(run["cancel_requested"]),
         "active": run["status"] in ACTIVE_STATUSES,
@@ -239,19 +256,23 @@ def research_run_page(
     league: sqlite3.Row = Depends(league_dep),
 ) -> Response:
     run = _get_run(conn, league, run_id)
-    return render(request, "research_run.html", _run_ctx(conn, run), league=league)
+    ctx = _run_ctx(conn, run, league, request.app.state.settings)
+    return render(request, "research_run.html", ctx, league=league)
 
 
 @router.get("/l/{slug}/research/runs/{run_id}/events", response_class=HTMLResponse)
 def research_run_events(
     run_id: int,
     request: Request,
+    seen: str = "",
     conn: sqlite3.Connection = Depends(get_conn),
     user: User = Depends(require_admin),
     league: sqlite3.Row = Depends(league_dep),
 ) -> Response:
     run = _get_run(conn, league, run_id)
-    return render(request, "_research_events.html", _run_ctx(conn, run), league=league)
+    ctx = _run_ctx(conn, run, league, request.app.state.settings)
+    ctx["oob"] = seen != ctx["state_key"]  # re-announce only when status/stage changed
+    return render(request, "_research_events.html", ctx, league=league)
 
 
 @router.post("/l/{slug}/research/runs/{run_id}/cancel", response_model=None)

@@ -106,9 +106,8 @@ def test_league_home_counts(
         conn.close()
     html = member_client.get("/l/rites/").text
     assert "Forbidden Rites" in html
-    assert re.search(r"<strong>1</strong><span>Builds", html)
-    assert re.search(r"<strong>1</strong><span>Farming methods", html)
-    assert "<strong>done</strong>" in html
+    assert re.search(r"<strong>1</strong><span>builds", html)
+    assert re.search(r"<strong>1</strong><span>methods", html)
     assert member_client.get("/l/nope/").status_code == 404
 
 

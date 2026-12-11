@@ -8,7 +8,7 @@ import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta, timezone
 from typing import TYPE_CHECKING, Any
-from urllib.parse import urljoin, urlsplit
+from urllib.parse import urljoin, urlsplit, urlunsplit
 
 import httpx
 import trafilatura
@@ -40,6 +40,30 @@ MAX_REDDIT_COMMENTS = 50
 MAX_REDDIT_COMMENT_CHARS = 2000
 MAX_REDDIT_SELFTEXT_CHARS = 8000
 _BLOCK_STATUSES = frozenset({401, 403, 429, 503})
+
+# Hosts that answer automated requests with an anti-bot challenge (checked 2026-12-10:
+# mobalytics.gg returns 403 with cf-mitigated: challenge). Never fetched; snippets only.
+BOT_PROTECTED_HOSTS = ("mobalytics.gg",)
+
+
+# Hosts whose owner has granted written permission can be lifted from the list by a setting:
+# host -> Settings attribute (default off; see docs/deploy.md).
+PERMISSION_SETTINGS = {"mobalytics.gg": "mobalytics_permitted"}
+
+
+def permitted_hosts(settings: Any) -> frozenset[str]:
+    """BOT_PROTECTED_HOSTS entries lifted by a setting (written permission from the host)."""
+    return frozenset(h for h, attr in PERMISSION_SETTINGS.items() if getattr(settings, attr, False))
+
+
+def _is_bot_protected(host: str, permitted: frozenset[str] = frozenset()) -> bool:
+    """True for hosts that must not be fetched. `permitted`: hosts with written permission."""
+    host = host.lower().split(":")[0]
+    return any(
+        (host == h or host.endswith("." + h)) and h not in permitted for h in BOT_PROTECTED_HOSTS
+    )
+
+
 _BLOCK_MARKERS = (
     "anubis",
     "making sure you're not a bot",
@@ -252,6 +276,88 @@ def _bilibili_date(raw: str) -> str | None:
     return dt.date().isoformat() if dt.time() == datetime.min.time() else dt.isoformat()
 
 
+_POBB_PATH = re.compile(r"^/[A-Za-z0-9_-]{4,40}/?$")
+_TITLE_TAG = re.compile(r"<title[^>]*>(.*?)</title>", re.IGNORECASE | re.DOTALL)
+_META_DESCRIPTION = re.compile(
+    r"""<meta\b[^>]*\bname=["']description["'][^>]*\bcontent=(?:"([^"]*)"|'([^']*)')""",
+    re.IGNORECASE | re.DOTALL,
+)
+_POBB_CODE_BOX = re.compile(r"<textarea[^>]*>\s*([A-Za-z0-9_=+/-]{200,})\s*</textarea>", re.I)
+
+
+def _is_pobb_build_url(url: str) -> bool:
+    """A pobb.in build page (`https://pobb.in/<id>`): the only pobb.in path we ever fetch."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    return (parts.hostname or "").lower() in ("pobb.in", "www.pobb.in") and _POBB_PATH.match(
+        parts.path or ""
+    ) is not None
+
+
+def _pobb_page(raw: str) -> dict[str, Any] | None:
+    """Title and readable text (title, build summary, the PoB code) of a pobb.in build page.
+
+    The page is server-rendered with the code in a read-only textarea; a text extractor would
+    drop it, so it is kept verbatim for research.pob.find_codes. None when no code is found."""
+    from poe2gp.research.pob import find_codes
+
+    box = _POBB_CODE_BOX.search(raw)
+    codes = [box.group(1)] if box else find_codes(raw)
+    if not codes:
+        return None
+    title_m = _TITLE_TAG.search(raw[:200_000])
+    title = " ".join(html.unescape(title_m.group(1)).split()) if title_m else ""
+    desc_m = _META_DESCRIPTION.search(raw[:200_000])
+    desc = html.unescape((desc_m.group(1) or desc_m.group(2) or "") if desc_m else "").strip()
+    lines = [title] if title else []
+    if desc:
+        lines.append(desc)
+    lines += ["Path of Building code:", codes[0]]
+    return {"title": title or None, "text": "\n".join(lines)}
+
+
+def is_caimogu_board(url: str) -> bool:
+    """A caimogu.cc page that is not itself a post (board / circle index, listing)."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return False
+    host = (parts.hostname or "").lower()
+    return (host == "caimogu.cc" or host.endswith(".caimogu.cc")) and not (
+        parts.path or ""
+    ).startswith("/post/")
+
+
+_HREF = re.compile(r"""href\s*=\s*["']([^"'\s]{1,512})["']""", re.IGNORECASE)
+MAX_BOARD_LINKS = 100
+
+
+def caimogu_post_links(base: str, hrefs: list[str]) -> list[str]:
+    """Canonical caimogu.cc /post/ URLs among `hrefs` (relative ones resolved on `base`)."""
+    out: list[str] = []
+    for href in hrefs:
+        try:
+            absolute = urljoin(base, html.unescape(href).strip())
+            parts = urlsplit(absolute)
+        except ValueError:
+            continue
+        host = (parts.hostname or "").lower().removeprefix("www.")
+        if parts.scheme not in ("http", "https"):
+            continue
+        if not (host == "caimogu.cc" or host.endswith(".caimogu.cc")):
+            continue
+        if not (parts.path or "").startswith("/post/") or parts.path.rstrip("/") == "/post":
+            continue
+        canon = canonical_url(urlunsplit(("https", host, parts.path, parts.query, "")))
+        if canon not in out:
+            out.append(canon)
+        if len(out) >= MAX_BOARD_LINKS:
+            break
+    return out
+
+
 def _is_login_redirect(requested: str, final: str) -> bool:
     req, fin = urlsplit(requested), urlsplit(final)
     login = ("/login", "/signin", "/sign-in", "/account/login")
@@ -284,8 +390,10 @@ class Fetcher:
         deadline: float = FETCH_DEADLINE,
         owns_clients: bool = False,
         reddit_api: RedditApi | None = None,
+        permitted_hosts: frozenset[str] = frozenset(),
     ) -> None:
         self._reddit_api = reddit_api
+        self._permitted_hosts = permitted_hosts
         self._owns_clients = owns_clients  # close() only closes clients this fetcher owns
         # `client` talks to trusted internal services (Firecrawl); `web_client` fetches
         # untrusted public pages (production: SSRF-guarded transport, never follows redirects).
@@ -319,6 +427,11 @@ class Fetcher:
         if not is_public_url(canon):
             return self._doc(canon, canon, kind, status="error", error="not a public URL")
         host = urlsplit(canon).netloc
+        if _is_bot_protected(host, self._permitted_hosts):
+            # Plain requests get an anti-bot challenge (HTTP 403); a rendering engine would get
+            # past it. That is routing around an access control, so these hosts are never fetched.
+            doc = self._doc(canon, canon, kind, status="blocked", error="host refuses bots")
+            return self._with_snippet(doc, snippet)
         if self._host_blocks.is_blocked(host):
             logger.info("Skipping %s: host blocked us %d times", canon, MAX_HOST_BLOCKS)
             doc = self._doc(
@@ -361,10 +474,18 @@ class Fetcher:
     def _fetch_web(self, canon: str, kind: str) -> FetchedDoc:
         if not self._robots.allowed(canon):
             return self._doc(canon, canon, kind, status="blocked", error="disallowed by robots.txt")
-        if self._firecrawl and kind != "bilibili":
+        if (
+            self._firecrawl
+            and kind != "bilibili"
+            and not _is_pobb_build_url(canon)
+            # Bot-protected hosts (even with permission) are read by plain HTTP only: a rendering
+            # browser could solve their challenge, which would route around the block.
+            and not _is_bot_protected(urlsplit(canon).netloc)
+        ):
             # Firecrawl is only a renderer for JS-heavy pages; a block it reports is final.
             # Bilibili is read directly: its server HTML carries the video's JSON-LD, while the
-            # rendered page is mostly site navigation.
+            # rendered page is mostly site navigation. pobb.in likewise: the PoB code lives in a
+            # textarea that renderers/extractors drop.
             doc = self._firecrawl_scrape(canon, kind)
             if doc is not None:
                 return doc
@@ -372,7 +493,12 @@ class Fetcher:
 
     def _firecrawl_scrape(self, url: str, kind: str) -> FetchedDoc | None:
         """Returns None when Firecrawl itself is unavailable (caller falls back to httpx)."""
-        payload = {"url": url, "formats": ["markdown"], "onlyMainContent": True}
+        board = is_caimogu_board(url)
+        payload = {
+            "url": url,
+            "formats": ["markdown", "links"] if board else ["markdown"],
+            "onlyMainContent": True,
+        }
         self._throttle.wait(urlsplit(url).netloc)
         try:
             with self._client.stream(
@@ -417,10 +543,14 @@ class Fetcher:
         if not body.get("success") or not text:
             err = body.get("error") or f"empty Firecrawl result (status {target_status})"
             return self._doc(url, final, kind, status="error", error=str(err))
+        links: list[str] = []
+        if board and isinstance(data.get("links"), list):
+            links = caimogu_post_links(final, [str(x) for x in data["links"] if isinstance(x, str)])
         return self._doc(
             url,
             final,
             kind,
+            links=links,
             title=meta.get("title"),
             author=meta.get("author"),
             published_at=_firecrawl_date(meta),
@@ -507,9 +637,14 @@ class Fetcher:
         )
         if _looks_blocked(raw, text):
             return self._doc(canon, final, kind, status="blocked", error="bot-check page")
+        if _is_pobb_build_url(final):
+            pob_page = _pobb_page(raw)
+            if pob_page is not None:
+                return self._doc(canon, final, kind, status="ok", **pob_page)
         video = _bilibili_video(raw) if classify_kind(final) == "bilibili" else None
         if video is not None:
             return self._doc(canon, final, kind, status="ok", **video)
+        links = caimogu_post_links(final, _HREF.findall(raw)) if is_caimogu_board(final) else []
         if not text:
             return self._doc(canon, final, kind, status="error", error="no extractable text")
         meta = trafilatura.extract_metadata(raw, default_url=final)
@@ -533,6 +668,7 @@ class Fetcher:
             published_at=published,
             text=text,
             status="ok",
+            links=links,
         )
 
     # -------------------------------------------------------------------- reddit
@@ -689,6 +825,7 @@ class Fetcher:
         author: str | None = None,
         published_at: str | None = None,
         error: str | None = None,
+        links: list[str] | None = None,
     ) -> FetchedDoc:
         return FetchedDoc(
             url=url,
@@ -701,4 +838,5 @@ class Fetcher:
             status=status,
             content_hash=content_hash(text),
             error=error,
+            links=list(links or []),
         )

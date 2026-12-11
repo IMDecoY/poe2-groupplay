@@ -1,23 +1,157 @@
 {% extends "base.html" %}
+{% from "_macros.html" import conf_bar, chips %}
+{% from "_research_go.html" import go_form %}
+{% from "_research_summary.html" import summary_line %}
+{% block head %}{% if user.is_admin %}<link rel="stylesheet" href="/static/research.css">{% endif %}{% endblock %}
 {% block title %}{{ league.name }} - PoE2 Group Play{% endblock %}
 {% block content %}
-<h1>{{ league.name }}</h1>
-<p class="muted">
-  {{ league.status }}{% if league.patch %} - patch {{ league.patch }}{% endif %}{% if league.start_at %} - starts {{ league.start_at }}{% endif %}
-</p>
-<div class="cards">
-  <a class="panel card" href="/l/{{ league.slug }}/methods"><strong>{{ counts.methods }}</strong><span>Farming methods</span></a>
-  <a class="panel card" href="/l/{{ league.slug }}/builds"><strong>{{ counts.builds }}</strong><span>Builds</span></a>
-  <a class="panel card" href="/l/{{ league.slug }}/mechanics"><strong>{{ counts.facts }}</strong><span>Mechanics facts</span></a>
-  <a class="panel card" href="/l/{{ league.slug }}/sources"><span>Sources</span></a>
+{% set base = "/l/" ~ league.slug ~ "/" %}
+<div class="page-head home-head">
+  <div>
+    <h1>{{ league.name }}</h1>
+    <p class="muted">
+      <span class="league-status status-{{ league.status }}">{{ league.status }}</span>
+      {% if league.patch %}patch {{ league.patch }}{% endif %}
+      {% if league.start_at %}{% if league.patch %} · {% endif %}starts {{ league.start_at[:10] }}{% endif %}
+    </p>
+  </div>
+  <div class="home-stats">
+    <a href="{{ base }}methods"><strong>{{ counts.methods }}</strong><span>methods</span></a>
+    <a href="{{ base }}builds"><strong>{{ counts.builds }}</strong><span>builds</span></a>
+  </div>
 </div>
-<div class="panel">
-  <h2>Research</h2>
-  {% if run %}
-  <p>Last run #{{ run.id }}: <strong>{{ run.status }}</strong> ({{ run.mode }}), {{ run.finished_at or run.created_at }}.
-    {% if user.is_admin %}<a href="/l/{{ league.slug }}/research">Open research</a>{% endif %}</p>
-  {% else %}
-  <p class="muted">No research has run for this league yet.</p>
-  {% endif %}
+
+{% if user.is_admin %}
+<section class="panel go-panel" aria-labelledby="h-research">
+  <div class="go-text">
+    <h2 id="h-research">Research</h2>
+    <p class="muted">
+      {% if run %}Last research run #{{ run.id }}: <strong>{{ run.status }}</strong> ({{ run.mode }}), {{ run.finished_at or run.created_at }}.
+      {% if run_summary %}<br><span class="go-summary">{{ summary_line(run_summary) }}</span>{% endif %}
+      <a href="{{ base }}research{% if run %}/runs/{{ run.id }}{% endif %}">Details</a> · <a href="{{ base }}research">All runs &amp; sources</a>
+      {% else %}No research has run for this league yet. <a href="{{ base }}research">Open research</a>{% endif %}
+    </p>
+  </div>
+  {{ go_form(league, go, csrf_token) }}
+</section>
+{% endif %}
+
+<div class="home-grid">
+  <section class="panel home-panel" aria-labelledby="h-farms">
+    <header class="panel-head">
+      <h2 id="h-farms">Best group farms right now</h2>
+      <a class="see-all" href="{{ base }}methods">see all &rarr;</a>
+    </header>
+    {% if farms %}
+    <ol class="rank-list">
+      {% for m in farms %}
+      <li>
+        <span class="rank-no" aria-hidden="true">{{ loop.index }}</span>
+        <div class="rank-main">
+          <a class="rank-name" href="{{ base }}methods/{{ m.id }}">{{ m.name }}</a>
+          <span class="rank-meta">
+            {% if m.mechanics %}{{ chips(m.mechanics, base ~ "methods?mechanic=") }}{% endif %}
+            <span class="meta-item" title="Party size">&#128101; {{ m.party_label }}</span>
+            {% if m.est_div_per_hour is not none %}<span class="meta-item" title="Estimated divine per hour">{{ "%g"|format(m.est_div_per_hour) }} div/h</span>{% endif %}
+          </span>
+        </div>
+        <div class="rank-side">{{ conf_bar(m.confidence) }}</div>
+      </li>
+      {% endfor %}
+    </ol>
+    {% else %}
+    <p class="empty-line muted">No farming methods yet. They appear after the first research run.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel home-panel" aria-labelledby="h-builds">
+    <header class="panel-head">
+      <h2 id="h-builds">Top builds by role</h2>
+      <a class="see-all" href="{{ base }}builds">see all &rarr;</a>
+    </header>
+    {% if role_builds %}
+    <div class="role-groups">
+      {% for grp in role_builds %}
+      <div class="role-group">
+        <h3><a href="{{ base }}builds?role={{ grp.role|urlencode }}"><span class="role-tag role-{{ grp.role }}">{{ grp.role }}</span></a></h3>
+        <ul class="plain-list">
+          {% for b in grp.builds %}
+          <li>
+            <a href="{{ base }}builds/{{ b.id }}">{{ b.name }}</a>
+            <span class="muted sub-inline">{{ b.ascendancy or b.class_name or "" }}</span>
+            <span class="pob-count" title="PoBs matched">{{ b.pob_count or 0 }} PoB{{ "" if (b.pob_count or 0) == 1 else "s" }}</span>
+          </li>
+          {% endfor %}
+        </ul>
+      </div>
+      {% endfor %}
+    </div>
+    {% else %}
+    <p class="empty-line muted">No builds yet. They appear after the first research run.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel home-panel" aria-labelledby="h-hot">
+    <header class="panel-head">
+      <h2 id="h-hot">Emerging &amp; watch</h2>
+      <a class="see-all" href="{{ base }}emerging">see all &rarr;</a>
+    </header>
+    {% if hot %}
+    <ul class="plain-list hot-list">
+      {% for e in hot %}
+      <li>
+        <a href="{{ e.url }}">{{ e.name }}</a>
+        <span class="muted sub-inline">{{ e.entity_type }}</span>
+        <span class="badge-{{ 'emerging' if e.kind == 'emerging' else 'unverified' }}">{{ e.kind }}</span>
+        <span class="trend" title="Trend score">&#8599; {{ e.trend }}</span>
+      </li>
+      {% endfor %}
+    </ul>
+    {% else %}
+    <p class="empty-line muted">Nothing is trending right now. Check back after the next research run.</p>
+    {% endif %}
+  </section>
+
+  <section class="panel home-panel" aria-labelledby="h-group">
+    <header class="panel-head">
+      <h2 id="h-group">My group</h2>
+      <a class="see-all" href="{{ base }}group">see all &rarr;</a>
+    </header>
+    {% if groups %}
+    {% for g in groups %}
+    <div class="my-group">
+      <h3><a href="{{ base }}group/{{ g.id }}">{{ g.name }}</a> <span class="muted sub-inline">{{ g.member_count }} member{{ "" if g.member_count == 1 else "s" }}</span></h3>
+      {% if g.characters %}
+      <ul class="char-list">
+        {% for c in g.characters %}
+        <li><a href="{{ base }}characters/{{ c.id }}">{{ c.name }}</a>
+          <span class="muted">{{ c.ascendancy or c.class_name or "" }}{% if c.level %} · lvl {{ c.level }}{% endif %}</span>
+          <span class="role-tag role-{{ c.role }}">{{ c.role }}</span></li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty-line muted">No characters yet. Add yours on the group page.</p>
+      {% endif %}
+      <h4>Last sessions</h4>
+      {% if g.sessions %}
+      <ul class="plain-list">
+        {% for s in g.sessions %}
+        <li>
+          <span class="muted">{{ s.started_at[:10] }}</span>
+          {{ s.method_name or "Unspecified method" }}
+          <span class="muted sub-inline">{{ s.duration_min }} min{% if s.total_value_div is not none %} · {{ "%g"|format(s.total_value_div) }} div{% endif %}</span>
+        </li>
+        {% endfor %}
+      </ul>
+      {% else %}
+      <p class="empty-line muted">No farm sessions logged yet.</p>
+      {% endif %}
+    </div>
+    {% endfor %}
+    {% else %}
+    <p class="empty-line muted">You are not in a group in this league yet. <a href="{{ base }}group">Create or join one on the Group page</a> to track characters and farm sessions.</p>
+    {% endif %}
+  </section>
 </div>
+
 {% endblock %}

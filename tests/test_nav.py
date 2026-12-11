@@ -20,7 +20,7 @@ def _league(client: TestClient) -> None:
 def test_nav_links_member_and_admin(member_client: TestClient, admin_client: TestClient) -> None:
     _league(member_client)
     html = member_client.get("/l/navleague/emerging").text
-    for section in ("methods", "builds", "mechanics", "emerging", "backtest", "sources", "group"):
+    for section in ("methods", "builds", "emerging", "backtest", "sources", "group"):
         assert f'href="/l/navleague/{section}"' in html
     assert 'href="/l/navleague/emerging" class="active"' in html
     assert "/l/navleague/research" not in html

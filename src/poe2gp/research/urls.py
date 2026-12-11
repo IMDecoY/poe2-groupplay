@@ -156,10 +156,18 @@ def classify_kind(url: str) -> str:
         return "tieba"
     if _host_matches(host, "pathofexile.com") and parts.path.startswith("/forum"):
         return "forum"
+    if _host_matches(host, "caimogu.cc") and (parts.path or "").startswith("/post/"):
+        return "forum"  # 踩蘑菇 community posts
+    if host in ("www.iyingdi.com", "iyingdi.com") and (parts.path or "").startswith("/tz/post/"):
+        return "forum"  # 旅法师营地 posts
+    if host == "mob.iyingdi.com" and (parts.path or "").startswith("/post/"):
+        return "forum"
     if any(_host_matches(host, d) for d in _GUIDE_DOMAINS):
         return "guide"
     if any(_host_matches(host, d) for d in _WIKI_DOMAINS):
         return "wiki"
     if _host_matches(host, "poe.ninja"):
         return "ninja"
+    if _host_matches(host, "pobb.in"):
+        return "pob"
     return "other"

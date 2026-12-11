@@ -1,15 +1,46 @@
 {% extends "base.html" %}
+{% from "_research_go.html" import go_form %}
+{% from "_research_summary.html" import summary_line %}
 {% block title %}Research - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/research.css">{% endblock %}
 {% block content %}
 <h1>Research</h1>
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
-<div class="panel">
+<section class="panel go-panel go-hero" aria-labelledby="h-go">
+  <div class="go-text">
+    <h2 id="h-go">Research this league</h2>
+    <p class="muted">One click runs everything: plan, search, fetch, extract, merge, score and the gear check, with every source we may read.
+      {% if last_run %}Last run #{{ last_run.id }}: {{ last_run.status }}{% if last_summary %} &mdash; {{ summary_line(last_summary) }}{% endif %}. <a href="/l/{{ league.slug }}/research/runs/{{ last_run.id }}">Details</a>{% endif %}</p>
+  </div>
+  {{ go_form(league, go, csrf_token) }}
+</section>
+{% if sources is not none %}
+<section class="panel" aria-labelledby="h-sources">
+  <h2 id="h-sources">Sources</h2>
+  <div class="table-wrap"><table class="src-table">
+    <thead><tr><th>Source</th><th>Mode</th><th>Status</th></tr></thead>
+    <tbody>
+    {% for s in sources %}
+      <tr>
+        <td>{{ s.label }}</td>
+        <td>{{ s.mode }}</td>
+        <td>{% if not s.available %}<span class="src-off">off</span>{% if s.reason %}<span class="muted src-reason"> &mdash; {{ s.reason }}</span>{% endif %}
+          {% elif s.reason %}<span class="src-wait">{{ s.reason }}</span>
+          {% else %}<span class="src-ok"><span aria-hidden="true">&#10003;</span> available</span>{% endif %}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+</section>
+{% endif %}
+<details class="panel adv">
+  <summary>Advanced options</summary>
   <h2>Run now</h2>
   <form method="post" action="/l/{{ league.slug }}/research/run" class="inline-form">
     <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
     <label>Backend
       <select name="backend">
-        {% for b in backends %}<option value="{{ b }}">{{ b }}</option>{% endfor %}
+        {% for b in backends %}<option value="{{ b }}"{% if b == default_backend %} selected{% endif %}>{{ b }}</option>{% endfor %}
       </select>
     </label>
     <label>Mode
@@ -24,7 +55,7 @@
     <button type="submit">Run now</button>
   </form>
   <p class="muted">Only one run can be active at a time. Backtest mode only reads sources published before the league.</p>
-</div>
+</details>
 <div class="panel">
   <h2>Runs</h2>
   <div class="table-wrap"><table>

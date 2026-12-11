@@ -45,7 +45,7 @@ def _group_method(conn: sqlite3.Connection, league_id: int) -> int:
     )
 
 
-def test_methods_list_ranked_group_only(member_client: TestClient) -> None:
+def test_methods_list_sorted_and_filtered(member_client: TestClient) -> None:
     conn = _open(member_client)
     lid = _league(conn)
     group_id = _group_method(conn, lid)
@@ -73,22 +73,22 @@ def test_methods_list_ranked_group_only(member_client: TestClient) -> None:
     default = member_client.get(f"/l/{SLUG}/methods")
     assert default.status_code == 200
     assert "Group Delirium Farms" in default.text
-    assert "Solo Mapping" not in default.text  # group_score 0.1 hidden by default
+    assert "Solo Mapping" in default.text  # the group-only filter is gone
     assert "carry×1, aurabot×2" in default.text
     assert "3–6" in default.text
     assert "2026-01-15" in default.text
 
-    all_methods = member_client.get(f"/l/{SLUG}/methods", params={"group_only": "0"})
+    all_methods = member_client.get(f"/l/{SLUG}/methods", params={"group_only": "1"})
     assert "Group Delirium Farms" in all_methods.text
     assert "Solo Mapping" in all_methods.text
-    # rank_key ordering: group method (0.9*0.85) beats solo (0.95*0.3) despite lower confidence
-    assert all_methods.text.index("Group Delirium Farms") < all_methods.text.index("Solo Mapping")
+    # default sort is confidence desc: the 0.95 solo method comes first
+    assert all_methods.text.index("Solo Mapping") < all_methods.text.index("Group Delirium Farms")
 
     filtered = member_client.get(f"/l/{SLUG}/methods", params={"mechanic": "delirium"})
     assert "Group Delirium Farms" in filtered.text
     assert "Solo Mapping" not in filtered.text
     empty = member_client.get(f"/l/{SLUG}/methods", params={"mechanic": "heist"})
-    assert "No methods yet" in empty.text
+    assert "No methods match these filters" in empty.text
     # mechanic filter is case-insensitive
     insensitive = member_client.get(f"/l/{SLUG}/methods", params={"mechanic": "DELIRIUM"})
     assert "Group Delirium Farms" in insensitive.text
@@ -221,3 +221,54 @@ def test_empty_status_filter_lists_all(member_client: TestClient) -> None:
     r = member_client.get(f"/l/{SLUG}/methods", params={"status": "", "group_only": "1"})
     assert r.status_code == 200
     assert "No methods yet" not in r.text
+
+
+def test_list_hides_rejected_and_mechanic_filter_is_canonical(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    kb.create_method(conn, lid, name="Real Ritual", mechanics_json=["Ritual"], confidence=0.5)
+    kb.create_method(
+        conn, lid, name="Joke Party", mechanics_json=["Breach"], status="rejected", confidence=0.9
+    )
+    conn.close()
+    r = member_client.get(f"/l/{SLUG}/methods")
+    assert "Real Ritual" in r.text and "Joke Party" not in r.text
+    assert "Joke Party" not in member_client.get(f"/l/{SLUG}/methods?status=rejected").text
+    assert '<option value="Ritual"' in r.text and '<option value="Breach"' not in r.text
+
+
+def test_method_page_sections(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    mid = kb.create_method(
+        conn,
+        lid,
+        name="Ritual duo",
+        mechanics_json=["Ritual", "Breach"],
+        facts_json=["Each player earns their own Tribute", "464% item rarity"],
+        party_size_min=2,
+        party_size_max=3,
+        profit_claim="about 5 div per hour",
+        confidence=0.6,
+    )
+    carry = kb.create_build(conn, lid, name="Totem Carry", role="carry")
+    other = kb.create_build(conn, lid, name="Other Carry", role="carry")
+    kb.create_build(conn, lid, name="Old Carry", role="carry", status="rejected")
+    kb.set_method_roles(
+        conn, mid, [{"role": "carry", "count": 2, "build_hint": "totems", "build_id": carry}]
+    )
+    conn.close()
+    text = member_client.get(f"/l/{SLUG}/methods/{mid}").text
+    assert 'class="chip" href="/l/test-league/methods?mechanic=Ritual"' in text
+    assert "Party composition" in text and "role-carry" in text and "&times;2" in text
+    assert f"/l/{SLUG}/builds/{carry}" in text and f"/l/{SLUG}/builds/{other}" in text
+    assert "Old Carry" not in text  # rejected builds are not suggested
+    assert "<h2>Key facts</h2>" in text
+    assert "Each player earns their own Tribute" in text and "464% item rarity" in text
+    assert "about 5 div per hour" in text and "2–3" in text
+    # sources are collapsed, with a count
+    assert '<details class="panel method-panel method-sources"' in text
+    assert "Sources <span" in text and "(0)" in text
+    assert "<h2>Setup</h2>" in text
+    assert "/static/method.css" in text
+    assert "/edit" not in text  # member, not admin

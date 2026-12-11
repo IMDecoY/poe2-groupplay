@@ -1,0 +1,24 @@
+{#- PoE-style item card. `card` is gear_view.item_card(...) or none; `uid` must be unique per page. -#}
+{% macro card_body(card, uid) -%}
+<span class="item-card rarity-{{ card.rarity }}" id="tip-{{ uid }}" role="tooltip">
+  <span class="ic-head"><span class="ic-name">{{ card.name }}</span>{% if card.base_type and card.base_type != card.name %}<span class="ic-base">{{ card.base_type }}</span>{% endif %}</span>
+  {% if card.requirements %}<span class="ic-req">Requires {{ card.requirements }}</span>{% endif %}
+  {% if card.implicits %}<span class="ic-block ic-implicits">{% for m in card.implicits %}<span class="ic-mod">{{ m }}</span>{% endfor %}</span>{% endif %}
+  {% if card.implicits and card.explicits %}<span class="ic-sep"></span>{% endif %}
+  {% if card.explicits %}<span class="ic-block ic-explicits">{% if card.origin == "rare_summary" %}<span class="ic-sumhead">Common mods</span>{% endif %}{% for m in card.explicits %}<span class="ic-mod">{{ m }}</span>{% endfor %}</span>{% endif %}
+  {% if card.notes %}<span class="ic-block ic-notes">{% for n in card.notes %}<span class="ic-note">{{ n }}</span>{% endfor %}</span>{% endif %}
+  <span class="ic-foot">{% if card.origin == "rare_summary" %}{{ card.foot }}{% elif card.origin == "pob" %}from PoB (actual rolls){% else %}game data (ranges){% endif %}</span>
+</span>
+{%- endmacro %}
+{% macro item_tip(card, uid, label=none) -%}
+{%- if card -%}
+<span class="item-tip" tabindex="0" aria-describedby="tip-{{ uid }}"><span class="item-tip-name rarity-{{ card.rarity }}">{{ label or card.name }}</span>{{ card_body(card, uid) }}</span>
+{%- else -%}
+{{ label }}
+{%- endif -%}
+{%- endmacro %}
+{#- Paperdoll slot: the item icon (or its name when there is no picture) with the same card.
+    `w`/`h` are the nominal image size in px. -#}
+{% macro slot_tip(item, w, h) -%}
+<span class="item-tip item-tip-slot" tabindex="0" role="button" aria-label="{{ item.name }}" aria-describedby="tip-{{ item.uid }}">{% if item.icon %}<img class="slot-icon" src="{{ item.icon }}" alt="{{ item.name }}" width="{{ w }}" height="{{ h }}" loading="lazy" decoding="async">{% else %}<span class="slot-text">{{ item.base_type or item.name }}</span>{% endif %}{{ card_body(item.card, item.uid) }}</span>
+{%- endmacro %}
