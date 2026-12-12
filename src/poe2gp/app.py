@@ -23,6 +23,7 @@ from poe2gp import auth, checklists, db
 from poe2gp.config import Settings, load_settings
 from poe2gp.db import init_db
 from poe2gp.jobs import make_jobs
+from poe2gp.research import pipeline
 from poe2gp.scheduler import Scheduler
 
 logger = logging.getLogger(__name__)
@@ -74,6 +75,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         seed_conn = db.connect(app.state.settings.db_path)
         try:
             checklists.seed_default_templates(seed_conn)
+            with db.transaction(seed_conn):
+                pipeline.sweep_interrupted_runs(seed_conn)
         finally:
             seed_conn.close()
         cfg: Settings = app.state.settings

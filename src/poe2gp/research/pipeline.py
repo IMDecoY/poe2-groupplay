@@ -182,6 +182,36 @@ def sweep_stale_runs(conn: sqlite3.Connection, *, max_age: timedelta = STALE_AFT
     return stale + expired
 
 
+def sweep_interrupted_runs(conn: sqlite3.Connection) -> list[int]:
+    """At site startup: fail in-process runs left 'running' by the previous process.
+
+    Runs started from the site (manual "Go" or the scheduler) execute in a thread of the
+    site process, so a restart kills them for certain; waiting 30 min for the heartbeat
+    sweep would show a dead run as "running". Worker-claimed runs (claimed_by set) and
+    CLI runs (own process) are left to the heartbeat sweep.
+    """
+    ids = [
+        int(r["id"])
+        for r in conn.execute(
+            "SELECT id FROM research_runs WHERE status = 'running' AND claimed_by IS NULL "
+            "AND trigger IN ('manual', 'schedule')"
+        )
+    ]
+    for run_id in ids:
+        conn.execute(
+            "UPDATE research_runs SET status = 'failed', finished_at = ?, "
+            "error = 'interrupted: server restarted' WHERE id = ?",
+            (kb.now_iso(), run_id),
+        )
+        conn.execute(
+            "INSERT INTO research_run_events (run_id, stage, level, message) "
+            "VALUES (?, 'run', 'error', 'marked failed: the server restarted during the run')",
+            (run_id,),
+        )
+        logger.warning("research run %d marked failed: interrupted by a restart", run_id)
+    return ids
+
+
 def _mark_running(conn: sqlite3.Connection, run_id: int) -> None:
     ts = kb.now_iso()
     conn.execute(
@@ -1307,5 +1337,6 @@ __all__ = [
     "execute_run",
     "is_public_url",
     "start_run",
+    "sweep_interrupted_runs",
     "sweep_stale_runs",
 ]

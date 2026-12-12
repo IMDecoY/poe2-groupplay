@@ -226,3 +226,18 @@ def test_admin_edited_status_still_syncs(
     assert row["status"] == "current"
     assert row["start_at"] == "2026-12-01T00:00:00Z"
     assert row["admin_edited"] == 1
+
+
+def test_early_access_listed_as_permanent(conn: sqlite3.Connection) -> None:
+    for name, status, start in (
+        ("Early Access", "current", None),
+        ("Conquerors of Wraeclast", "current", "2026-12-11T20:00:00Z"),
+        ("Forbidden Rites", "legacy", "2026-09-04T20:00:00Z"),
+    ):
+        conn.execute(
+            "INSERT INTO leagues (slug, name, status, start_at) VALUES (?, ?, ?, ?)",
+            (name.replace(" ", "").lower(), name, status, start),
+        )
+    order = [row["name"] for row in leagues.list_leagues(conn)]
+    assert order.index("Conquerors of Wraeclast") < order.index("Forbidden Rites")
+    assert order.index("Forbidden Rites") < order.index("Early Access")

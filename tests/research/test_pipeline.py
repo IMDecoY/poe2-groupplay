@@ -13,6 +13,7 @@ from poe2gp.research.pipeline import (
     RunInProgress,
     execute_run,
     start_run,
+    sweep_interrupted_runs,
     sweep_stale_runs,
 )
 from poe2gp.research.plan import ExpandedQueries
@@ -685,3 +686,24 @@ def test_final_update_does_not_overwrite_swept_run(conn: sqlite3.Connection, mon
     run_id, status = _run(conn, make_deps({}, FakeFetcher({}), None, None))
     row = conn.execute("SELECT status, error FROM research_runs WHERE id = ?", (run_id,)).fetchone()
     assert status == "failed" and row["status"] == "failed" and row["error"] == "stale: swept"
+
+
+def test_interrupted_runs_swept_at_startup(conn: sqlite3.Connection) -> None:
+    manual = start_run(conn, "forbiddenrites", trigger="manual")
+    assert sweep_interrupted_runs(conn) == [manual]
+    row = conn.execute("SELECT * FROM research_runs WHERE id = ?", (manual,)).fetchone()
+    assert row["status"] == "failed" and row["error"] == "interrupted: server restarted"
+    assert row["finished_at"]
+    assert any("restarted" in e["message"] for e in _events(conn, manual))
+
+    # CLI runs live in their own process; worker runs heartbeat over the API: both untouched
+    cli = start_run(conn, "forbiddenrites", trigger="cli")
+    assert sweep_interrupted_runs(conn) == []
+    conn.execute("UPDATE research_runs SET status = 'failed' WHERE id = ?", (cli,))
+    claimed = start_run(conn, "forbiddenrites", trigger="manual")
+    conn.execute("UPDATE research_runs SET claimed_by = 'w1' WHERE id = ?", (claimed,))
+    assert sweep_interrupted_runs(conn) == []
+    assert (
+        conn.execute("SELECT status FROM research_runs WHERE id = ?", (claimed,)).fetchone()[0]
+        == "running"
+    )

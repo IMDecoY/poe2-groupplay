@@ -396,3 +396,25 @@ def test_sources_panel_escapes(admin: TestClient, monkeypatch: pytest.MonkeyPatc
     )
     text = admin.get(RESEARCH).text
     assert "<b>X</b>" not in text and "&lt;b&gt;X&lt;/b&gt;" in text
+
+
+def test_dead_run_page_shows_failed_not_running(admin: TestClient) -> None:
+    """A run whose heartbeat stopped is swept when its page or event feed is polled."""
+    rid = _run(admin, admin.league_id, "running", stages=("extract",))  # type: ignore[attr-defined]
+    conn = _conn(admin)
+    try:
+        conn.execute(
+            "UPDATE research_runs SET heartbeat_at = '2020-01-01T00:00:00Z' WHERE id = ?", (rid,)
+        )
+    finally:
+        conn.close()
+    resp = admin.get(f"{RESEARCH}/runs/{rid}/events")
+    assert resp.status_code == 200
+    conn = _conn(admin)
+    try:
+        row = conn.execute(
+            "SELECT status, error FROM research_runs WHERE id = ?", (rid,)
+        ).fetchone()
+    finally:
+        conn.close()
+    assert row["status"] == "failed" and row["error"] == "stale: worker died"

@@ -255,6 +255,8 @@ def research_run_page(
     user: User = Depends(require_admin),
     league: sqlite3.Row = Depends(league_dep),
 ) -> Response:
+    with db.transaction(conn):  # a dead run must not show "running" forever
+        pipeline.sweep_stale_runs(conn)
     run = _get_run(conn, league, run_id)
     ctx = _run_ctx(conn, run, league, request.app.state.settings)
     return render(request, "research_run.html", ctx, league=league)
@@ -269,6 +271,8 @@ def research_run_events(
     user: User = Depends(require_admin),
     league: sqlite3.Row = Depends(league_dep),
 ) -> Response:
+    with db.transaction(conn):  # a dead run must not show "running" forever
+        pipeline.sweep_stale_runs(conn)
     run = _get_run(conn, league, run_id)
     ctx = _run_ctx(conn, run, league, request.app.state.settings)
     ctx["oob"] = seen != ctx["state_key"]  # re-announce only when status/stage changed

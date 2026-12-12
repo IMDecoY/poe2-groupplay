@@ -15,7 +15,8 @@ logger = logging.getLogger(__name__)
 
 NINJA_INDEX_URL = "https://poe.ninja/poe2/api/data/index-state"
 TRADE_LEAGUES_URL = "https://www.pathofexile.com/api/trade2/data/leagues"
-PERMANENT = {"Standard", "Hardcore"}
+# permanent leagues; at 1.0 GGG moved early-access characters into "Early Access"
+PERMANENT = {"Standard", "Hardcore", "Early Access", "HC Early Access"}
 
 USER_AGENT = "poe2-groupplay/0.1"
 TIMEOUT = 20.0
@@ -188,17 +189,18 @@ def seed_upcoming(conn: sqlite3.Connection) -> None:
     logger.info("seeded upcoming league %s", UPCOMING_LEAGUE_NAME)
 
 
-_LIST_ORDER_SQL = """
+_PERM_SQL = ", ".join(f"'{n}'" for n in sorted(PERMANENT))
+_LIST_ORDER_SQL = f"""
 SELECT * FROM leagues
 ORDER BY
     CASE
-        WHEN status IN ('current', 'upcoming') AND name NOT IN ('Standard', 'Hardcore') THEN 0
+        WHEN status IN ('current', 'upcoming') AND name NOT IN ({_PERM_SQL}) THEN 0
         WHEN status = 'legacy' THEN 1
         ELSE 2
     END,
-    CASE WHEN status IN ('current', 'upcoming') AND name NOT IN ('Standard', 'Hardcore')
+    CASE WHEN status IN ('current', 'upcoming') AND name NOT IN ({_PERM_SQL})
          THEN start_at END DESC,
-    CASE WHEN status IN ('current', 'upcoming') AND name NOT IN ('Standard', 'Hardcore')
+    CASE WHEN status IN ('current', 'upcoming') AND name NOT IN ({_PERM_SQL})
          THEN name END,
     CASE WHEN status = 'legacy' THEN hardcore ELSE 1 END,
     CASE WHEN status = 'legacy' THEN COALESCE(end_at, start_at) END DESC,
