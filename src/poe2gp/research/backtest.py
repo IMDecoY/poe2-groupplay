@@ -10,7 +10,7 @@ from datetime import datetime, timedelta
 from typing import Any
 
 from poe2gp.links import ninja_builds_url
-from poe2gp.research.score import VERIFIED_MIN, parse_ts
+from poe2gp.research.score import NEGATIVE_STANCES, VERIFIED_MIN, normalize_stance, parse_ts
 
 logger = logging.getLogger(__name__)
 
@@ -18,6 +18,7 @@ DEFAULT_WINDOWS: tuple[str, ...] = ("week-1", "week-2", "week-4", "end")
 MIN_SOURCES = 2
 WATCH_SOURCES = 1
 PRE_LEAGUE_DAYS = 30  # content up to this long before the start is "pre-league", older is dropped
+POB_SOURCE_ID = -1  # shared id of an entity's PoB claims
 IN_PLACE_KINDS = ("guide", "wiki")  # edited in place: their dates cannot place them in a window
 _WINDOW = re.compile(r"^(week|day)-(\d+)$")
 _TABLES = {"method": "farm_methods", "build": "builds"}
@@ -83,6 +84,7 @@ def compute_backtest(
         SELECT c.entity_type, c.entity_id, c.source_id, c.quote_verified, s.kind,
                COALESCE(s.published_at, c.published_at) AS at,
                COALESCE(json_extract(c.data_json, '$.before_league'), 0) AS before,
+               json_extract(c.data_json, '$.stance') AS stance,
                COALESCE(json_extract(c.data_json, '$.date_from_agent'), 0) AS agent_date
         FROM claims c JOIN sources s ON s.id = c.source_id
         WHERE c.league_id = ? AND c.entity_type IN ('method', 'build')
@@ -98,7 +100,10 @@ def compute_backtest(
     for c in claims:
         at = None if c["agent_date"] else parse_ts(c["at"])
         key = (c["entity_type"], int(c["entity_id"]))
-        sid = int(c["source_id"])
+        # all PoB files of one entity are one pseudo-source (same rule as scoring)
+        sid = POB_SOURCE_ID if c["kind"] == "pob" else int(c["source_id"])
+        if normalize_stance(c["stance"]) in NEGATIVE_STANCES:
+            continue  # nerfed/outdated content supports nothing
         if c["before"] or (at is not None and at < pre_start):
             continue  # older-than-league content never counts
         # date-only values (midnight) are compared by calendar day, so a post dated the start

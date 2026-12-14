@@ -272,3 +272,37 @@ def test_method_page_sections(member_client: TestClient) -> None:
     assert "<h2>Setup</h2>" in text
     assert "/static/method.css" in text
     assert "/edit" not in text  # member, not admin
+
+
+def test_method_stance_warning_badge_and_escape(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    mid = _group_method(conn, lid)
+    sid = kb.upsert_source(conn, url="https://ex.com/nerf", kind="youtube", title="Nerf vid")
+
+    def claim(stance: str, quote: str, verified: float = 1.0) -> None:
+        kb.add_claim(
+            conn,
+            source_id=sid,
+            league_id=lid,
+            entity_type="method",
+            entity_id=mid,
+            quote=quote,
+            quote_verified=verified,
+            data={"stance": stance},
+        )
+
+    claim("neutral", "just a mention")
+    conn.commit()
+    plain = member_client.get(f"/l/{SLUG}/methods/{mid}").text
+    assert "Sources say this method" not in plain and "badge-stance" not in plain
+    claim("nerfed", "Gone. <script>x</script>")
+    claim("recommends", "great now")
+    conn.commit()
+    conn.close()
+    page = member_client.get(f"/l/{SLUG}/methods/{mid}").text
+    assert "Sources say this method was nerfed" in page
+    assert "do not count toward confidence" in page
+    assert 'badge-stance badge-stance-nerfed">nerfed<' in page
+    assert 'badge-stance-recommends">recommends<' in page
+    assert "<script>x</script>" not in page and "&lt;script&gt;x&lt;/script&gt;" in page

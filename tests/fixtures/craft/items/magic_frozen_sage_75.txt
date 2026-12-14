@@ -1,0 +1,16 @@
+Item Class: Sceptres
+Rarity: Magic
+Frozen Clasped Sceptre of the Sage
+--------
+Spirit: 100
+--------
+Requires: Level 44, 65 Int
+--------
+Item Level: 75
+--------
+Grants Skill: Level 16 Heart of Ice
+--------
+{ Prefix Modifier "Frozen" (Tier: 4) — Damage, Elemental, Cold, Attack }
+Allies in your Presence deal 11(11-13) to 18(18-21) added Attack Cold Damage
+{ Suffix Modifier "of the Sage" (Tier: 3) — Attribute }
++27(25-27) to Intelligence

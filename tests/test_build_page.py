@@ -286,3 +286,93 @@ def test_malformed_ref_pob_does_not_500(
     resp = member_client.get(f"/l/rites/builds/{bid}")
     assert resp.status_code == 200
     assert "Doll Build" in resp.text
+
+
+def _stance_claim(
+    client: TestClient, league_id: int, bid: int, stance: str | None, quote: str, verified: float
+) -> None:
+    conn = _conn(client)
+    try:
+        sid = kb.upsert_source(
+            conn, url=f"https://ex.com/{abs(hash(quote))}", kind="youtube", title="Boostmatch vid"
+        )
+        kb.add_claim(
+            conn,
+            source_id=sid,
+            league_id=league_id,
+            entity_type="build",
+            entity_id=bid,
+            quote=quote,
+            quote_verified=verified,
+            data={"stance": stance} if stance else {},
+        )
+    finally:
+        conn.close()
+
+
+def test_stance_warning_and_badge(member_client: TestClient, league_id: int) -> None:
+    bid = _make(member_client, league_id, _ref())
+    _stance_claim(member_client, league_id, bid, "neutral", "plain mention", 1.0)
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "Sources say this build" not in page and "badge-stance" not in page
+    _stance_claim(member_client, league_id, bid, "nerfed", "The rarity bot fantasy is over", 1.0)
+    _stance_claim(member_client, league_id, bid, "outdated", "old meta, gone", 1.0)
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "Sources say this build was nerfed" in page
+    assert "The rarity bot fantasy is over" in page and "Boostmatch vid" in page
+    assert "do not count toward confidence" in page
+    assert 'badge-stance badge-stance-nerfed">nerfed<' in page
+    assert 'badge-stance badge-stance-outdated">outdated<' in page
+    # header comes before the character grid
+    assert page.index("Sources say this build") < page.index('class="char-grid"')
+
+
+def test_stance_outdated_only_and_unverified_quote(
+    member_client: TestClient, league_id: int
+) -> None:
+    bid = _make(member_client, league_id, _ref())
+    _stance_claim(member_client, league_id, bid, "outdated", "unverified outdated", 0.0)
+    assert "Sources say this build" not in member_client.get(f"/l/rites/builds/{bid}").text
+    _stance_claim(member_client, league_id, bid, "outdated", "verified outdated", 1.0)
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "Sources say this build is outdated" in page
+
+
+def test_stance_quote_is_escaped(member_client: TestClient, league_id: int) -> None:
+    bid = _make(member_client, league_id, _ref())
+    _stance_claim(member_client, league_id, bid, "nerfed", "<script>alert(1)</script>", 1.0)
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "<script>alert(1)</script>" not in page
+    assert "&lt;script&gt;alert(1)&lt;/script&gt;" in page
+
+
+def test_builds_list_first_skill_ignores_pob_origin(
+    member_client: TestClient, league_id: int
+) -> None:
+    from poe2gp.web.builds_routes import _first_skill
+
+    bid = _make(member_client, league_id, None)
+    other = _make(member_client, league_id, None, name="Other")
+    conn = _conn(member_client)
+    try:
+        kb.add_build_skills(conn, bid, [{"skill_name": "Comet"}], origin="pob")
+        kb.add_build_skills(conn, bid, [{"skill_name": "Ice Shot"}])
+        kb.add_build_skills(conn, other, [{"skill_name": "Spark"}], origin="pob")
+        assert _first_skill(conn, league_id) == {bid: "Ice Shot"}
+    finally:
+        conn.close()
+
+
+def test_plain_gem_groups_main_is_first_text_skill() -> None:
+    skills = [
+        {"skill_name": "Comet", "origin": "pob"},
+        {"skill_name": "Ice Shot", "origin": "text"},
+        {"skill_name": "Spark", "origin": "import"},
+    ]
+    groups = build_view.plain_gem_groups(skills)
+    assert [(g["skill"], g["main"]) for g in groups] == [
+        ("Comet", False),
+        ("Ice Shot", True),
+        ("Spark", False),
+    ]
+    assert not any(g["main"] for g in build_view.plain_gem_groups(skills[:1]))

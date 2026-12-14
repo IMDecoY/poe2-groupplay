@@ -1,0 +1,19 @@
+Item Class: Sceptres
+Rarity: Rare
+Entropy Crusher
+Clasped Sceptre
+--------
+Spirit: 100
+--------
+Requires: Level 60, 65 Int
+--------
+Item Level: 76
+--------
+Grants Skill: Level 17 Heart of Ice
+--------
+{ Prefix Modifier "Entombing" (Tier: 1) — Damage, Elemental, Cold, Attack }
+Allies in your Presence deal 22(21-24) to 35(32-37) added Attack Cold Damage
+{ Suffix Modifier "of Resurgence" (Tier: 2) — Life }
+Allies in your Presence Regenerate 25.6(23.1-29) Life per second
+{ Suffix Modifier "of Mastery" (Tier: 2) — Attack, Speed }
+Allies in your Presence have 13(11-13)% increased Attack Speed

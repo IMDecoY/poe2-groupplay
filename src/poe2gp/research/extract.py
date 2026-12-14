@@ -73,20 +73,20 @@ RULES:
 
 9. methods[].mechanics: ONLY names from: {MECHANICS}. Sentences -> key_facts (max 8, <=200 chars).
 10. SKIP joke, meme, challenge or "for fun" compositions; they are not real farming strategies.
-
+11. stance (builds, methods): recommends (recommends/uses it now), nerfed (nerfed, dead or gone),
+    outdated (about an older patch or calls itself outdated), neutral (otherwise).
 Reply with ONE JSON object and nothing else:
 {"relevant": true, "league_or_patch": null,
  "methods": [{"name": "", "archetype": "other", "aliases": [], "mechanics": [], "key_facts": [],
    "party_size_min": null, "party_size_max": null,
    "roles": [{"role": "carry", "count": 1, "build_hint": null}],
    "atlas_setup": null, "profit_claim": null, "tablets": [], "map_types": [],
-   "waystone_mods": [], "league_or_patch": null,
-   "group_focus": "unknown", "party_evidence_quote": null, "evidence_quote": ""}],
+   "waystone_mods": [], "league_or_patch": null, "group_focus": "unknown",
+   "stance": "neutral", "party_evidence_quote": null, "evidence_quote": ""}],
  "builds": [{"name": "", "class_name": null, "ascendancy": null, "main_skill": null,
-   "role": "flex",
-   "key_skills": [], "key_items": [], "party_notes": null, "playstyle": null,
+   "role": "flex", "key_skills": [], "key_items": [], "party_notes": null, "playstyle": null,
    "budget_tier": null, "party_size_min": null, "party_size_max": null, "pob_url": null,
-   "group_focus": "unknown",
+   "group_focus": "unknown", "stance": "neutral",
    "party_evidence_quote": null, "evidence_quote": ""}],
  "mechanics": [{"topic": "", "statement": "", "evidence_quote": ""}]}"""
 SYSTEM_PROMPT = SYSTEM_PROMPT.replace("{ARCHETYPES}", taxonomy.prompt_list()).replace(

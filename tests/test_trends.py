@@ -408,3 +408,34 @@ def test_emerging_ignores_created_at_fallback(tmp_path: Path) -> None:
     # A recent source-level date makes it count even when the claim has none.
     conn.execute("UPDATE sources SET published_at = ? WHERE id = 1", (recent,))
     assert [e["sources_72h"] for e in trends.emerging_entities(conn, 1, NOW, threshold=0.0)] == [1]
+
+
+def test_nerfed_source_does_not_corroborate(tmp_path: Path) -> None:
+    """One good verified source plus one verified nerfed/outdated source is not emerging."""
+    conn = _make_db(tmp_path)
+    conn.execute(
+        "INSERT INTO builds (id, league_id, slug, name, trend_score)"
+        " VALUES (7, 1, 'hot-build', 'Hot Build', 5.0)"
+    )
+    recent = trends._iso_z(NOW - timedelta(hours=5))
+    for sid, stance in ((1, None), (2, " Nerfed "), (3, "outdated")):
+        conn.execute(
+            f"INSERT INTO sources (id, url, kind) VALUES ({sid}, 'http://s{sid}', 'other')"
+        )
+        data = json.dumps({"stance": stance} if stance else {})
+        conn.execute(
+            "INSERT INTO claims (source_id, league_id, entity_type, entity_id,"
+            " quote_verified, published_at, data_json) VALUES (?, 1, 'build', 7, 1.0, ?, ?)",
+            (sid, recent, data),
+        )
+    assert trends.emerging_entities(conn, 1, NOW) == []
+    watch = trends.watch_entities(conn, 1, NOW, min_trend=1.5)
+    assert [(e["name"], e["sources_7d"]) for e in watch] == [("Hot Build", 1)]
+    # a second neutral source makes it emerging again
+    conn.execute("INSERT INTO sources (id, url, kind) VALUES (4, 'http://s4', 'other')")
+    conn.execute(
+        "INSERT INTO claims (source_id, league_id, entity_type, entity_id,"
+        " quote_verified, published_at, data_json) VALUES (4, 1, 'build', 7, 1.0, ?, '{}')",
+        (recent,),
+    )
+    assert [e["sources_72h"] for e in trends.emerging_entities(conn, 1, NOW)] == [2]

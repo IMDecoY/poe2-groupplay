@@ -180,3 +180,19 @@ details.user-menu { display: block; padding: 0; justify-content: normal; }
   .rank-list li { row-gap: 0.15rem; }
   .rank-side { margin-bottom: 0.1rem; }
 }
+
+/* --- narrower desktops: the primary tabs (now incl. Craft) must fit one row --- */
+@media (min-width: 721px) and (max-width: 1360px) {
+  .site-header { gap: 0.6rem; padding: 0.55rem 0.9rem; }
+  .league-select select { max-width: 10.5rem; }
+  nav a, .menu > summary { padding: 0.4rem 0.5rem; }
+}
+@media (min-width: 721px) and (max-width: 1200px) {
+  .site-name { display: none; }
+  .user-menu .user-name, .user-menu .badge-emerging { display: none; }
+}
+@media (min-width: 721px) and (max-width: 900px) {
+  .site-header { gap: 0.35rem; padding: 0.5rem 0.6rem; }
+  .league-select select { max-width: 8.5rem; }
+  nav a, .menu > summary { padding: 0.35rem 0.4rem; font-size: 0.92rem; }
+}

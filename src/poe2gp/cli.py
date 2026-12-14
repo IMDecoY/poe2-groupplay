@@ -12,6 +12,7 @@ import sqlite3
 import sys
 from collections.abc import Callable, Sequence
 from pathlib import Path
+from typing import Any
 
 import httpx
 
@@ -168,6 +169,22 @@ def _parser() -> argparse.ArgumentParser:
         help="save even if a kind is empty or far smaller than before",
     )
 
+    cdta = sub.add_parser(
+        "craft-data", help="Rebuild the craft planner dataset from RePoE and poe2db"
+    )
+    cdta_sub = cdta.add_subparsers(dest="craft_data_command")
+    cdta_refresh = cdta_sub.add_parser(
+        "refresh", help="Download mods/bases and the essence pages, save the seed file"
+    )
+    cdta_refresh.add_argument(
+        "--out", metavar="PATH", help="where to save (default: bundled seed file)"
+    )
+    cdta_refresh.add_argument(
+        "--force",
+        action="store_true",
+        help="save even if a page failed or the counts are far smaller than before",
+    )
+
     tr = sub.add_parser("tree", help="Passive tree data (Path of Building PoE2, MIT)")
     tr_sub = tr.add_subparsers(dest="tree_command")
     tr_fetch = tr_sub.add_parser("fetch", help="Download a tree version and write the compact file")
@@ -182,7 +199,45 @@ def _parser() -> argparse.ArgumentParser:
         "tidy-methods",
         help="Canonicalise method mechanics, move sentence facts to key facts, reject memes",
     )
+
+    ec = sub.add_parser(
+        "evidence-cleanup",
+        help="Back up the DB, classify skill origins, delete research PoB artefacts, rescore",
+        description=(
+            "Per league: classify build_skills origins (one time; later runs skip it unless "
+            "--reclassify), delete the research-PoB artefacts of unlocked builds and rescore. "
+            "Runs for ONE league (--league, default: the top league) unless --all-leagues."
+        ),
+    )
+    _add_league_scope(ec)
+    ec.add_argument("--dry-run", action="store_true", help="roll back all DB changes")
+    ec.add_argument(
+        "--regear", action="store_true", help="rerun the gear pass for the league afterwards"
+    )
+    ec.add_argument(
+        "--reclassify",
+        action="store_true",
+        help="redo the skill origin classification even if this league was classified before",
+    )
+
+    sb = sub.add_parser(
+        "stance-backfill",
+        help="Classify stance of claims that have none",
+        description=(
+            "Per league: ask the local LLM for the stance of stance-less build/method claims, "
+            "store it and rescore. Runs for ONE league (--league, default: the top league) "
+            "unless --all-leagues."
+        ),
+    )
+    _add_league_scope(sb)
+    sb.add_argument("--dry-run", action="store_true", help="classify, but store nothing")
     return parser
+
+
+def _add_league_scope(parser: argparse.ArgumentParser) -> None:
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument("--league", default=None, help="league slug (default: the top league)")
+    group.add_argument("--all-leagues", action="store_true", help="run for every league")
 
 
 def _settings(settings: Settings | None) -> Settings:
@@ -204,8 +259,9 @@ def main(
     settings: Settings | None = None,
     deps_factory: DepsFactory | None = None,
     client_factory: ClientFactory | None = None,
+    llm_factory: Callable[[Settings], Any] | None = None,
 ) -> int:
-    """CLI entry. `settings`, `deps_factory` and `client_factory` are test hooks."""
+    """CLI entry. `settings`, `deps_factory`, `client_factory` and `llm_factory` are test hooks."""
     parser = _parser()
     args = parser.parse_args(argv)
     if args.command is None:
@@ -237,6 +293,8 @@ def main(
         return _cmd_glossary(cfg, args, client_factory)
     if args.command == "catalog":
         return _cmd_catalog(cfg, args, client_factory)
+    if args.command == "craft-data":
+        return _cmd_craft_data(cfg, args, client_factory)
     if args.command == "tree":
         return _cmd_tree(cfg, args, client_factory)
     conn = _open_db(cfg)
@@ -259,6 +317,10 @@ def main(
             return _cmd_tidy_setup(conn)
         if args.command == "tidy-methods":
             return _cmd_tidy_methods(conn)
+        if args.command == "evidence-cleanup":
+            return _cmd_evidence_cleanup(conn, cfg, args, deps_factory, client_factory)
+        if args.command == "stance-backfill":
+            return _cmd_stance_backfill(conn, cfg, args, client_factory, llm_factory)
     finally:
         conn.close()
     parser.print_help()
@@ -338,6 +400,52 @@ def _cmd_catalog(cfg: Settings, args: argparse.Namespace, factory: ClientFactory
                 return 1
     save_catalog(out, data)
     _out("catalog saved: " + ", ".join(f"{k} {len(v)}" for k, v in data.items()) + f" -> {out}")
+    return 0
+
+
+def _cmd_craft_data(cfg: Settings, args: argparse.Namespace, factory: ClientFactory | None) -> int:
+    from poe2gp.craft_data import BUNDLED_PATH, fetch_craft_data, load_craft_data, save_craft_data
+    from poe2gp.research.deps import make_web_client
+
+    if args.craft_data_command is None:
+        _parser().parse_args(["craft-data", "--help"])
+        return 2
+    out = Path(args.out) if args.out else BUNDLED_PATH
+    with (factory or make_web_client)(cfg) as client:
+        data, failures, skipped = fetch_craft_data(client)
+    current = load_craft_data(out)
+    _out(f"{len(skipped)} pages skipped by robots.txt")
+    if not args.force:
+        if failures:
+            _out(f"refusing to save: {len(failures)} page(s) failed ({', '.join(failures)})")
+            return 1
+        counts = {
+            "bases": (len(data["bases"]), len(current.base_index)),
+            "mods": (len(data["mods"]), len(current.mods)),
+            # flattened effects on both sides: the seed stores them per currency,
+            # CraftData flattens them into ``essences``
+            "effects": (
+                sum(
+                    len(v.get("effects") or [])
+                    for k in ("essences", "alloys")
+                    for v in data[k].values()
+                ),
+                len(current.essences),
+            ),
+        }
+        for key, (new, before) in counts.items():
+            if not new or new < before // 2:
+                # a source was down or its markup changed: never replace a good seed with it
+                _out(f"refusing to save {new} {key} entries over {before} existing ones")
+                return 1
+    save_craft_data(out, data)
+    size_mb = out.stat().st_size / 1_000_000
+    _out(
+        f"craft data saved (version {data['version']}): {len(data['bases'])} bases, "
+        f"{len(data['mods'])} mods, {len(data['essences'])} essences, "
+        f"{len(data['alloys'])} alloys, {len(data['currencies'])} currencies; "
+        f"{size_mb:.2f} MB -> {out}"
+    )
     return 0
 
 
@@ -571,6 +679,140 @@ def _cmd_tidy_methods(conn: sqlite3.Connection) -> int:
         _out(f"  rejected #{mid} {name}: {reason}")
     for mid, name, reason in report.candidates:
         _out(f"  candidate (not rejected) #{mid} {name}: {reason}")
+    return 0
+
+
+def _resolve_league(conn: sqlite3.Connection, slug: str | None):
+    """The --league row, else the default league (leagues.default_league); None when unknown."""
+    if slug is not None:
+        return leagues.get_league(conn, slug)
+    return leagues.default_league(conn)
+
+
+def _cleanup_leagues(conn: sqlite3.Connection, args: argparse.Namespace) -> list[sqlite3.Row]:
+    """Leagues a maintenance command runs for: all, the --league one, else the default one."""
+    if args.all_leagues:
+        return leagues.list_leagues(conn)
+    league = _resolve_league(conn, args.league)
+    return [league] if league is not None else []
+
+
+class _DryRun(Exception):
+    """Raised as the last statement of a dry-run transaction so it rolls back."""
+
+
+def _cmd_evidence_cleanup(
+    conn: sqlite3.Connection,
+    cfg: Settings,
+    args: argparse.Namespace,
+    deps_factory: DepsFactory | None,
+    client_factory: ClientFactory | None,
+) -> int:
+    from poe2gp.research import cleanup, score
+
+    targets = _cleanup_leagues(conn, args)
+    if not targets:
+        _err(f"unknown league {args.league!r} and no default league")
+        return 2
+    if args.dry_run:
+        _out("dry run: no backup, changes rolled back")
+    else:
+        backup = cleanup.backup_database(cfg.db_path)
+        _out(f"backup written: {backup}")
+    failed = False
+    for league in targets:
+        league_id = int(league["id"])
+        _out(f"== {league['slug']}")
+        done: list[Any] = []
+        try:
+            with db.transaction(conn):
+                origins = cleanup.classify_skill_origins(
+                    conn, league_id, reclassify=True if args.reclassify else None
+                )
+                if not origins.skipped:
+                    cleanup.mark_origins_done(conn, league_id)
+                reset = cleanup.reset_research_pobs(conn, league_id)
+                rescored = score.rescore_league(conn, league_id)
+                done.extend([origins, reset, rescored])
+                if args.dry_run:
+                    raise _DryRun
+        except _DryRun:
+            pass
+        origins, reset, rescored = done
+        _out(origins.render())
+        _out(reset.render())
+        _out(f"{rescored} entity/entities rescored" + (" (rolled back)" if args.dry_run else ""))
+        if args.regear and not args.dry_run:
+            failed |= not _regear_after_cleanup(conn, cfg, league_id, deps_factory, client_factory)
+    return 1 if failed else 0
+
+
+def _regear_after_cleanup(
+    conn: sqlite3.Connection,
+    cfg: Settings,
+    league_id: int,
+    deps_factory: DepsFactory | None,
+    client_factory: ClientFactory | None,
+) -> bool:
+    """`--regear` hook of evidence-cleanup: run the gear pass; False (reported) on failure."""
+    from poe2gp.research import gear as gear_mod
+    from poe2gp.research.deps import build_deps
+
+    try:
+        if deps_factory is not None:
+            summary = gear_mod.enrich_builds(conn, deps_factory(cfg, "local"), cfg, league_id)
+        else:
+            # the HTTP client must stay open for the whole pass (same pattern as `gear`)
+            with _client(cfg, client_factory) as client:
+                deps = build_deps(cfg, "local", client)
+                summary = gear_mod.enrich_builds(conn, deps, cfg, league_id)
+    except Exception as exc:  # noqa: BLE001 - reported; the cleanup itself already committed
+        _err(f"regear failed: {type(exc).__name__}: {exc}")
+        return False
+    _out(
+        f"regear {summary.status}: {summary.builds} build(s), {summary.pobs_matched} PoB(s) "
+        f"matched, {summary.items} item(s), {summary.skills} skill(s)"
+    )
+    return summary.status in ("done", "budget_exhausted")
+
+
+def _cmd_stance_backfill(
+    conn: sqlite3.Connection,
+    cfg: Settings,
+    args: argparse.Namespace,
+    client_factory: ClientFactory | None,
+    llm_factory: Callable[[Settings], Any] | None = None,
+) -> int:
+    from poe2gp.research import cleanup, score
+
+    targets = _cleanup_leagues(conn, args)
+    if not targets:
+        _err(f"unknown league {args.league!r} and no default league")
+        return 2
+    if llm_factory is not None:
+        llm = llm_factory(cfg)
+    else:
+        from poe2gp.research.llm import QwenLlm
+
+        llm = QwenLlm(_client(cfg, client_factory), cfg.qwen_url, cfg.qwen_model)
+    classifier = cleanup.llm_stance_classifier(llm)
+    for league in targets:
+        league_id = int(league["id"])
+        _out(f"== {league['slug']}")
+        # the LLM batches run outside any transaction: an interrupt leaves the DB untouched
+        classification = cleanup.classify_stances(conn, league_id, classifier)
+        if args.dry_run:
+            counts: dict[str, int] = {}
+            for stance in classification.answers.values():
+                counts[stance] = counts.get(stance, 0) + 1
+            _out(cleanup.result_of(classification, counts).render())
+            _out("dry run: nothing stored, nothing rescored")
+            continue
+        with db.transaction(conn):
+            stored = cleanup.apply_stances(conn, classification.answers)
+            rescored = score.rescore_league(conn, league_id)
+        _out(cleanup.result_of(classification, stored).render())
+        _out(f"{rescored} entity/entities rescored")
     return 0
 
 

@@ -1,0 +1,64 @@
+{#- Shared craft pieces: the pasted-item card and the list of actions (route or next steps). -#}
+{% macro item_card(card) -%}
+<div class="craft-card">
+<span class="item-card rarity-{{ card.rarity }}">
+  <span class="ic-head"><span class="ic-name">{{ card.name }}</span>{% if card.base != card.name %}<span class="ic-base">{{ card.base }}</span>{% endif %}</span>
+  <span class="ic-req">{{ card.rarity|capitalize }} &middot; item level {{ card.ilvl }}{% if card.corrupted %} &middot; <b>corrupted</b>{% endif %}</span>
+  <span class="ic-block ic-explicits">
+  {% for m in card.mods %}
+    <span class="ic-mod">
+      <span class="cc-tag cc-{{ m.side or 'none' }}">{{ m.side or "mod" }}{% if m.tier %} T{{ m.tier }}{% endif %}</span>
+      {% if m.kind != "normal" %}<span class="cc-tag cc-kind-{{ m.kind }}">{{ m.kind }}</span>{% endif %}
+      {% for line in m.lines %}<span class="cc-line">{{ line }}</span>{% endfor %}
+    </span>
+  {% else %}<span class="ic-note">no explicit modifiers</span>{% endfor %}
+  </span>
+  {% if card.unresolved %}<span class="ic-block ic-notes">{% for u in card.unresolved %}<span class="ic-note cc-unresolved">not recognised: {{ u }}</span>{% endfor %}</span>{% endif %}
+  <span class="ic-foot">{% if card.tiers_known %}tiers from the item text{% else %}plain copy: tiers unknown{% endif %}</span>
+</span>
+</div>
+{%- endmacro %}
+
+{% macro money(a, epd) -%}
+{%- if a.cost_div is not none -%}
+<b>{{ "%.2f"|format(a.cost_div) }} div</b>{% if a.cost_ex is not none %} / {{ "%.1f"|format(a.cost_ex) }} ex{% endif %} per attempt
+{%- elif a.currencies -%}
+<span class="muted">cost unknown</span>{% if a.missing_prices %} - no price for: {{ a.missing_prices|join(", ") }}{% endif %}
+{%- endif -%}
+{%- endmacro %}
+
+{% macro actions_list(actions, epd) -%}
+<ol class="craft-actions">
+{% for a in actions if a.kind != "stop" %}
+  <li class="craft-action kind-{{ a.kind }}">
+    <div class="ca-head">
+      <strong>{{ a.title }}</strong>
+      <span class="cert cert-{{ a.certainty }}">{{ a.certainty }}</span>
+    </div>
+    {% if a.currencies or a.omen %}
+    <div class="ca-uses">
+      {% for c in a.currencies %}<span class="chip">{{ c.qty }} &times; {{ c.name }}{% if c.price_div is not none %} <span class="muted">({{ "%.3f"|format(c.price_div) }} div)</span>{% endif %}</span>{% endfor %}
+      {% if a.omen %}<span class="chip chip-omen">{{ a.omen }}{% if a.omen_price_div is not none %} <span class="muted">({{ "%.3f"|format(a.omen_price_div) }} div)</span>{% endif %}</span>{% endif %}
+    </div>
+    {% endif %}
+    {% if a.omen_reason %}<p class="ca-omen muted">Omen: {{ a.omen_reason }}</p>{% endif %}
+    {% if a.explanation %}<p>{{ a.explanation }}</p>{% endif %}
+    {% if a.removal_target %}<p class="muted">Removes: {{ a.removal_target }}</p>{% endif %}
+    {% if a.pool_count %}<p class="muted">{{ a.pool_count }}</p>{% endif %}
+    {% set cost = money(a, epd) %}
+    {% if cost|trim %}<p class="ca-cost">{{ cost }}</p>{% endif %}
+    {% if a.notes %}
+    <ul class="ca-notes">
+      {% for n in a.notes %}<li>{{ n.text }} <span class="basis basis-{{ n.basis|replace(' ', '-') }}">{{ n.basis }}</span></li>{% endfor %}
+    </ul>
+    {% endif %}
+  </li>
+{% endfor %}
+</ol>
+{% for a in actions if a.kind == "stop" %}
+<div class="craft-stop" role="note">
+  <strong>{{ a.title }}</strong>
+  <p>{{ a.explanation }}</p>
+</div>
+{% endfor %}
+{%- endmacro %}

@@ -1,0 +1,4 @@
+<div hx-swap-oob="innerHTML:#pool"><p class="muted">Pick a base to see its modifier pool.</p></div>
+<option value="">Choose a base...</option>
+{% for b in bases %}<option value="{{ b.name }}">{{ b.name }} (drop level {{ b.drop_level }})</option>
+{% endfor %}

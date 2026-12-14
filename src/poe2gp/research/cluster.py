@@ -281,16 +281,25 @@ def _merge_build_children(
     rows, except items that characters already track (so their gear checklist survives).
     """
     have_s = {
-        kb.normalize_name(r[0])
-        for r in conn.execute("SELECT skill_name FROM build_skills WHERE build_id = ?", (keep_id,))
+        kb.normalize_name(r["skill_name"]): str(r["origin"])
+        for r in conn.execute(
+            "SELECT skill_name, origin FROM build_skills WHERE build_id = ?", (keep_id,)
+        )
     }
-    for r in conn.execute(
-        "SELECT id, skill_name FROM build_skills WHERE build_id = ?", (drop_id,)
-    ).fetchall():
+    for r in conn.execute("SELECT * FROM build_skills WHERE build_id = ?", (drop_id,)).fetchall():
         n = kb.normalize_name(r["skill_name"])
-        if not keep_locked and n not in have_s:
-            have_s.add(n)
+        if keep_locked:
+            continue
+        if n not in have_s:
+            have_s[n] = str(r["origin"])
             conn.execute("UPDATE build_skills SET build_id = ? WHERE id = ?", (keep_id, r["id"]))
+        elif have_s[n] == "pob" and r["origin"] != "pob":
+            # a text/import skill outranks keep's PoB-copied row of the same name (fresh row,
+            # so id order stays text order)
+            conn.execute("DELETE FROM build_skills WHERE id = ?", (r["id"],))
+            row = {k: r[k] for k in ("skill_name", "supports_json", "note") if r[k] is not None}
+            kb.add_build_skills(conn, keep_id, [row], origin=str(r["origin"]))
+            have_s[n] = str(r["origin"])
     have_i = {
         kb.normalize_name(r["item_name"]): int(r["id"])
         for r in conn.execute(
@@ -580,7 +589,8 @@ def plan_recluster(
         (league_id,),
     ).fetchall():
         skill = conn.execute(
-            "SELECT skill_name FROM build_skills WHERE build_id = ? ORDER BY id LIMIT 1",
+            "SELECT skill_name FROM build_skills WHERE build_id = ? "
+            "AND origin IN ('text', 'import') ORDER BY id LIMIT 1",
             (b["id"],),
         ).fetchone()
         keyed = taxonomy.build_key(

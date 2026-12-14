@@ -597,3 +597,169 @@ def test_tidy_single_pob_priorities_only_pob_rows_and_idempotent(env: Env) -> No
     }
     assert rows == {"A": "optional", "B": "optional", "C": "core", "D": "core"}
     assert gear.tidy_single_pob_priorities(env.conn) == 0  # idempotent
+
+
+# --- evidence quality (A1, A2, A4, A11) -------------------------------------------------------
+
+
+def _skills(conn: sqlite3.Connection, bid: int) -> dict[str, str]:
+    return {
+        r["skill_name"]: r["origin"]
+        for r in conn.execute("SELECT * FROM build_skills WHERE build_id = ? ORDER BY id", (bid,))
+    }
+
+
+def _group(*gems: str) -> PobGemGroup:
+    return PobGemGroup(None, True, gems)
+
+
+def test_no_text_main_skill_rejects_pob(env: Env) -> None:
+    """A1: no text/import skill -> every PoB is rejected, even with the right ascendancy."""
+    env.add_pob("a", _pob(_item("Headhunter")))
+    bid = kb.create_build(
+        env.conn, env.lid, name="Ritualist Whirler", class_name="Huntress",
+        ascendancy="Ritualist", confidence=0.8, status="active",
+    )  # fmt: skip
+    s = env.run()
+    assert s.pobs_seen == 0 and s.pobs_matched == 0 and s.queries == 0  # nothing searched
+    assert env.search.queries == [] and not env.fetcher.fetched
+    assert _skills(env.conn, bid) == {}
+    assert kb.get_build(env.conn, bid)["gear_checked_at"] is not None
+    assert match_pob({"ascendancy": "Ritualist"}, None, _pob(), "0.2") == (
+        False,
+        "no text-sourced main skill",
+        False,
+    )
+
+
+def test_pob_skills_never_main(env: Env) -> None:
+    """A2: gear-written skills are origin pob; main_skill_of ignores them; no snowballing."""
+    env.add_pob("a", _pob(_item("Headhunter")))
+    bid = env.build()
+    env.run()
+    skills = _skills(env.conn, bid)
+    assert skills["Whirling Slash"] == "text"
+    assert skills["Hatred"] == "pob"
+    assert gear.main_skill_of(env.conn, bid) == "Whirling Slash"
+    # drop the text skill: the pob-origin rows must not become the main skill
+    env.conn.execute("DELETE FROM build_skills WHERE build_id = ? AND origin = 'text'", (bid,))
+    assert gear.main_skill_of(env.conn, bid) is None
+    # a PoB built around a pob-only skill does not match on a second gear pass
+    env.add_pob("b", _pob(_item("Other"), skill_groups=(_group("Hatred", "Precision"),)))
+    env.conn.execute("UPDATE builds SET gear_checked_at = NULL WHERE id = ?", (bid,))
+    s = env.run([bid])
+    assert s.pobs_matched == 0
+    # imported skills count as main
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Imported"}], origin="import")
+    assert gear.main_skill_of(env.conn, bid) == "Imported"
+
+
+AURAS2 = (_group("Hatred"), _group("Discipline"))
+
+
+@pytest.mark.parametrize(
+    ("role", "groups", "items", "ok"),
+    [
+        ("aurabot", (_group("Comet", "Fortify"),), (), False),  # DPS PoB vs aurabot
+        ("aurabot", (_group("Comet"), _group("Discipline")), (), False),  # one aura only
+        ("aurabot", (_group("Comet"), *AURAS2[1:], _group("Malice")), (), True),
+        ("aurabot", (_group("Comet"), _group("War Banner"), _group("Malice")), (), True),
+        ("curse", (_group("Comet"),), (), False),
+        ("curse", (_group("Comet"), _group("Temporal Chains")), (), True),
+        ("banner", (_group("Comet"), _group("Dread Banner")), (), True),
+        ("banner", (_group("Comet"),), (), False),
+        ("culler", (_group("Comet"),), (), False),
+        ("culler", (_group("Comet"), _group("Culling Strike")), (), True),
+        ("culler", (_group("Comet"),), ("Rarity A", "Rarity B"), True),  # 2 rarity items
+        ("culler", (_group("Comet"),), ("Rarity A",), False),
+        ("support", (_group("Comet"),), (), False),
+        ("support", (_group("Comet"), _group("Vulnerability")), (), True),
+        ("carry", (_group("Comet"),), (), True),
+        (None, (_group("Comet"),), (), True),
+    ],
+)
+def test_role_signals(role, groups, items, ok) -> None:
+    pob_items = tuple(
+        replace(_item(n), explicits=("18% increased Rarity of Items found",)) for n in items
+    )
+    pob = _pob(*pob_items, skill_groups=groups)
+    build = {"ascendancy": "Ritualist", "role": role}
+    matched, reason, _ = match_pob(build, "Comet", pob, "0.2")
+    assert matched is ok, reason
+    if not ok:
+        assert "role" in reason
+
+
+def test_role_ignores_disabled_groups() -> None:
+    pob = _pob(skill_groups=(_group("Comet"), PobGemGroup(None, False, ("Temporal Chains",))))
+    build = {"ascendancy": "Ritualist", "role": "curse"}
+    assert match_pob(build, "Comet", pob, "0.2")[0] is False
+
+
+def test_replay_gemling_tank_no_main_skill(env: Env) -> None:
+    """A11: a Gemling build with only a YouTube claim (no main skill) rejects Flameblast PoBs."""
+    flame = _pob(
+        _item("Headhunter"), ascendancy="Gemling Legionnaire", class_name="Mercenary",
+        skill_groups=(_group("Flameblast", "Fortify"),),
+    )  # fmt: skip
+    env.add_pob("a", flame)
+    bid = kb.create_build(
+        env.conn, env.lid, name="Gemling Adonia Temporalis Tank", class_name="Mercenary",
+        ascendancy="Gemling Legionnaire", confidence=0.69, status="active", role="carry",
+    )  # fmt: skip
+    s = env.run()
+    assert s.pobs_matched == 0
+    assert _items(env.conn, bid) == {}
+    assert _skills(env.conn, bid) == {}
+
+
+def test_replay_deadeye_ice_shot_keeps_pobs(env: Env) -> None:
+    """A11: a Deadeye build with text main skill Ice Shot accepts Ice Shot Deadeye PoBs."""
+    ice = _pob(
+        _item("Headhunter"), ascendancy="Deadeye", class_name="Ranger",
+        skill_groups=(_group("Ice Shot", "Fortify"),),
+    )  # fmt: skip
+    env.add_pob("a", ice)
+    env.add_pob("b", replace(ice, skill_groups=(_group("Lightning Arrow"),)), title="Other")
+    bid = kb.create_build(
+        env.conn, env.lid, name="Deadeye Ice Shot", class_name="Ranger", ascendancy="Deadeye",
+        confidence=0.7, status="active", role="carry",
+    )  # fmt: skip
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Ice Shot"}])
+    s = env.run()
+    assert s.pobs_matched == 1
+    assert kb.get_build(env.conn, bid)["pob_count"] == 1
+    assert _skills(env.conn, bid)["Ice Shot"] == "text"
+
+
+def test_replay_chronomancer_aurabot(env: Env) -> None:
+    """A11: an aurabot with text main skill Comet rejects aura-less Comet/Spark PoBs and keeps
+    the control PoB that has Comet plus two auras."""
+
+    def chrono(*groups: PobGemGroup, **kw: object) -> PobBuild:
+        return _pob(
+            _item(kw.pop("item", "Headhunter")),  # type: ignore[arg-type]
+            ascendancy="Chronomancer",
+            class_name="Sorceress",
+            skill_groups=groups,
+            **kw,
+        )
+
+    env.add_pob("a", chrono(_group("Comet", "Fortify"), _group("Spark"), item="Dps One"))
+    env.add_pob("b", chrono(_group("Spark"), _group("Comet"), item="Dps Two"))
+    env.add_pob(
+        "c",
+        chrono(_group("Comet"), _group("Discipline"), _group("Malice"), item="Aura Cloak"),
+    )
+    bid = kb.create_build(
+        env.conn, env.lid, name="Chronomancer Aurabot", class_name="Sorceress",
+        ascendancy="Chronomancer", role="aurabot", confidence=0.57, status="active",
+    )  # fmt: skip
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Comet"}])
+    s = env.run()
+    assert s.pobs_seen == 3 and s.pobs_matched == 1
+    assert set(_items(env.conn, bid)) == {"Aura Cloak"}  # nothing from the DPS PoBs
+    skills = _skills(env.conn, bid)
+    assert skills == {"Comet": "text", "Discipline": "pob", "Malice": "pob"}
+    assert "Spark" not in skills
+    assert kb.get_build(env.conn, bid)["pob_count"] == 1

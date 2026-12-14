@@ -132,9 +132,12 @@ def _all_unverified(conn: sqlite3.Connection, entity_type: str, e: dict[str, Any
 
 
 def _all_before_league(conn: sqlite3.Connection, entity_type: str, e: dict[str, Any]) -> bool:
-    """Entity with at least one claim, all published before the league started."""
+    """Entity with at least one claim, all published before the league started (or with a
+    nerfed/outdated stance, which supports nothing either)."""
     row = conn.execute(
-        "SELECT COUNT(*) AS n, SUM(COALESCE(json_extract(data_json, '$.before_league'), 0)) AS b "
+        "SELECT COUNT(*) AS n, SUM(COALESCE(json_extract(data_json, '$.before_league'), 0) != 0 "
+        "OR lower(trim(COALESCE(json_extract(data_json, '$.stance'), ''))) "
+        "IN ('nerfed', 'outdated')) AS b "
         "FROM claims WHERE entity_type = ? AND entity_id = ?",
         (entity_type, e["id"]),
     ).fetchone()

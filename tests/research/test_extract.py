@@ -49,6 +49,27 @@ def test_system_prompt_shape() -> None:
         assert needle in SYSTEM_PROMPT
 
 
+def test_system_prompt_has_stance() -> None:
+    assert "stance" in SYSTEM_PROMPT
+    for value in ("recommends", "nerfed", "outdated", "neutral"):
+        assert value in SYSTEM_PROMPT
+
+
+def test_stance_flows_into_claim_data() -> None:
+    result = _run(
+        _extraction(
+            builds=[
+                {
+                    "name": "Ritualist Aurabot Duo",
+                    "evidence_quote": "We run a Ritualist Aurabot with a Gravebind carry",
+                    "stance": "nerfed",
+                }
+            ]
+        )
+    )
+    assert result.items[0].data["stance"] == "nerfed"
+
+
 CJK_TEXT = (
     "我们四人组队刷图，光环辅助带着两个输出，稀有度堆到三百以上，收益非常高。"
     "大家都说这是最稳定的打法。"

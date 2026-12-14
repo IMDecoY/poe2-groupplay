@@ -301,3 +301,139 @@ def test_pob_kind_counts_as_evidence_but_not_group_focus() -> None:
     base = sc.score_entity([party], AS_OF)
     both = sc.score_entity([party, pob], AS_OF)
     assert both.evidence_score > base.evidence_score and both.confidence > base.confidence
+
+
+# --- evidence quality: PoB collapse (A5) and claim stance (A6) --------------------------------
+
+
+def test_pobs_are_one_source_and_no_kind() -> None:
+    pobs = [C(100 + i, "pob", 1.0, AS_OF) for i in range(6)]
+    yt = C(1, "youtube", 1.0, AS_OF)
+    assert sc.evidence_score([yt, *pobs], AS_OF) == pytest.approx(1.0 + sc.kind_weight("pob"))
+    assert sc.evidence_score(pobs, AS_OF) == pytest.approx(sc.kind_weight("pob"))
+    # no diversity kind from the PoBs: ten youtube sources + PoBs stay at the 1-kind cap
+    many = [C(i, "youtube", 1.0, AS_OF) for i in range(10)]
+    s = sc.score_entity([*many, *pobs], AS_OF)
+    assert s.confidence == pytest.approx(sc.diversity_cap(1)) and s.evidence_score == (
+        pytest.approx(11.0)
+    )
+    # PoBs never count toward group score either
+    assert sc.group_score([*pobs, yt], AS_OF) == sc.group_score([yt], AS_OF)
+
+
+def test_pob_only_entity_is_capped() -> None:
+    pobs = [C(i, "pob", 1.0, AS_OF) for i in range(6)]
+    s = sc.score_entity(pobs, AS_OF)
+    assert 0.0 < s.confidence <= sc.POB_ONLY_CAP
+    assert s.confidence == pytest.approx(1 - math.exp(-1 / sc.CONFIDENCE_SCALE))  # one PoB weight
+    assert sc.score_entity([], AS_OF).confidence == 0.0
+    # PoB-only with a nerfed text claim: still PoB-only
+    nerfed = C(50, "youtube", 1.0, AS_OF, stance="nerfed")
+    assert sc.score_entity([*pobs, nerfed], AS_OF).confidence <= sc.POB_ONLY_CAP
+
+
+def test_negative_stance_is_excluded_like_before_league() -> None:
+    neutral = [
+        C(2, "reddit", 1.0, AS_OF, focus=1.0),
+        C(3, "youtube", 1.0, days_ago(1), focus=0.6, stance="recommends"),
+    ]
+    bad = [
+        C(1, "guide", 1.0, AS_OF, focus=1.0, stance="nerfed"),
+        C(1, "guide", 1.0, days_ago(0.2), focus=1.0, stance="outdated"),
+        C(1, "guide", 1.0, days_ago(0.3), focus=1.0, stance="nerfed"),
+    ]
+    alone = sc.score_entity(neutral, AS_OF)
+    with_bad = sc.score_entity([*neutral, *bad], AS_OF)
+    assert with_bad.evidence_score == pytest.approx(alone.evidence_score)
+    assert with_bad.group_score == pytest.approx(alone.group_score)
+    assert with_bad.trend_score == pytest.approx(alone.trend_score) and alone.trend_score > 0
+    assert with_bad.confidence == pytest.approx(alone.confidence)
+    # a negative claim of a third kind adds no diversity either
+    assert sc.score_entity([C(2, "reddit", 1.0, AS_OF), *bad], AS_OF).confidence == pytest.approx(
+        sc.score_entity([C(2, "reddit", 1.0, AS_OF)], AS_OF).confidence
+    )
+
+
+def test_load_claims_stance(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    b = kb.create_build(conn, lid, name="B")
+    stances = {"a": None, "b": "Nerfed", "c": " outdated ", "d": "bogus", "e": "recommends"}
+    for tag, stance in stances.items():
+        s = kb.upsert_source(
+            conn, url=f"https://st/{tag}", kind="reddit", published_at="2026-06-01T00:00:00Z"
+        )
+        kb.add_claim(
+            conn,
+            source_id=s,
+            league_id=lid,
+            entity_type="build",
+            entity_id=b,
+            quote_verified=1.0,
+            data={"stance": stance} if stance is not None else {},
+        )
+    got = [c.stance for c in sc.load_claims(conn, lid)[("build", b)]]
+    assert got == ["neutral", "nerfed", "outdated", "neutral", "recommends"]
+
+
+def test_recent_verified_sources_skips_negative_stance(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    m = kb.create_method(conn, lid, name="M")
+    for tag, stance in (("ok", "neutral"), ("bad", "nerfed")):
+        s = kb.upsert_source(
+            conn, url=f"https://rv/{tag}", kind="reddit", published_at="2026-06-01T00:00:00Z"
+        )
+        kb.add_claim(
+            conn,
+            source_id=s,
+            league_id=lid,
+            entity_type="method",
+            entity_id=m,
+            quote_verified=1.0,
+            data={"stance": stance},
+        )
+    assert sc.recent_verified_sources(conn, lid, now=AS_OF)[("method", m)] == 1
+
+
+def test_rescore_lowers_pob_only_research_build(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    b = kb.create_build(conn, lid, name="PoB only", created_by="research", confidence=0.69)
+    gone = kb.create_build(
+        conn, lid, name="Lost claims", created_by="research", confidence=0.4, evidence_score=2.0
+    )
+    seeded = kb.create_build(conn, lid, name="Seed", created_by="seed", confidence=0.8)
+    for i in range(6):
+        s = kb.upsert_source(
+            conn, url=f"https://pobb.in/{i}", kind="pob", published_at="2026-06-01T00:00:00Z"
+        )
+        kb.add_claim(
+            conn,
+            source_id=s,
+            league_id=lid,
+            entity_type="build",
+            entity_id=b,
+            kind="pob",
+            quote_verified=1.0,
+        )
+    sc.rescore_league(conn, lid, now=AS_OF)
+    row = kb.get_build(conn, b)
+    assert 0.0 < row["confidence"] <= sc.POB_ONLY_CAP
+    # research rows whose claims were all deleted are reset; seed rows keep their stored value
+    assert kb.get_build(conn, gone)["confidence"] == 0.0
+    assert kb.get_build(conn, gone)["evidence_score"] == 0.0
+    assert kb.get_build(conn, seeded)["confidence"] == 0.8
+
+
+def test_rescore_no_claims_rules(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    locked = kb.create_build(
+        conn, lid, name="Locked", created_by="research", locked=1, confidence=0.5
+    )
+    method = kb.create_method(
+        conn, lid, name="Ghost", created_by="research", confidence=0.6, evidence_score=3.0
+    )
+    carry = kb.create_method(conn, lid, name="Carried", created_by="carry", confidence=0.6)
+    sc.rescore_league(conn, lid, now=AS_OF)
+    assert kb.get_build(conn, locked)["confidence"] == 0.5  # locked: untouched
+    assert kb.get_method(conn, method)["confidence"] == 0.0
+    assert kb.get_method(conn, method)["evidence_score"] == 0.0
+    assert kb.get_method(conn, carry)["confidence"] == 0.6

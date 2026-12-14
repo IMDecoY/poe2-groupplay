@@ -17,3 +17,35 @@
   <a class="sort-link" href="{{ col.href }}" hx-get="{{ col.href }}" hx-target="{{ target }}" hx-push-url="true">{{ col.label }}<span class="sort-arrow" aria-hidden="true">{% if col.arrow %} {{ col.arrow }}{% endif %}</span></a>
 </th>
 {%- endmacro %}
+
+{# Claim stance: a badge for nerfed/outdated (and a subtle one for recommends), and a page warning. #}
+{% macro stance_badge(c) -%}
+{% set st = c.data.get("stance") if c.data else none %}
+{% if st == "nerfed" or st == "outdated" %}<span class="badge-stance badge-stance-{{ st }}">{{ st }}</span>
+{% elif st == "recommends" %}<span class="badge-stance badge-stance-recommends">recommends</span>{% endif %}
+{%- endmacro %}
+
+{% macro stance_warning(claims, noun) -%}
+{% set ns = namespace(bad=[], nerfed=false) %}
+{% for c in claims %}
+{% set st = c.data.get("stance") if c.data else none %}
+{% if (st == "nerfed" or st == "outdated") and c.quote_verified and c.quote_verified >= 0.99 %}
+{% set ns.bad = ns.bad + [c] %}
+{% if st == "nerfed" %}{% set ns.nerfed = true %}{% endif %}
+{% endif %}
+{% endfor %}
+{% if ns.bad %}
+<aside class="stance-warn" role="note">
+  <p class="stance-warn-title">{% if ns.nerfed %}Sources say this {{ noun }} was nerfed{% else %}Sources say this {{ noun }} is outdated{% endif %}</p>
+  <ul class="stance-warn-quotes">
+    {% for c in ns.bad[:3] %}
+    <li>
+      <q>{{ c.quote|truncate(220) }}</q>
+      <span class="muted">&mdash; {% if c.url %}<a href="{{ c.url|safe_href }}">{{ c.title or c.url }}</a>{% else %}{{ c.title or "unknown source" }}{% endif %}</span>
+    </li>
+    {% endfor %}
+  </ul>
+  <p class="muted stance-warn-note">These sources do not count toward confidence.</p>
+</aside>
+{% endif %}
+{%- endmacro %}

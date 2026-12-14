@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_item_card.html" import item_tip, slot_tip %}
-{% from "_macros.html" import conf_bar %}
+{% from "_macros.html" import conf_bar, stance_badge, stance_warning %}
 {% from "_tree.html" import passive_tree %}
 {% block title %}{{ build.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
 {% macro source_list(claims) %}
@@ -25,6 +25,7 @@
     {% if c.data.get("party_evidence_verified") %}
     <span class="badge badge-emerging">party evidence</span>
     {% endif %}
+    {{ stance_badge(c) }}
   </div>
   {% endfor %}
 </div>
@@ -82,6 +83,7 @@
     {% if user.is_admin %}<a class="btn-link btn-ghost" href="/l/{{ league.slug }}/builds/{{ build.id }}/edit">Edit</a>{% endif %}
   </div>
 </header>
+{{ stance_warning(claims, "build") }}
 
 <div class="char-grid">
   <section class="panel char-panel" aria-labelledby="h-char">

@@ -1,0 +1,16 @@
+Item Class: Sceptres
+Rarity: Magic
+Gentian Clasped Sceptre of Ferocity
+--------
+Spirit: 100
+--------
+Requires: Level 47, 65 Int
+--------
+Item Level: 75
+--------
+Grants Skill: Level 16 Heart of Ice
+--------
+{ Prefix Modifier "Gentian" (Tier: 4) — Mana }
++93(90-104) to maximum Mana
+{ Suffix Modifier "of Ferocity" (Tier: 2) — Damage, Critical }
+Allies in your Presence have 30(30-34)% increased Critical Damage Bonus

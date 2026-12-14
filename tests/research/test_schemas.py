@@ -14,6 +14,10 @@ def _method(**kw: object) -> dict:
     return {"name": "Breach party", "evidence_quote": "q", **kw}
 
 
+def _build(**kw: object) -> dict:
+    return {"name": "B", "evidence_quote": "q", **kw}
+
+
 def test_truncation() -> None:
     item = MethodItem.model_validate(
         _method(
@@ -37,6 +41,19 @@ def test_role_mapping() -> None:
     )
     assert [r.role for r in item.roles] == ["aurabot", "flex", "flex"]
     assert item.roles[0].count == 1
+
+
+def test_stance_mapping() -> None:
+    from poe2gp.research.schemas import BuildItem
+
+    assert BuildItem.model_validate({"name": "B", "evidence_quote": "q"}).stance == "neutral"
+    assert BuildItem.model_validate(_build(stance="dead")).stance == "neutral"
+    assert BuildItem.model_validate(_build(stance=" Nerfed ")).stance == "nerfed"
+    assert BuildItem.model_validate(_build(stance="Recommends")).stance == "recommends"
+    assert BuildItem.model_validate(_build(stance=5)).stance == "neutral"
+    assert MethodItem.model_validate(_method()).stance == "neutral"
+    assert MethodItem.model_validate(_method(stance="OUTDATED")).stance == "outdated"
+    assert MethodItem.model_validate(_method(stance="gone")).stance == "neutral"
 
 
 def test_inline_schema_no_refs() -> None:

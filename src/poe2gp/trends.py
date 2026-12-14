@@ -10,6 +10,8 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from poe2gp.research.score import NEGATIVE_STANCES, normalize_stance
+
 logger = logging.getLogger(__name__)
 
 BUILD_INDEX_URL = "https://poe.ninja/poe2/api/data/build-index-state"
@@ -163,7 +165,8 @@ def _verified_sources(
     ``created_at`` is never used as a fallback, so claims with no date at all are neutral.
     """
     claim_rows = conn.execute(
-        "SELECT c.source_id, COALESCE(s.published_at, c.published_at) AS ts"
+        "SELECT c.source_id, COALESCE(s.published_at, c.published_at) AS ts,"
+        " json_extract(c.data_json, '$.stance') AS stance"
         " FROM claims c LEFT JOIN sources s ON s.id = c.source_id"
         " WHERE c.league_id = ? AND c.entity_type = ? AND c.entity_id = ?"
         " AND c.quote_verified >= 0.99",
@@ -173,7 +176,10 @@ def _verified_sources(
         {
             c["source_id"]
             for c in claim_rows
-            if (ts := _parse_ts(c["ts"])) is not None and ts >= cutoff_dt
+            if (ts := _parse_ts(c["ts"])) is not None
+            and ts >= cutoff_dt
+            # nerfed/outdated sources are no fresh corroboration (same rule as scoring)
+            and normalize_stance(c["stance"]) not in NEGATIVE_STANCES
         }
     )
 

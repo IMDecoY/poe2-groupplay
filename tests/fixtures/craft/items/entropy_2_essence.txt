@@ -1,0 +1,19 @@
+Item Class: Sceptres
+Rarity: Rare
+Entropy Crusher
+Clasped Sceptre
+--------
+Spirit: 100
+--------
+Requires: Level 57, 65 Int
+--------
+Item Level: 76
+--------
+Grants Skill: Level 17 Heart of Ice
+--------
+{ Suffix Modifier "of Resurgence" (Tier: 2) — Life }
+Allies in your Presence Regenerate 25.6(23.1-29) Life per second
+{ Suffix Modifier "of Mastery" (Tier: 2) — Attack, Speed }
+Allies in your Presence have 13(11-13)% increased Attack Speed
+{ Crafted Suffix Modifier "of the Essence" (Tier: 1) }
+Aura Skills have 16(15-20)% increased Magnitudes

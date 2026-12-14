@@ -516,6 +516,19 @@ def test_recluster_builds_and_references(conn: sqlite3.Connection) -> None:
     assert len(kb.claims_for(conn, "build", a)) == 2
 
 
+def test_recluster_ignores_pob_origin_skill_for_build_key(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn, "runesofaldur")
+    a = kb.create_build(conn, lid, name="Deadeye Ice Shot", role="carry", ascendancy="Deadeye")
+    b = kb.create_build(conn, lid, name="Deadeye Comet", role="carry", ascendancy="Deadeye")
+    kb.add_build_skills(conn, a, [{"skill_name": "Ice Shot"}])
+    kb.add_build_skills(conn, b, [{"skill_name": "Comet"}], origin="pob")  # no text main skill
+    for i, bid in enumerate((a, b)):
+        kb.add_alias(conn, lid, "build", bid, f"Deadeye build {i}")
+        _claim(conn, lid, "build", bid, f"https://b/{i}", "2026-01-12T00:00:00Z")
+    plan = recluster_league(conn, lid)
+    assert plan.unclustered["build"] == 1  # b has only a PoB skill: not keyable
+
+
 def test_cli_recluster(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg = Settings(data_dir=tmp_path)
     db.init_db(cfg)
@@ -798,3 +811,24 @@ def test_merge_keeps_gear_data_and_method_items(conn: sqlite3.Connection) -> Non
     got = sorted((i["kind"], i["name"]) for i in kb.get_method_items(conn, m_keep))
     assert got == [("map", "Vaal Temple"), ("tablet", "Breach Tablet")]
     assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 2
+
+
+def test_merge_build_children_text_skill_replaces_keep_pob_row(conn: sqlite3.Connection) -> None:
+    from poe2gp.research.cluster import _merge_build_children
+
+    lid = league_id(conn, "runesofaldur")
+    keep = kb.create_build(conn, lid, name="Keep")
+    drop = kb.create_build(conn, lid, name="Drop")
+    kb.add_build_skills(conn, keep, [{"skill_name": "Comet"}, {"skill_name": "Arc"}], origin="pob")
+    kb.add_build_skills(conn, keep, [{"skill_name": "Warmth"}])
+    kb.add_build_skills(conn, drop, [{"skill_name": "arc"}])  # text; keep has it as pob
+    kb.add_build_skills(conn, drop, [{"skill_name": "Warmth"}], origin="pob")  # keep has text
+    kb.add_build_skills(conn, drop, [{"skill_name": "Spark"}], origin="import")
+    _merge_build_children(conn, keep, drop, keep_locked=False)
+    rows = {
+        r["skill_name"].lower(): r["origin"]
+        for r in conn.execute(
+            "SELECT skill_name, origin FROM build_skills WHERE build_id = ?", (keep,)
+        )  # fmt: skip
+    }
+    assert rows == {"comet": "pob", "arc": "text", "warmth": "text", "spark": "import"}

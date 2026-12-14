@@ -1,0 +1,24 @@
+Item Class: Body Armours
+Rarity: Rare
+Doom Shell
+Vile Robe
+--------
+Quality: +20% (augmented)
+Energy Shield: 412 (augmented)
+--------
+Requires: Level 65, 121 Int
+--------
+Sockets: S S 
+--------
+Item Level: 81
+--------
++2 to Level of all Minion Skills (rune)
+--------
++40 to maximum Life
++93 to maximum Energy Shield
++38% to Fire Resistance
++31% to Cold Resistance
+--------
+Corrupted
+--------
+Note: ~price 2 exalted

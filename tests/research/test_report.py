@@ -76,6 +76,27 @@ def test_older_content_bucket(conn: sqlite3.Connection) -> None:
     assert "Ancient Duo" in low and "Fresh Duo" not in low
 
 
+def test_nerfed_claims_count_like_older_content(conn: sqlite3.Connection) -> None:
+    from poe2gp.research.report import _all_before_league
+
+    lid = league_id(conn)
+    gone = kb.create_method(conn, lid, name="Gone Duo", confidence=0.8, group_score=1.0)
+    mixed = kb.create_method(conn, lid, name="Mixed Duo", confidence=0.8, group_score=1.0)
+    for n in (1, 2):
+        _claim(conn, lid, "method", gone, n)
+    _claim(conn, lid, "method", mixed, 1)
+    _claim(conn, lid, "method", mixed, 2)
+    conn.execute("UPDATE claims SET data_json = ? WHERE entity_id = ?",
+                 (json.dumps({"stance": "Nerfed"}), gone))  # fmt: skip
+    conn.execute(
+        "UPDATE claims SET data_json = ? WHERE entity_id = ? AND id = "
+        "(SELECT MIN(id) FROM claims WHERE entity_id = ?)",
+        (json.dumps({"stance": "outdated"}), mixed, mixed),
+    )
+    assert _all_before_league(conn, "method", {"id": gone}) is True
+    assert _all_before_league(conn, "method", {"id": mixed}) is False
+
+
 def test_html_does_not_linkify_untrusted_fields(conn: sqlite3.Connection) -> None:
     lid = league_id(conn)
     evil = "[click](https://evil.example/x)"

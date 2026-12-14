@@ -476,7 +476,12 @@ class Merger:
         items: list[str],
         row: dict[str, Any] | None = None,
     ) -> None:
-        old_skills = [{k: s[k] for k in kb.SKILL_FIELDS} for s in (row["skills"] if row else [])]
+        # pob-origin rows do not count as present: a text skill upgrades them (add_build_skills)
+        old_skills = [
+            {k: s[k] for k in kb.SKILL_FIELDS}
+            for s in (row["skills"] if row else [])
+            if s.get("origin", "text") != "pob"
+        ]
         old_items = [{k: i[k] for k in kb.ITEM_FIELDS} for i in (row["items"] if row else [])]
         have_s = {kb.normalize_name(s["skill_name"]) for s in old_skills}
         have_i = {kb.normalize_name(i["item_name"]) for i in old_items}
@@ -487,7 +492,7 @@ class Merger:
             if kb.normalize_name(i) not in have_i
         ]
         if new_s:  # insert only: rewriting rows would cascade-delete character_gear
-            kb.add_build_skills(self.conn, build_id, new_s)
+            kb.add_build_skills(self.conn, build_id, new_s, origin="text")
         if new_i:
             kb.add_build_items(self.conn, build_id, new_i)
 

@@ -57,12 +57,12 @@ BUDGET_OPTIONS: tuple[str, ...] = ("low", "mid", "high")
 
 
 def _first_skill(conn: sqlite3.Connection, league_id: int) -> dict[int, str]:
-    """First skill name per build of a league (one small query, ordered by id)."""
+    """First text/import skill name per build of a league (PoB-copied skills never count)."""
     out: dict[int, str] = {}
     rows = conn.execute(
         "SELECT bs.build_id, bs.skill_name FROM build_skills bs"
         " JOIN builds b ON b.id = bs.build_id"
-        " WHERE b.league_id = ? ORDER BY bs.id",
+        " WHERE b.league_id = ? AND bs.origin IN ('text', 'import') ORDER BY bs.id",
         (league_id,),
     )
     for row in rows:

@@ -1,0 +1,31 @@
+{% extends "base.html" %}
+{% block title %}Crafts - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/craft.css">{% endblock %}
+{% block content %}
+<h1>Crafts <span class="muted">- {{ league.name }}</span></h1>
+<p><a href="/l/{{ league.slug }}/craft">Plan a new craft</a></p>
+<section class="panel">
+  {% if rows %}
+  <div class="table-wrap"><table class="list-table" data-testid="crafts-table">
+    <thead><tr><th>Craft</th><th>Owner</th><th>Base</th><th class="num">ilvl</th><th>Status</th><th class="num">Steps</th><th class="num">Spent</th><th>Updated</th></tr></thead>
+    <tbody>
+    {% for r in rows %}
+      <tr>
+        <td class="name-cell"><a href="/l/{{ league.slug }}/crafts/{{ r.craft.id }}">{{ r.craft.title }}</a></td>
+        <td>{{ r.craft.owner_name }}</td>
+        <td>{{ r.craft.base_name }}</td>
+        <td class="num">{{ r.craft.ilvl }}</td>
+        <td><span class="status-tag status-{{ r.craft.status }}">{{ r.craft.status }}</span></td>
+        <td class="num">{{ r.steps }}</td>
+        <td class="num">{{ "%.2f"|format(r.spent) }} div{% if r.unknown %} <span class="muted">(+{{ r.unknown }} unpriced)</span>{% endif %}</td>
+        <td class="nowrap">{{ r.craft.updated_at[:16]|replace("T", " ") }}</td>
+      </tr>
+    {% endfor %}
+    </tbody>
+  </table></div>
+  {% else %}
+  <p class="muted">No crafts saved in this league yet.</p>
+  {% endif %}
+</section>
+{% include "_craft_foot.html" %}
+{% endblock %}

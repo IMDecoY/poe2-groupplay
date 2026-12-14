@@ -391,6 +391,31 @@ def test_import_is_add_only_and_idempotent(member_client: TestClient, league_id:
     assert len(skills) == 1 and json.loads(skills[0]["supports_json"])  # supports filled in
 
 
+def test_import_marks_pob_skill_rows_as_import(member_client: TestClient, league_id: int) -> None:
+    bid = _build(member_client, league_id)
+    conn = _conn(member_client)
+    try:
+        kb.add_build_skills(conn, bid, [{"skill_name": "Whirling Slash"}], origin="pob")
+    finally:
+        conn.close()
+    conn = _conn(member_client)
+    try:
+        conn.execute("UPDATE build_skills SET note = 'my note' WHERE build_id = ?", (bid,))
+    finally:
+        conn.close()
+    _confirm(member_client, bid, CODE)
+    conn = _conn(member_client)
+    try:
+        rows = conn.execute(
+            "SELECT origin, note FROM build_skills WHERE build_id = ? "
+            "AND skill_name = 'Whirling Slash'",
+            (bid,),
+        ).fetchall()
+    finally:
+        conn.close()
+    assert [(r["origin"], r["note"]) for r in rows] == [("import", "my note")]
+
+
 def test_import_locked_build_scalars_untouched(member_client: TestClient, league_id: int) -> None:
     bid = _build(member_client, league_id, locked=1, class_name=None, pob_url=None)
     _confirm(member_client, bid, CODE, "https://pobb.in/abc123")

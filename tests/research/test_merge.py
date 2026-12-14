@@ -427,3 +427,56 @@ def test_catalog_name_preferred_for_tablets_and_maps(monkeypatch: pytest.MonkeyP
     assert canonical_item_name("waystone_mod", "breach tablet") == "breach tablet"
     monkeypatch.setattr(merge_mod, "_catalog", lambda: None)
     assert canonical_item_name("tablet", "breach  tablet") == "breach tablet"
+
+
+def test_text_skill_upgrades_pob_row(conn: sqlite3.Connection) -> None:
+    """A3: a text skill that exists as a pob row replaces it (fresh row, text order kept)."""
+    from poe2gp.research.gear import main_skill_of
+
+    m = _merger(conn)
+    src = add_source(conn, "https://r/up1", published="2026-05-20T10:00:00Z")
+    stats = m.merge_document(
+        [item("build", "Ritualist Aurabot", Q1, role="aurabot", class_name="Witch",
+              key_skills=["Presence"])],
+        src, "2026-05-20T10:00:00Z",
+    )  # fmt: skip
+    bid = next(iter(stats.new["build"]))
+    conn.execute("DELETE FROM build_skills WHERE build_id = ?", (bid,))
+    kb.add_build_skills(conn, bid, [{"skill_name": "A"}, {"skill_name": "B"}], origin="pob")
+    assert main_skill_of(conn, bid) is None
+    src2 = add_source(conn, "https://r/up2", published="2026-05-21T10:00:00Z")
+    m.merge_document(
+        [item("build", "Ritualist Aurabot", Q1, role="aurabot", class_name="Witch",
+              key_skills=["B"])],
+        src2, "2026-05-21T10:00:00Z",
+    )  # fmt: skip
+    rows = [(r["skill_name"], r["origin"]) for r in kb.get_build(conn, bid)["skills"]]
+    assert sorted(rows) == [("A", "pob"), ("B", "text")]  # one B row only
+    assert main_skill_of(conn, bid) == "B"
+    # a text skill added later still comes after the replaced row
+    kb.add_build_skills(conn, bid, [{"skill_name": "a"}])
+    assert main_skill_of(conn, bid) == "B"
+
+
+def test_add_build_skills_origin(conn: sqlite3.Connection) -> None:
+    bid = kb.create_build(conn, league_id(conn), name="B")
+    kb.add_build_skills(conn, bid, [{"skill_name": "Arc"}])
+    kb.add_build_skills(conn, bid, [{"skill_name": "Spark"}], origin="pob")
+    kb.add_build_skills(conn, bid, [{"skill_name": "spark"}], origin="import")
+    assert [(r["skill_name"], r["origin"]) for r in kb.get_build(conn, bid)["skills"]] == [
+        ("Arc", "text"),
+        ("spark", "import"),
+    ]
+    with pytest.raises(ValueError):
+        kb.add_build_skills(conn, bid, [{"skill_name": "X"}], origin="nope")
+
+
+def test_text_skill_collapses_duplicate_pob_rows(conn: sqlite3.Connection) -> None:
+    bid = kb.create_build(conn, league_id(conn), name="B")
+    conn.executemany(
+        "INSERT INTO build_skills (build_id, skill_name, origin, note) VALUES (?, ?, 'pob', ?)",
+        [(bid, "Arc", None), (bid, "arc", "kept note"), (bid, "Other", None)],
+    )
+    kb.add_build_skills(conn, bid, [{"skill_name": "Arc"}])
+    rows = [(r["skill_name"], r["origin"], r["note"]) for r in kb.get_build(conn, bid)["skills"]]
+    assert rows == [("Other", "pob", None), ("Arc", "text", "kept note")]

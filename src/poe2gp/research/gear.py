@@ -168,13 +168,80 @@ def tidy_single_pob_priorities(conn: sqlite3.Connection) -> int:
     return changed
 
 
+AURA_GEMS = frozenset(
+    {
+        "alchemist's boon",
+        "blasphemy",
+        "discipline",
+        "fulmination",
+        "heart of ice",
+        "impurity",
+        "malice",
+        "overwhelming presence",
+        "purity of fire",
+        "purity of ice",
+        "purity of lightning",
+        "transience",
+        "warmth",
+        "withering presence",
+    }
+)
+CURSE_GEMS = frozenset(
+    {
+        "conductivity",
+        "despair",
+        "elemental weakness",
+        "enfeeble",
+        "flammability",
+        "hypothermia",
+        "temporal chains",
+        "vulnerability",
+        "blasphemy",
+    }
+)
+BANNER_GEMS = frozenset({"defiance banner", "dread banner", "war banner", "ezomyte standard"})
+CULL_GEM_PARTS = ("culling strike", "cull the weak")
+CULL_ITEMS_MIN = 2
+
+
+def _role_signals(pob: PobBuild) -> dict[str, bool]:
+    """Which support-role signals the PoB's enabled gems / items carry."""
+    gems = {g.lower() for g in pob.gem_names()}
+    rarity_items = sum(
+        1 for it in pob.items if any("rarity of items" in m.lower() for m in it.explicits)
+    )
+    return {
+        "aurabot": len(gems & (AURA_GEMS | BANNER_GEMS)) >= 2,
+        "curse": bool(gems & CURSE_GEMS),
+        "banner": bool(gems & BANNER_GEMS),
+        "culler": any(part in g for g in gems for part in CULL_GEM_PARTS)
+        or rarity_items >= CULL_ITEMS_MIN,
+    }
+
+
+def _role_mismatch(role: str | None, pob: PobBuild) -> str | None:
+    """Reason text when a support role has no signal in the PoB; None when fine or no check."""
+    role = (role or "").strip().lower()
+    if role not in ("aurabot", "curse", "banner", "culler", "support"):
+        return None
+    signals = _role_signals(pob)
+    if role == "support":
+        if any(signals.values()):
+            return None
+        return "role 'support' but the PoB has no aura, curse, banner or cull signal"
+    if signals[role]:
+        return None
+    return f"role {role!r} but the PoB has no matching {role} signal"
+
+
 def match_pob(
     build: dict[str, Any], main_skill: str | None, pob: PobBuild, league_patch: str | None
 ) -> tuple[bool, str, bool]:
     """(matches, reason, version_unverified) of a decoded PoB for a build of a league.
 
-    Same ascendancy (or, when the build has none, the same class); the build's main skill, when
-    known, is in an enabled gem group; the PoB's game version equals the league patch's
+    Same ascendancy (or, when the build has none, the same class); the build has a text-sourced
+    main skill and it is in an enabled gem group; support roles need a role signal in the PoB
+    (aurabot: 2+ auras, curse, banner, culler); the PoB's game version equals the league patch's
     major.minor. An unknown version on either side is accepted but flagged (third element).
     """
     if build.get("ascendancy"):
@@ -185,10 +252,13 @@ def match_pob(
             return False, f"class {pob.class_name!r} != {build['class_name']!r}", False
     else:
         return False, "build has neither ascendancy nor class", False
-    if main_skill:
-        gems = {_norm(g) for g in pob.gem_names()}
-        if _norm(main_skill) not in gems:
-            return False, f"main skill {main_skill!r} not in the PoB's gems", False
+    if not main_skill:
+        return False, "no text-sourced main skill", False
+    if _norm(main_skill) not in {_norm(g) for g in pob.gem_names()}:
+        return False, f"main skill {main_skill!r} not in the PoB's gems", False
+    role_reason = _role_mismatch(build.get("role"), pob)
+    if role_reason:
+        return False, role_reason, False
     want, have = major_minor(league_patch), major_minor(pob.game_version)
     if want is not None and have is not None and want != have:
         return False, f"game version {pob.game_version} != league patch {league_patch}", False
@@ -196,9 +266,15 @@ def match_pob(
 
 
 def main_skill_of(conn: sqlite3.Connection, build_id: int) -> str | None:
-    """The build's main skill: its first stored skill (the merge puts the main skill first)."""
+    """The build's main skill: its first text/import skill (the merge puts the main skill first).
+
+    Skills the gear pass copied from PoBs (origin 'pob') never count, or a wrong PoB would pull in
+    more wrong PoBs.
+    """
     row = conn.execute(
-        "SELECT skill_name FROM build_skills WHERE build_id = ? ORDER BY id LIMIT 1", (build_id,)
+        "SELECT skill_name FROM build_skills WHERE build_id = ? AND origin IN ('text', 'import') "
+        "ORDER BY id LIMIT 1",
+        (build_id,),
     ).fetchone()
     return str(row["skill_name"]) if row else None
 
@@ -247,7 +323,8 @@ class _GearPass:
             f"patch {self.league['patch'] or 'unknown'})",
         )
         try:
-            self._role_search(builds)
+            # builds without a text main skill are skipped by _build: no role searches for them
+            self._role_search([b for b in builds if main_skill_of(self.conn, b["id"])])
             for build in builds:
                 run.check_cancel()
                 run.heartbeat()
@@ -309,6 +386,10 @@ class _GearPass:
         run = self.run
         self.summary.builds += 1
         main = main_skill_of(self.conn, build["id"])
+        if main is None:  # no text-sourced main skill: no PoB can match (spec D3), don't search
+            run.event(STAGE, f"{build['name']}: no text-sourced main skill, skipped")
+            self._mark_checked(build["id"], False)
+            return
         links = self._stored_links(build)
         guide_urls: list[str] = []
         self._search(build, main, links, guide_urls)
@@ -736,7 +817,7 @@ class _GearPass:
                 have.add(_norm(name))
                 new.append({"skill_name": name, "supports_json": json.dumps(list(g.gems[1:]))})
         if new:
-            kb.add_build_skills(self.conn, build_id, new)
+            kb.add_build_skills(self.conn, build_id, new, origin="pob")
             self.summary.skills += len(new)
 
     def _update_build(self, build: dict[str, Any], matched: list[_Matched]) -> None:

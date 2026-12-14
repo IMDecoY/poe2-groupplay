@@ -90,7 +90,9 @@ ITEM_FIELDS: tuple[str, ...] = (
 
 METHOD_ITEM_FIELDS: tuple[str, ...] = ("kind", "name", "note", "priority", "source")
 
-SKILL_FIELDS: tuple[str, ...] = ("skill_name", "supports_json", "note")
+SKILL_ORIGINS: tuple[str, ...] = ("text", "pob", "import")
+
+SKILL_FIELDS: tuple[str, ...] = ("skill_name", "supports_json", "note", "origin")
 
 ROLE_FIELDS: tuple[str, ...] = ("role", "count", "build_hint", "build_id", "note")
 
@@ -430,9 +432,40 @@ def add_build_items(conn: sqlite3.Connection, build_id: int, items: list[dict[st
     _append_children(conn, "build_items", build_id, items, ITEM_FIELDS)
 
 
-def add_build_skills(conn: sqlite3.Connection, build_id: int, skills: list[dict[str, Any]]) -> None:
-    """Append skills to a build without touching existing rows."""
-    _append_children(conn, "build_skills", build_id, skills, SKILL_FIELDS)
+def add_build_skills(
+    conn: sqlite3.Connection,
+    build_id: int,
+    skills: list[dict[str, Any]],
+    origin: str = "text",
+) -> None:
+    """Append skills to a build without touching existing rows.
+
+    `origin` is 'text' | 'pob' | 'import'. A text/import skill whose normalised name already
+    exists as a 'pob' row replaces it: the pob row is deleted and a fresh row appended, so id
+    order stays "text order" (an old PoB row can't become the main skill). The new row keeps the
+    pob row's supports/note when the caller gives none.
+    """
+    if origin not in SKILL_ORIGINS:
+        raise ValueError(f"unknown skill origin: {origin!r}")
+    fresh: list[dict[str, Any]] = []
+    pob_rows: dict[str, list[sqlite3.Row]] = {}
+    if origin != "pob":
+        for r in conn.execute(
+            "SELECT * FROM build_skills WHERE build_id = ? AND origin = 'pob' ORDER BY id",
+            (build_id,),
+        ):
+            pob_rows.setdefault(normalize_name(r["skill_name"]), []).append(r)
+    for skill in skills:
+        _check_fields(skill, SKILL_FIELDS, "build_skills")
+        olds = pob_rows.pop(normalize_name(str(skill.get("skill_name", ""))), [])
+        new = {"origin": origin, **skill}
+        for old in olds:  # several pob rows of one name collapse into the one fresh row
+            conn.execute("DELETE FROM build_skills WHERE id = ?", (old["id"],))
+            for col in ("supports_json", "note"):
+                if not new.get(col) and old[col]:
+                    new[col] = old[col]
+        fresh.append(new)
+    _append_children(conn, "build_skills", build_id, fresh, SKILL_FIELDS)
 
 
 # --- methods ----------------------------------------------------------------

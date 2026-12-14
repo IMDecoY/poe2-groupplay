@@ -330,6 +330,7 @@ def test_gear_cli(
     conn.execute("UPDATE leagues SET patch = '0.2' WHERE slug = 'forbiddenrites'")
     lid = conn.execute("SELECT id FROM leagues WHERE slug = 'forbiddenrites'").fetchone()["id"]
     bid = kb.create_build(conn, lid, name="Ritualist", ascendancy="Ritualist", confidence=0.5)
+    kb.add_build_skills(conn, bid, [{"skill_name": "Whirling Slash"}])  # text main skill
     url = "https://pobb.in/abcdef"
     title = "Level 90 Whirling Slash Ritualist [PoE 2]"
     doc = make_doc(url, f"{title}\nPath of Building code:\neN{'A' * 300}", kind="pob", title=title)

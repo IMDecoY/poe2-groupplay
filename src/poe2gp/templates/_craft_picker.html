@@ -1,0 +1,43 @@
+{#- Target picker: `picker` = {sides: {prefix: [...], suffix: [...]}, essence_only: [...]}. Renders inputs only. -#}
+<div class="craft-sides">
+{% for side in ("prefix", "suffix") %}
+  <section class="craft-side">
+    <h3>{{ side|capitalize }}es ({{ picker.sides[side]|length }})</h3>
+    {% for f in picker.sides[side] %}
+    <div class="fam{% if f.checked %} fam-on{% endif %}">
+      <div class="fam-head">
+        <label class="fam-pick"><input type="checkbox" name="target" value="{{ f.id }}"{% if f.checked %} checked{% endif %}> <span>{{ f.label }}</span></label>
+        <label class="fam-min">min tier
+          <select name="min__{{ f.id }}">
+            <option value="">any</option>
+            {% for t in f.tiers if t.available %}<option value="{{ t.tier }}"{% if f.min == t.tier %} selected{% endif %}>T{{ t.tier }} or better</option>{% endfor %}
+          </select>
+        </label>
+      </div>
+      <details class="fam-tiers">
+        <summary>{{ f.tiers|length }} tiers</summary>
+        <div class="table-wrap"><table class="tier-table">
+          <thead><tr><th>Tier</th><th>Level</th><th>Modifier</th></tr></thead>
+          <tbody>
+          {% for t in f.tiers %}
+            <tr class="{% if not t.available %}tier-locked{% endif %}"><td>T{{ t.tier }}</td><td>{{ t.level }}</td><td>{{ t.text }}{% if not t.available %} <span class="muted">needs ilvl {{ t.level }}</span>{% endif %}</td></tr>
+          {% endfor %}
+          </tbody>
+        </table></div>
+      </details>
+    </div>
+    {% else %}<p class="muted">No {{ side }} modifiers.</p>{% endfor %}
+  </section>
+{% endfor %}
+</div>
+{% if picker.essence_only %}
+<section class="craft-ess">
+  <h3>Only via essences / alloys</h3>
+  <ul class="plain-list">
+  {% for e in picker.essence_only %}
+    <li><label class="fam-pick"><input type="checkbox" name="target" value="{{ e.id }}"{% if e.checked %} checked{% endif %}> <span>{{ e.label }}</span></label>
+      <span class="muted">({{ e.side }}{% if e.via %}, only via {{ e.via|join(", ") }}{% else %}, on the item{% endif %})</span></li>
+  {% endfor %}
+  </ul>
+</section>
+{% endif %}

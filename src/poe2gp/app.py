@@ -168,6 +168,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         auth_routes,
         builds_routes,
         checklists_routes,
+        craft_routes,
         edit_routes,
         icons_routes,
         league_routes,
@@ -196,6 +197,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         sessions_routes,
         checklists_routes,
         trends_routes,
+        craft_routes,
     ):
         app.include_router(extra.router)
 

@@ -273,6 +273,7 @@ def apply_import(
         have = {_norm(r["skill_name"]): r for r in srows}
         queued: set[str] = set()
         new_skills: list[dict[str, Any]] = []
+        upgraded = 0
         for group in importable_groups(pob):
             name, supports = group.gems[0], list(group.gems[1:])
             key = _norm(name)
@@ -280,6 +281,18 @@ def apply_import(
                 continue
             if key in have:
                 row = have[key]
+                if row["origin"] == "pob":
+                    # the user's own PoB vouches for it: add_build_skills replaces the row
+                    # (keeps id = text order, supports/note); it is no new slot for the cap
+                    queued.add(key)
+                    upgraded += 1
+                    new_skills.append(
+                        {
+                            "skill_name": name,
+                            **({"supports_json": json.dumps(supports)} if supports else {}),
+                        }
+                    )
+                    continue
                 if supports and not (row["supports_json"] or "").strip("[] \n"):
                     conn.execute(
                         "UPDATE build_skills SET supports_json = ? WHERE id = ?",
@@ -287,13 +300,14 @@ def apply_import(
                     )
                     counts["skills_updated"] += 1
                 continue
-            if len(have) + len(new_skills) >= MAX_SKILLS_PER_BUILD:
+            if len(have) + len(new_skills) - upgraded >= MAX_SKILLS_PER_BUILD:
                 continue
             queued.add(key)
             new_skills.append({"skill_name": name, "supports_json": json.dumps(supports)})
         if new_skills:
-            kb.add_build_skills(conn, build_id, new_skills)
-            counts["skills_added"] = len(new_skills)
+            kb.add_build_skills(conn, build_id, new_skills, origin="import")
+            counts["skills_added"] = len(new_skills) - upgraded
+            counts["skills_updated"] += upgraded
 
         if not build.get("locked"):
             fill: dict[str, Any] = {}

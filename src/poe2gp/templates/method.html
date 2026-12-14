@@ -1,6 +1,6 @@
 {% extends "base.html" %}
 {% from "_item_card.html" import item_tip %}
-{% from "_macros.html" import conf_bar %}
+{% from "_macros.html" import conf_bar, stance_badge, stance_warning %}
 {% block title %}{{ method.name }} - {{ league.name }} - PoE2 Group Play{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/method.css">{% endblock %}
 {% block content %}
@@ -29,6 +29,7 @@
   </div>
   {% endif %}
 </header>
+{{ stance_warning(claims, "method") }}
 
 <section class="panel method-panel" id="party">
   <h2>Party composition</h2>
@@ -122,6 +123,7 @@
       <span class="badge-unverified">unverified</span>
       {% endif %}
       {% if c.party_evidence %}<span class="badge-emerging">party evidence</span>{% endif %}
+      {{ stance_badge(c) }}
     </p>
     {% if c.quote %}
     <blockquote>{{ c.quote }}</blockquote>

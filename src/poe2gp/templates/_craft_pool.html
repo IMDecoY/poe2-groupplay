@@ -1,0 +1,17 @@
+{% if data_empty %}
+<p class="error" role="alert">Craft data not built - run <code>poe2gp craft-data refresh</code>.</p>
+{% elif not pool %}
+<p class="muted">Pick a base to see its modifier pool.</p>
+{% else %}
+<form method="post" action="/l/{{ league.slug }}/craft/plan" class="craft-pick">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <input type="hidden" name="base" value="{{ pool.base.name }}">
+  <input type="hidden" name="ilvl" value="{{ pool.ilvl }}">
+  <h2>Modifier pool: {{ pool.base.name }}, item level {{ pool.ilvl }}</h2>
+  <p class="muted">Tick the modifiers you want (at most 3 per side). Tiers above the item level are greyed out.
+    {% if pool.links.trade %}<a href="{{ pool.links.trade }}" target="_blank" rel="noopener noreferrer">Trade search for this base</a>{% endif %}
+    <a href="{{ pool.links.poe2db }}" target="_blank" rel="noopener noreferrer">poe2db</a></p>
+  {% with picker = pool.picker %}{% include "_craft_picker.html" %}{% endwith %}
+  <p><button type="submit">Plan the route</button></p>
+</form>
+{% endif %}

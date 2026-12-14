@@ -327,7 +327,16 @@ def ref_gem_groups(ref_pob: dict[str, Any]) -> list[dict[str, Any]]:
 def plain_gem_groups(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
     """Same shape as :func:`ref_gem_groups`, from the build_skills rows (no PoB yet)."""
     out: list[dict[str, Any]] = []
-    for index, group in enumerate(gear_view.gem_groups(skills)):
+    # main = first text/import row (same rule as the builds list), never a PoB-copied skill
+    main_name = next(
+        (
+            (s["skill_name"] or "").strip()
+            for s in skills
+            if s.get("origin", "text") in ("text", "import")
+        ),
+        None,
+    )
+    for group in gear_view.gem_groups(skills):
         out.append(
             {
                 "skill": group["skill"],
@@ -335,7 +344,7 @@ def plain_gem_groups(skills: list[dict[str, Any]]) -> list[dict[str, Any]]:
                 "supports": group["supports"],
                 "enabled": True,
                 "swap": False,
-                "main": index == 0,
+                "main": main_name is not None and group["skill"] == main_name,
             }
         )
     return out

@@ -235,3 +235,14 @@ html.tips-hold .item-tip.item-tip-fixed > .item-card { display: none !important;
   }
   .item-tip { min-height: 1.5rem; }
 }
+
+/* --- claim stance (nerfed / outdated warnings) --- */
+.badge-stance { display: inline-block; padding: 0.1rem 0.5rem; border-radius: 999px; font-size: 0.8rem; font-weight: 600; }
+.badge-stance-nerfed, .badge-stance-outdated { background: var(--red); color: #fff; }
+.badge-stance-recommends { background: transparent; border: 1px solid var(--green); color: var(--green); font-weight: 400; }
+.stance-warn { margin: 0 0 1rem; padding: 0.7rem 0.9rem; border: 1px solid var(--red); border-left-width: 4px; border-radius: 6px; background: rgba(199, 81, 70, 0.1); overflow-wrap: anywhere; min-width: 0; }
+.stance-warn p { margin: 0 0 0.3rem; }
+.stance-warn-title { font-weight: 700; color: var(--red); }
+.stance-warn-quotes { margin: 0 0 0.3rem; padding-left: 1.1rem; }
+.stance-warn-quotes li { margin: 0.2rem 0; }
+.stance-warn-note { font-size: 0.85rem; }

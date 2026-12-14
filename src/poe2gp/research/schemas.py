@@ -32,6 +32,8 @@ ROLES: tuple[str, ...] = (
     "flex",
     "solo",
 )
+Stance = Literal["recommends", "neutral", "nerfed", "outdated"]
+STANCES: tuple[str, ...] = ("recommends", "neutral", "nerfed", "outdated")
 
 MAX_LIST = 20
 MAX_NAME = 120
@@ -128,6 +130,13 @@ def _role_or_flex(value: Any) -> Any:
     return "flex"
 
 
+def _stance_or_neutral(value: Any) -> Any:
+    if isinstance(value, str):
+        lowered = value.strip().lower()
+        return lowered if lowered in STANCES else "neutral"
+    return "neutral"
+
+
 def _archetype_or_other(value: Any) -> Any:
     return taxonomy.valid_archetype(value)
 
@@ -143,6 +152,7 @@ OptName = Annotated[
 PartySize = Annotated[int | None, BeforeValidator(_in_range(1, 6, None))]
 OptText = Annotated[str | None, AfterValidator(lambda v: _trim(MAX_TEXT)(v) if v else v)]
 RoleName = Annotated[Role, BeforeValidator(_role_or_flex)]
+StanceName = Annotated[Stance, BeforeValidator(_stance_or_neutral)]
 OptQuote = Annotated[str | None, AfterValidator(lambda v: _trim(MAX_QUOTE)(v) if v else v)]
 FocusName = Annotated[GroupFocus, BeforeValidator(_focus_or_unknown)]
 BudgetTier = Annotated[Literal["low", "mid", "high"] | None, BeforeValidator(_budget_or_none)]
@@ -194,6 +204,7 @@ class MethodItem(_Base):
     waystone_mods: NameList = Field(default_factory=list)
     league_or_patch: OptName = None
     group_focus: FocusName = "unknown"
+    stance: StanceName = "neutral"
     party_evidence_quote: OptQuote = None
     evidence_quote: Quote
 
@@ -213,6 +224,7 @@ class BuildItem(_Base):
     party_size_max: PartySize = Field(default=None, ge=1, le=6)
     pob_url: OptText = None  # kept only when the URL appears verbatim in the page (extract.py)
     group_focus: FocusName = "unknown"
+    stance: StanceName = "neutral"
     party_evidence_quote: OptQuote = None
     evidence_quote: Quote
 

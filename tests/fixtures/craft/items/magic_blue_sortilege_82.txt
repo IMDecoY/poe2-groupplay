@@ -1,0 +1,16 @@
+Item Class: Sceptres
+Rarity: Magic
+Blue Clasped Sceptre of Sortilege
+--------
+Spirit: 100
+--------
+Requires: Level 56, 65 Int
+--------
+Item Level: 82
+--------
+Grants Skill: Level 18 Heart of Ice
+--------
+{ Prefix Modifier "Blue" (Tier: 1) — Mana }
++161(150-164) to maximum Mana
+{ Suffix Modifier "of Sortilege" (Tier: 1) — Caster, Speed }
+Allies in your Presence have 18(17-20)% increased Cast Speed

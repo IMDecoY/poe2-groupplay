@@ -1,0 +1,60 @@
+/* craft planner: tabs, target picker, item card, action list. Tables scroll inside .table-wrap. */
+.craft-tabs { display: flex; gap: 0.5rem; margin: 0.5rem 0; flex: none; }
+.craft-tabs a { padding: 0.4rem 1rem; border: 1px solid var(--line-strong, #3a372f); border-radius: 4px; text-decoration: none; color: var(--text); }
+.craft-tabs a.active { background: var(--accent); color: #1a1405; font-weight: 600; text-decoration: none; }
+.craft-select { display: flex; flex-wrap: wrap; gap: 0.6rem 1rem; align-items: flex-end; margin-bottom: 1rem; }
+.craft-select label { display: flex; flex-direction: column; gap: 0.2rem; font-size: 0.85rem; color: var(--muted); min-width: 0; }
+.craft-sides { display: grid; grid-template-columns: 1fr 1fr; gap: 1rem; }
+.craft-side { min-width: 0; }
+.fam { border: 1px solid #2c2a26; border-radius: 4px; padding: 0.4rem 0.6rem; margin-bottom: 0.4rem; background: var(--panel); }
+.fam-on { border-color: var(--accent); }
+.fam-head { display: flex; flex-wrap: wrap; gap: 0.3rem 0.8rem; align-items: center; justify-content: space-between; }
+.fam-pick { display: flex; gap: 0.45rem; align-items: flex-start; cursor: pointer; flex: 1 1 14rem; min-width: 0; overflow-wrap: anywhere; }
+.fam-pick input { margin-top: 0.25rem; accent-color: var(--accent); }
+.fam-min { display: flex; align-items: center; gap: 0.35rem; font-size: 0.8rem; color: var(--muted); }
+.fam-min select { padding: 0.15rem 0.3rem; }
+.fam-tiers summary { cursor: pointer; font-size: 0.82rem; color: var(--muted); }
+.tier-table { min-width: 22rem; font-size: 0.85rem; }
+.tier-table th, .tier-table td { padding: 0.2rem 0.5rem; }
+.tier-locked { opacity: 0.45; }
+.plain-list { list-style: none; margin: 0; padding: 0; }
+.plain-list li { margin-bottom: 0.3rem; }
+.craft-actions { padding-left: 1.2rem; }
+.craft-action { margin-bottom: 1rem; padding: 0.5rem 0.75rem; border: 1px solid #2c2a26; border-radius: 4px; background: var(--panel); }
+.ca-head { display: flex; gap: 0.6rem; align-items: center; flex-wrap: wrap; }
+.ca-uses { margin: 0.3rem 0; }
+.ca-notes { margin: 0.3rem 0 0; padding-left: 1.1rem; font-size: 0.88rem; color: var(--muted); }
+.cert, .basis { display: inline-block; padding: 0 0.5rem; border-radius: 999px; font-size: 0.75rem; border: 1px solid var(--line-strong, #3a372f); }
+.cert-certain { border-color: var(--green); color: var(--green); }
+.cert-choice { border-color: var(--amber); color: var(--amber); }
+.cert-random { border-color: var(--red); color: var(--red); }
+.basis-game-data { color: var(--green); }
+.basis-observed-in-1\.0 { color: var(--amber); }
+.basis-unverified { color: var(--red); }
+.craft-card .item-card { display: block; position: static; margin: 0; width: 100%; max-width: 24rem; }
+.craft-card .ic-mod { text-align: left; }
+.cc-tag { display: inline-block; padding: 0 0.4rem; margin-right: 0.3rem; border-radius: 3px; font-size: 0.72rem; background: #2a2820; color: #c8c8c8; }
+.cc-prefix { color: #d9a441; }
+.cc-suffix { color: #6dc8b8; }
+.cc-kind-desecrated { color: #c75146; }
+.cc-kind-crafted { color: #9b6dc8; }
+.cc-kind-fractured { color: #c8a35a; }
+.cc-line { display: block; }
+.cc-unresolved { color: var(--red); }
+.craft-pasted { display: grid; grid-template-columns: minmax(0, 24rem) minmax(0, 1fr); gap: 1rem; align-items: start; }
+.craft-diff { list-style: none; margin: 0; padding: 0; }
+.diff-added { color: var(--green); }
+.diff-removed { color: var(--red); }
+.diff-changed { color: var(--amber); }
+.craft-step { border-top: 1px solid #2c2a26; padding-top: 0.5rem; margin-top: 0.75rem; }
+.craft-foot { font-size: 0.85rem; margin-top: 1.5rem; }
+.craft-prices { font-size: 0.9rem; }
+button.danger { background: var(--red); color: #fff; }
+.craft-save { max-width: 28rem; }
+@media (max-width: 720px) {
+  .craft-sides, .craft-pasted { grid-template-columns: 1fr; }
+  .craft-select label, .craft-select select, .craft-select input { width: 100%; }
+}
+.craft-stop { margin: 0.5rem 0 1rem; padding: 0.6rem 0.9rem; border: 1px solid var(--line-strong, #3a372f); border-left: 4px solid var(--muted); border-radius: 4px; background: var(--panel); }
+.craft-stop p { margin: 0.3rem 0 0; }
+.craft-hint { margin: 0.5rem 0; color: var(--accent); }

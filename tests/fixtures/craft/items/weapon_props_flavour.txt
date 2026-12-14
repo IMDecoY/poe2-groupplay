@@ -1,0 +1,22 @@
+Item Class: Quarterstaves
+Rarity: Unique
+Pillar of the Caged God
+Long Quarterstaff
+--------
+Quality: +20% (augmented)
+Physical Damage: 62-104 (augmented)
+Critical Hit Chance: 10.00%
+Attacks per Second: 1.40
+--------
+Requires: Level 56, 97 Dex, 49 Int
+--------
+Sockets: S 
+--------
+Item Level: 79
+--------
+60% increased Physical Damage
++10 to Intelligence
+--------
+The gods are not the only prisoners.
+--------
+Mirrored

@@ -1,0 +1,19 @@
+Item Class: Sceptres
+Rarity: Rare
+Grim Blow
+Clasped Sceptre
+--------
+Spirit: 159 (augmented)
+--------
+Requires: Level 57, 65 Int
+--------
+Item Level: 49
+--------
+Grants Skill: Level 12 Heart of Ice
+--------
+59% increased Spirit
++32 to maximum Mana
+Allies in your Presence deal 69% increased Damage
+Allies in your Presence have 6% increased Attack Speed
+Allies in your Presence Regenerate 9.5 Life per second (desecrated)
+Aura Skills have 17% increased Magnitudes (crafted)

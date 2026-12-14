@@ -13,6 +13,7 @@ from datetime import UTC, datetime, timedelta
 from typing import Any
 
 from poe2gp import kb
+from poe2gp.research.schemas import STANCES
 
 logger = logging.getLogger(__name__)
 
@@ -33,6 +34,13 @@ KIND_WEIGHTS: dict[str, float] = {
     "other": 0.5,
 }
 HALF_LIFE_DAYS = 14.0
+# claims with these stances (nerfed/outdated content) never support confidence, like
+# before_league claims (spec D6)
+NEGATIVE_STANCES = frozenset({"nerfed", "outdated"})
+# PoB files of one entity collapse into one pseudo-source: N PoB claims add at most one PoB
+# weight and "pob" is not a diversity kind (spec D5)
+POB_SOURCE: tuple[str, ...] = ("pob",)
+POB_ONLY_CAP = 0.3
 FOCUS_VALUES: dict[str, float] = {"party": 1.0, "mixed": 0.6, "unknown": 0.3, "solo": 0.0}
 CONFIDENCE_SCALE = 3.0
 VERIFIED_MIN = 0.99
@@ -52,6 +60,7 @@ class ClaimEvidence:
     at: datetime | None
     focus: float = FOCUS_VALUES["unknown"]  # see focus_value()
     before_league: bool = False  # old content, shown separately; never supports confidence
+    stance: str = "neutral"  # recommends|neutral|nerfed|outdated; negative = no support (D6)
     created: datetime | None = None  # row time: only a last_seen fallback, never a content date
 
 
@@ -120,6 +129,17 @@ def focus_value(group_focus: str | None, party_evidence_verified: float | None) 
     return FOCUS_VALUES.get(group_focus or "unknown", FOCUS_VALUES["unknown"])
 
 
+def _counts(c: ClaimEvidence) -> bool:
+    """True when a claim supports scoring: not before-league, not nerfed/outdated (D5/D6)."""
+    return not c.before_league and c.stance not in NEGATIVE_STANCES
+
+
+def normalize_stance(value: Any) -> str:
+    """Lower-cased stance from data_json; missing or unknown -> neutral (D6)."""
+    st = str(value or "").strip().lower()
+    return st if st in STANCES else "neutral"
+
+
 def group_score(
     claims: Iterable[ClaimEvidence], as_of: datetime, half_life: float = HALF_LIFE_DAYS
 ) -> float:
@@ -131,6 +151,8 @@ def group_score(
     focus: dict[int, float] = {}
     for c in claims:
         if c.kind == "pob":  # a PoB shows the build exists, not that it is played in a party
+            continue
+        if not _counts(c):  # before-league or nerfed/outdated content supports nothing
             continue
         w = kind_weight(c.kind) * quote_factor(c.quote_verified) * recency(c.at, as_of, half_life)
         weight[c.source_id] = max(weight.get(c.source_id, 0.0), w)
@@ -154,12 +176,18 @@ def diversity_cap(n_kinds: int) -> float:
 def evidence_score(
     claims: Iterable[ClaimEvidence], as_of: datetime, half_life: float = HALF_LIFE_DAYS
 ) -> float:
-    """Sum over distinct sources of the best claim weight (a source counts once per entity)."""
-    best: dict[int, float] = {}
+    """Sum over distinct sources of the best claim weight (a source counts once per entity).
+
+    All PoB claims of one entity share the POB_SOURCE key: N PoBs add one PoB weight (spec D5).
+    """
+    best: dict[Any, float] = {}
     for c in claims:
+        if not _counts(c):  # before-league or nerfed/outdated content supports nothing
+            continue
+        key: Any = POB_SOURCE if c.kind == "pob" else c.source_id
         w = kind_weight(c.kind) * quote_factor(c.quote_verified) * recency(c.at, as_of, half_life)
-        if w > best.get(c.source_id, 0.0):
-            best[c.source_id] = w
+        if w > best.get(key, 0.0):
+            best[key] = w
     return sum(best.values())
 
 
@@ -175,7 +203,7 @@ def trend_score(claims: Iterable[ClaimEvidence], as_of: datetime) -> float:
     recent: set[int] = set()
     prior: set[int] = set()
     for c in claims:
-        if c.at is None or c.quote_verified < VERIFIED_MIN:
+        if c.at is None or c.quote_verified < VERIFIED_MIN or not _counts(c):
             continue
         if recent_start < c.at <= as_of:
             recent.add(c.source_id)
@@ -199,7 +227,12 @@ def recent_verified_sources(
 
 
 def _recent_verified(c: ClaimEvidence, start: datetime, as_of: datetime) -> bool:
-    return c.at is not None and c.quote_verified >= VERIFIED_MIN and start < c.at <= as_of
+    return (
+        c.at is not None
+        and c.quote_verified >= VERIFIED_MIN
+        and c.stance not in NEGATIVE_STANCES  # nerfed/outdated sources are no "fresh evidence"
+        and start < c.at <= as_of
+    )
 
 
 def score_entity(
@@ -207,17 +240,22 @@ def score_entity(
 ) -> Scores:
     claims = list(claims)
     ev = evidence_score(claims, as_of, half_life)
-    # diversity counts only claims whose quote was (at least half) verified and that are not
-    # older-than-league content
-    kinds = {c.kind for c in claims if c.quote_verified >= 0.5 and not c.before_league} or {
-        c.kind for c in claims if not c.before_league
+    counted = [c for c in claims if _counts(c)]
+    # diversity counts only claims whose quote was (at least half) verified; before-league,
+    # negative-stance and "pob" claims are never a kind (spec D5/D6)
+    kinds = {c.kind for c in counted if c.quote_verified >= 0.5 and c.kind != "pob"} or {
+        c.kind for c in counted if c.kind != "pob"
     }  # nothing verified at all: the cap still applies by raw kinds (the evidence is tiny anyway)
     times = [c.at for c in claims if c.at is not None] or [
         c.created for c in claims if c.created is not None
     ]
+    conf = confidence(ev, len(kinds))
+    if not kinds and any(c.kind == "pob" for c in counted):
+        # PoB-only entity: the PoBs are one pseudo-source and no kind, capped at POB_ONLY_CAP
+        conf = min(1.0 - math.exp(-ev / CONFIDENCE_SCALE), POB_ONLY_CAP)
     return Scores(
         evidence_score=ev,
-        confidence=confidence(ev, len(kinds)),
+        confidence=conf,
         trend_score=trend_score(claims, as_of),
         last_seen_at=to_iso(max(times)) if times else None,
         group_score=group_score(claims, as_of, half_life),
@@ -262,10 +300,12 @@ def load_claims(
                json_extract(c.data_json, '$.group_focus') AS focus,
                json_extract(c.data_json, '$.party_evidence_verified') AS party_ok,
                COALESCE(json_extract(c.data_json, '$.before_league'), 0) AS before,
+               json_extract(c.data_json, '$.stance') AS stance,
                COALESCE(json_extract(c.data_json, '$.date_from_agent'), 0) AS agent_date
         FROM claims c JOIN sources s ON s.id = c.source_id
         WHERE c.league_id = ?
           AND COALESCE(json_extract(c.data_json, '$.after_league'), 0) = 0
+        ORDER BY c.id
         """,
         (league_id,),
     ).fetchall()
@@ -285,6 +325,7 @@ def load_claims(
                 at,
                 focus_value(r["focus"], r["party_ok"]),
                 bool(r["before"]),
+                normalize_stance(r["stance"]),
                 parse_ts(r["created_at"]),
             )
         )
@@ -301,7 +342,9 @@ def rescore_league(
     """Recompute evidence/confidence/trend for every build, method and fact with claims.
 
     Entities without claims are left alone. Seeded / carried-over entities never lose the
-    confidence they were given (max of stored and computed). Returns entities updated.
+    confidence they were given (max of stored and computed). Research-created, unlocked builds
+    and methods that lost all their claims (evidence-cleanup) are reset to zero scores so the
+    inflated numbers do not outlive the evidence. Returns entities updated.
     """
     now = now or datetime.now(UTC)
     claims = load_claims(conn, league_id)
@@ -323,6 +366,22 @@ def rescore_league(
         for row in rows:
             cs = claims.get((entity_type, int(row["id"])))
             if not cs:
+                if (
+                    entity_type != "mechanic"
+                    and row["created_by"] == "research"
+                    and not row["locked"]
+                    and (row["confidence"] or row["evidence_score"] or row["group_score"])
+                ):
+                    kb.update_scores(
+                        conn,
+                        entity_type,
+                        int(row["id"]),
+                        evidence_score=0.0,
+                        confidence=0.0,
+                        trend_score=0.0,
+                        group_score=0.0,
+                    )
+                    updated += 1
                 continue
             s = score_entity(cs, as_of, half_life)
             conf, group = s.confidence, s.group_score

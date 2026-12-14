@@ -1027,6 +1027,10 @@ Return JSON matching the schema, one item per source page you actually read:
   mechanics (party scaling, loot/rarity/quantity rules, aura/presence sharing: topic +
   statement). Leave the setup fields null/empty when the page does not state them.
 - every item needs evidence_quote: copied VERBATIM from that page, one passage, <= 300 chars.
+- stance (builds, methods): what the document says about it in this patch: "recommends"
+  (recommends/uses it now), "nerfed" (says it was nerfed, no longer works, is dead or
+  gone), "outdated" (explicitly about an older patch or calls itself outdated),
+  "neutral" (otherwise).
 - method mechanics: only short canonical mechanic names (Ritual, Breach, Delirium, Expedition,
   Abyss, Trial of Chaos, ...), never sentences or numbers; facts go in key_facts (max 8
   short sentences, each <= 200 chars).
@@ -1074,6 +1078,10 @@ Return JSON matching the schema, one item per source page you actually read:
   mechanics (party scaling, loot/rarity/quantity rules, aura/presence sharing: topic +
   statement). Leave the setup fields null/empty when the page does not state them.
 - every item needs evidence_quote: copied VERBATIM from that page, one passage, <= 300 chars.
+- stance (builds, methods): what the document says about it in this patch: "recommends"
+  (recommends/uses it now), "nerfed" (says it was nerfed, no longer works, is dead or
+  gone), "outdated" (explicitly about an older patch or calls itself outdated),
+  "neutral" (otherwise).
 - method mechanics: only short canonical mechanic names (Ritual, Breach, Delirium, Expedition,
   Abyss, Trial of Chaos, ...), never sentences or numbers; facts go in key_facts (max 8
   short sentences, each <= 200 chars).

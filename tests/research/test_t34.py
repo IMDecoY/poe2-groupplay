@@ -299,9 +299,11 @@ def env(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> Env:
 
 
 def test_role_queries_find_pobs_for_the_builds_ascendancy(env: Env) -> None:
-    from poe2gp.research.pob import PobBuild  # noqa: F401
+    from poe2gp.research.pob import PobGemGroup
 
-    url = env.add_pob("a", _pob(), listed=False)
+    auras = (PobGemGroup(None, True, ("Discipline",)), PobGemGroup(None, True, ("Malice",)))
+    base = _pob()
+    url = env.add_pob("a", _pob(skill_groups=(*base.skill_groups, *auras)), listed=False)
     bid = env.build(role="aurabot")
     search = _RoleSearch(url)
     deps = make_deps({GENERAL: search}, FakeFetcher(env.docs), None)  # type: ignore[arg-type]

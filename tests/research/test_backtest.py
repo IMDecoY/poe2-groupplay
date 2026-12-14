@@ -200,3 +200,21 @@ def test_first_watch_is_first_window_with_one_source(conn: sqlite3.Connection) -
     row = next(r for r in compute_backtest(conn, lid) if r.name == "Watch")
     assert row.first_watch == "week-2"
     assert row.first_window == "week-4"
+
+
+def test_negative_stance_and_pobs_do_not_make_sources(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn, LEGACY)
+    m = kb.create_build(conn, lid, name="Stancey", confidence=0.5)
+    _claim(conn, lid, "build", m, "https://s/1", "2026-01-11T00:00:00Z")
+    _claim(conn, lid, "build", m, "https://s/2", "2026-01-12T00:00:00Z", stance="nerfed")
+    for i in range(3):  # three PoB pages are one source
+        sid = add_source(conn, f"https://pobb.in/{i}", "pob", "2026-01-12T00:00:00Z")
+        kb.add_claim(
+            conn, source_id=sid, league_id=lid, entity_type="build", entity_id=m,
+            quote="q", quote_verified=1.0, data={"pob": {"url": f"https://pobb.in/{i}"}},
+        )  # fmt: skip
+    row = next(r for r in compute_backtest(conn, lid) if r.name == "Stancey")
+    assert row.first_window == "week-1" and row.window_counts["week-1"] == 2  # reddit + 1 PoB
+    _claim(conn, lid, "build", m, "https://s/3", "2026-01-13T00:00:00Z", stance=" outdated ")
+    row = next(r for r in compute_backtest(conn, lid) if r.name == "Stancey")
+    assert row.window_counts["week-1"] == 2
