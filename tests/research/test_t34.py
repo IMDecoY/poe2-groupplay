@@ -301,7 +301,12 @@ def env(conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> Env:
 def test_role_queries_find_pobs_for_the_builds_ascendancy(env: Env) -> None:
     from poe2gp.research.pob import PobGemGroup
 
-    auras = (PobGemGroup(None, True, ("Discipline",)), PobGemGroup(None, True, ("Malice",)))
+    # F1-D2: an aurabot without a usable main skill needs >= 3 aura/banner gems
+    auras = (
+        PobGemGroup(None, True, ("Discipline",)),
+        PobGemGroup(None, True, ("Malice",)),
+        PobGemGroup(None, True, ("Warmth",)),
+    )
     base = _pob()
     url = env.add_pob("a", _pob(skill_groups=(*base.skill_groups, *auras)), listed=False)
     bid = env.build(role="aurabot")

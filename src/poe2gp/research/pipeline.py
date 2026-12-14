@@ -1026,6 +1026,9 @@ Return JSON matching the schema, one item per source page you actually read:
   party_size_min/max and pob_url = the Path of Building link exactly as written on the page),
   mechanics (party scaling, loot/rarity/quantity rules, aura/presence sharing: topic +
   statement). Leave the setup fields null/empty when the page does not state them.
+- main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse,
+  banner, culler, support) the defining aura/curse/banner/culling skill if the page names
+  one, else null - never a damage skill or a generic buff.
 - every item needs evidence_quote: copied VERBATIM from that page, one passage, <= 300 chars.
 - stance (builds, methods): what the document says about it in this patch: "recommends"
   (recommends/uses it now), "nerfed" (says it was nerfed, no longer works, is dead or
@@ -1077,6 +1080,9 @@ Return JSON matching the schema, one item per source page you actually read:
   party_size_min/max and pob_url = the Path of Building link exactly as written on the page),
   mechanics (party scaling, loot/rarity/quantity rules, aura/presence sharing: topic +
   statement). Leave the setup fields null/empty when the page does not state them.
+- main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse,
+  banner, culler, support) the defining aura/curse/banner/culling skill if the page names
+  one, else null - never a damage skill or a generic buff.
 - every item needs evidence_quote: copied VERBATIM from that page, one passage, <= 300 chars.
 - stance (builds, methods): what the document says about it in this patch: "recommends"
   (recommends/uses it now), "nerfed" (says it was nerfed, no longer works, is dead or

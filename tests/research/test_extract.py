@@ -49,6 +49,15 @@ def test_system_prompt_shape() -> None:
         assert needle in SYSTEM_PROMPT
 
 
+def test_main_skill_rule_for_support_builds() -> None:
+    from poe2gp.research.pipeline import _AGENT_PROMPT, _BACKTEST_PROMPT
+
+    for prompt in (SYSTEM_PROMPT, _AGENT_PROMPT, _BACKTEST_PROMPT):
+        assert "aura/curse/banner" in prompt
+        assert "never a damage skill" in prompt
+        assert "support builds" in prompt
+
+
 def test_system_prompt_has_stance() -> None:
     assert "stance" in SYSTEM_PROMPT
     for value in ("recommends", "nerfed", "outdated", "neutral"):
@@ -362,3 +371,32 @@ def test_pob_url_kept_only_when_verbatim_on_the_page() -> None:
     assert run("https://www.youtube.com/x") is None  # on the page, but not a PoB host
     assert run("https://pobb.in/abcdef", None) is None  # page unreadable: cannot verify
     assert run(None) is None
+
+
+def test_build_class_and_ascendancy_are_normalised() -> None:
+    from poe2gp.research.extract import process_extraction
+
+    quote = "Banner Bot: Mercenary/Warrior duo, very stable party clear."
+    ext = DocExtraction.model_validate(
+        {
+            "relevant": True,
+            "builds": [
+                {
+                    "name": "Banner Bot",
+                    "class_name": "Mercenary/Warrior",
+                    "ascendancy": "Mercenary/Warrior",
+                    "evidence_quote": quote,
+                }
+            ],
+        }
+    )
+    out = process_extraction(
+        ext,
+        norm_text=quote.lower(),
+        allowed_urls=[],
+        league_name="L",
+        other_leagues=[],
+    )
+    assert len(out) == 1
+    assert out[0].data["class_name"] == "Mercenary"
+    assert out[0].data["ascendancy"] is None  # class-only parts never match a PoB

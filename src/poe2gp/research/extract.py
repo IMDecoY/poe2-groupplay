@@ -11,6 +11,7 @@ from typing import Any, Literal, Protocol
 
 from poe2gp.links import pob_link
 from poe2gp.research import taxonomy
+from poe2gp.research.classes import normalize_class_fields
 from poe2gp.research.errors import ExtractionError
 from poe2gp.research.glossary import terms_in, to_english
 from poe2gp.research.mechanics import mechanic_names
@@ -59,15 +60,15 @@ RULES:
    party_evidence_quote: the verbatim passage (max 300 chars) showing that tie, else null.
 
 7. archetype (methods only): the canonical strategy the method is an instance of, exactly one
-   id from this list ("other" if none clearly fits; do not force it):
+   id from this list ("other" if none fits; do not force it; synonyms share one id):
 {ARCHETYPES}
-   Different names for the same strategy ("Rarity Bot Duo", "Temple Rarity Bot") share one id.
-   main_skill (builds): the carry's main damage skill, else null.
+   main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse,
+   banner, culler, support) the defining aura/curse/banner/culling skill if the document
+   names one, else null - never a damage skill or a generic buff.
 8. Setup details, only when the document states them (else null / empty list, never guess):
    builds: playstyle (one short sentence: how it plays), budget_tier ("low" = league-start or
-   cheap, "mid", "high" = expensive/endgame), party_size_min/max (1-6), pob_url (the Path of
-   Building link EXACTLY as written in the document, e.g. a pobb.in link), key_items (exact
-   in-game unique item names), key_skills (exact skill and support gem names).
+   cheap, "mid", "high" = expensive/endgame), party_size_min/max (1-6), pob_url (PoB link,
+   pobb.in/poe.ninja, as written), key_items (exact unique names), key_skills (exact gem names).
    methods: tablets, map_types, waystone_mods (exact in-game names, e.g. "Breach Precursor
    Tablet", "Vaal Temple", "Rarity of Items found"; one name per entry).
 
@@ -309,6 +310,10 @@ def process_extraction(
             if glossary:
                 _english_name_fields(data, glossary)
                 name = data.get("name") or data.get("topic") or name
+            if entity_type == "build":
+                data["class_name"], data["ascendancy"] = normalize_class_fields(
+                    data.get("class_name"), data.get("ascendancy")
+                )
             if not str(name).strip():
                 result.drop("empty_name")
                 continue

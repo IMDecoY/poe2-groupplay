@@ -202,10 +202,12 @@ def _parser() -> argparse.ArgumentParser:
 
     ec = sub.add_parser(
         "evidence-cleanup",
-        help="Back up the DB, classify skill origins, delete research PoB artefacts, rescore",
+        help="Back up the DB, classify skill origins, delete research PoB artefacts, "
+        "normalise class/ascendancy, rescore",
         description=(
             "Per league: classify build_skills origins (one time; later runs skip it unless "
-            "--reclassify), delete the research-PoB artefacts of unlocked builds and rescore. "
+            "--reclassify), delete the research-PoB artefacts of unlocked builds, normalise "
+            "their class/ascendancy values and rescore. "
             "Runs for ONE league (--league, default: the top league) unless --all-leagues."
         ),
     )
@@ -732,15 +734,17 @@ def _cmd_evidence_cleanup(
                 if not origins.skipped:
                     cleanup.mark_origins_done(conn, league_id)
                 reset = cleanup.reset_research_pobs(conn, league_id)
+                normalized = cleanup.normalize_build_classes(conn, league_id)
                 rescored = score.rescore_league(conn, league_id)
-                done.extend([origins, reset, rescored])
+                done.extend([origins, reset, normalized, rescored])
                 if args.dry_run:
                     raise _DryRun
         except _DryRun:
             pass
-        origins, reset, rescored = done
+        origins, reset, normalized, rescored = done
         _out(origins.render())
         _out(reset.render())
+        _out(normalized.render())
         _out(f"{rescored} entity/entities rescored" + (" (rolled back)" if args.dry_run else ""))
         if args.regear and not args.dry_run:
             failed |= not _regear_after_cleanup(conn, cfg, league_id, deps_factory, client_factory)

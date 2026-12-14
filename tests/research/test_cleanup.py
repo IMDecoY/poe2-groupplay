@@ -650,3 +650,51 @@ def test_cli_stance_backfill_interrupt_leaves_db_untouched(tmp_path: Path) -> No
         main(["stance-backfill"], settings=cfg, llm_factory=lambda s: Interrupted())
     assert c.execute("SELECT data_json FROM claims ORDER BY id").fetchall() == before
     c.close()
+
+
+# --- G2: class/ascendancy normalisation --------------------------------------------------
+
+
+def test_normalize_build_classes_fixes_unlocked_and_keeps_locked(
+    conn: sqlite3.Connection,
+) -> None:
+    lid = int(conn.execute("SELECT id FROM leagues WHERE slug = ?", (LEAGUE,)).fetchone()["id"])
+    b = _make_build(
+        conn, "Banner Bot", class_name="Mercenary/Warrior", ascendancy="Mercenary/Warrior"
+    )
+    locked = _make_build(conn, "Kept", locked=1, class_name="Monk/Huntress")
+    clean = _make_build(conn, "Clean", class_name="Witch", ascendancy="Lich")
+
+    result = cleanup.normalize_build_classes(conn, lid)
+    assert result.builds == 1
+    assert result.render() == "1 build(s) with class/ascendancy normalised"
+    row = conn.execute("SELECT class_name, ascendancy FROM builds WHERE id = ?", (b,)).fetchone()
+    assert (row["class_name"], row["ascendancy"]) == ("Mercenary", None)
+    # locked builds keep their combined values; clean rows are untouched
+    assert conn.execute("SELECT class_name FROM builds WHERE id = ?", (locked,)).fetchone()[0] == (
+        "Monk/Huntress"
+    )
+    assert conn.execute("SELECT class_name FROM builds WHERE id = ?", (clean,)).fetchone()[0] == (
+        "Witch"
+    )
+    # idempotent: a second run changes nothing
+    assert cleanup.normalize_build_classes(conn, lid).builds == 0
+
+
+def test_cli_evidence_cleanup_normalises_classes(
+    tmp_path: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    from poe2gp.cli import main
+
+    cfg, c, lid, b = _cli_world(tmp_path)
+    c.execute(
+        "UPDATE builds SET class_name = 'Mercenary/Warrior', ascendancy = 'Mercenary/Warrior' "
+        "WHERE id = ?",
+        (b,),
+    )
+    assert main(["evidence-cleanup"], settings=cfg) == 0
+    out = capsys.readouterr().out
+    assert "1 build(s) with class/ascendancy normalised" in out
+    row = c.execute("SELECT class_name, ascendancy FROM builds WHERE id = ?", (b,)).fetchone()
+    assert (row["class_name"], row["ascendancy"]) == ("Mercenary", None)
+    c.close()

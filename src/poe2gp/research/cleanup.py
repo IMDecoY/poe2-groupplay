@@ -20,14 +20,17 @@ from typing import Any, Protocol
 from pydantic import BaseModel
 
 from poe2gp import kb
+from poe2gp.research.classes import normalize_class_fields
 from poe2gp.research.schemas import STANCES, StanceName
 
 __all__ = [
     "ClassifyResult",
+    "NormalizeClassesResult",
     "StanceClassification",
     "apply_stances",
     "classify_stances",
     "mark_origins_done",
+    "normalize_build_classes",
     "origins_done",
     "CleanupCounts",
     "OriginsResult",
@@ -313,6 +316,44 @@ def reset_research_pobs(conn: sqlite3.Connection, league_id: int) -> ResetResult
     result = ResetResult(
         claims=claims, items=items, skills=skills, refs_cleared=refs, builds=len(builds)
     )
+    logger.info("league %d: %s", league_id, result.render())
+    return result
+
+
+# --- class/ascendancy normalisation (G2) ---------------------------------------------------
+
+
+@dataclass(frozen=True)
+class NormalizeClassesResult:
+    """How many of the league's unlocked builds got cleaner class/ascendancy values."""
+
+    builds: int = 0
+
+    def render(self) -> str:
+        return f"{self.builds} build(s) with class/ascendancy normalised"
+
+
+def normalize_build_classes(conn: sqlite3.Connection, league_id: int) -> NormalizeClassesResult:
+    """Apply `normalize_class_fields` to the class_name/ascendancy of unlocked builds (G2).
+
+    Idempotent: running it on already-clean rows changes nothing and counts them as
+    unchanged. Locked builds keep their values.
+    """
+    rows = conn.execute(
+        "SELECT id, class_name, ascendancy FROM builds "
+        "WHERE league_id = ? AND locked = 0 ORDER BY id",
+        (league_id,),
+    ).fetchall()
+    changed = 0
+    for row in rows:
+        new_class, new_asc = normalize_class_fields(row["class_name"], row["ascendancy"])
+        if new_class != row["class_name"] or new_asc != row["ascendancy"]:
+            conn.execute(
+                "UPDATE builds SET class_name = ?, ascendancy = ? WHERE id = ?",
+                (new_class, new_asc, row["id"]),
+            )
+            changed += 1
+    result = NormalizeClassesResult(builds=changed)
     logger.info("league %d: %s", league_id, result.render())
     return result
 

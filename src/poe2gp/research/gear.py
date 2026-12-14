@@ -44,15 +44,18 @@ STAGE = "gear"
 RECHECK_AFTER = timedelta(hours=24)
 MATCH_TARGET = 3  # stop looking for more PoBs of a build once this many matched
 POB_FETCHES_PER_BUILD = 5
+POB_FETCHES_MAX = 10  # adaptive cap: keep fetching past POB_FETCHES_PER_BUILD only until a match
 GUIDES_PER_BUILD = 1
 SEARCH_LIMIT = 10
 MAX_SKILLS_PER_BUILD = 12
 # Targeted pobb.in queries "<ascendancy> <role>" (T34): search keyword per build role.
 ROLE_KEYWORDS: dict[str, str] = {
     "aurabot": "aurabot",
+    "banner": "banner",
     "culler": "culler",
     "curse": "curse support",
     "carry": "carry",
+    "support": "support",
 }
 ROLE_QUERIES_MAX = 12  # per pass; further capped by the pass's fetch budget
 _VERSION = re.compile(r"(\d+)\.(\d+)")
@@ -200,8 +203,20 @@ CURSE_GEMS = frozenset(
     }
 )
 BANNER_GEMS = frozenset({"defiance banner", "dread banner", "war banner", "ezomyte standard"})
+GENERIC_SKILLS: dict[str, frozenset[str]] = {
+    "banner": BANNER_GEMS,
+    "banners": BANNER_GEMS,
+    "banner skills": BANNER_GEMS,
+}
+GENERIC_SEARCH_TERMS: dict[str, tuple[str, ...]] = {
+    "banner": ("War Banner", "Defiance Banner", "Dread Banner"),
+    "banners": ("War Banner", "Defiance Banner", "Dread Banner"),
+    "banner skills": ("War Banner", "Defiance Banner", "Dread Banner"),
+}
 CULL_GEM_PARTS = ("culling strike", "cull the weak")
 CULL_ITEMS_MIN = 2
+# Signal gems under their normalised names (usable_skill compares normalised)
+_NORMED_SIGNAL_GEMS = frozenset({_norm(g) for g in AURA_GEMS | CURSE_GEMS | BANNER_GEMS})
 
 
 def _role_signals(pob: PobBuild) -> dict[str, bool]:
@@ -217,6 +232,72 @@ def _role_signals(pob: PobBuild) -> dict[str, bool]:
         "culler": any(part in g for g in gems for part in CULL_GEM_PARTS)
         or rarity_items >= CULL_ITEMS_MIN,
     }
+
+
+SUPPORT_ROLES: frozenset[str] = frozenset({"aurabot", "curse", "banner", "culler", "support"})
+
+
+def usable_skill(role: str | None, main: str | None) -> str | None:
+    """Return `main` if it is usable for a support-role build, else None.
+
+    For support roles (aurabot/curse/banner/culler/support): keep `main` only when
+    _norm(main) is in AURA_GEMS|CURSE_GEMS|BANNER_GEMS, contains a CULL_GEM_PARTS part,
+    or is a GENERIC_SKILLS key. For other roles: return main unchanged.
+    """
+    role = (role or "").strip().lower()
+    if role not in SUPPORT_ROLES:
+        return main
+    if main is None:
+        return None
+    n = _norm(main)
+    if n in _NORMED_SIGNAL_GEMS:
+        return main
+    if any(part in n for part in CULL_GEM_PARTS):
+        return main
+    if n in GENERIC_SKILLS:
+        return main
+    return None
+
+
+# Blasphemy is a support-enabler, not a defining aura/curse: it never counts toward the
+# strong aurabot (>= 3) or strong curse (>= 2) threshold.
+_STRONG_AURAS = (AURA_GEMS | BANNER_GEMS) - {"blasphemy"}
+_STRONG_CURSES = CURSE_GEMS - {"blasphemy"}
+
+
+def _strong_role_signal(role: str | None, pob: PobBuild) -> bool:
+    """True when the PoB carries a STRONG signal for the role (F1-D2).
+
+    aurabot: >= 3 aura/banner gems (Blasphemy excluded); curse: >= 2 curse gems (Blasphemy
+    excluded); banner: >= 2 banner gems; culler: cull gem AND >= 2 rarity items; support:
+    any of the above.
+    """
+    role = (role or "").strip().lower()
+    if role not in SUPPORT_ROLES:
+        return True
+    gems = {g.lower() for g in pob.gem_names()}
+    rarity_items = sum(
+        1 for it in pob.items if any("rarity of items" in m.lower() for m in it.explicits)
+    )
+    if role == "aurabot":
+        return len(gems & _STRONG_AURAS) >= 3
+    if role == "curse":
+        return len(gems & _STRONG_CURSES) >= 2
+    if role == "banner":
+        return len(gems & BANNER_GEMS) >= 2
+    if role == "culler":
+        has_cull_gem = any(part in g for g in gems for part in CULL_GEM_PARTS)
+        return has_cull_gem and rarity_items >= CULL_ITEMS_MIN
+    # support: any of the above
+    return (
+        len(gems & _STRONG_AURAS) >= 3
+        or len(gems & _STRONG_CURSES) >= 2
+        or len(gems & BANNER_GEMS) >= 2
+        or (
+            any(part in g for g in gems for part in CULL_GEM_PARTS)
+            and rarity_items >= CULL_ITEMS_MIN
+        )
+    )
 
 
 def _role_mismatch(role: str | None, pob: PobBuild) -> str | None:
@@ -252,13 +333,31 @@ def match_pob(
             return False, f"class {pob.class_name!r} != {build['class_name']!r}", False
     else:
         return False, "build has neither ascendancy nor class", False
-    if not main_skill:
+    role = (build.get("role") or "").strip().lower()
+    skill = usable_skill(role, main_skill)
+    if skill is None and role in SUPPORT_ROLES:
+        # Support role with no usable skill: skip the skill check but require strong role signal
+        if not _strong_role_signal(role, pob):
+            return False, f"role {role!r} but the PoB has no strong {role} signal", False
+    elif skill is None:
+        # Non-support role with no usable skill
         return False, "no text-sourced main skill", False
-    if _norm(main_skill) not in {_norm(g) for g in pob.gem_names()}:
-        return False, f"main skill {main_skill!r} not in the PoB's gems", False
-    role_reason = _role_mismatch(build.get("role"), pob)
-    if role_reason:
-        return False, role_reason, False
+    else:
+        pob_gems = {_norm(g) for g in pob.gem_names()}
+        generic = GENERIC_SKILLS.get(_norm(skill))
+        if generic is not None:
+            if not (pob_gems & generic):
+                return (
+                    False,
+                    f"main skill {skill!r} (any of: {', '.join(sorted(generic))}) "
+                    "not in the PoB's gems",
+                    False,
+                )
+        elif _norm(skill) not in pob_gems:
+            return False, f"main skill {skill!r} not in the PoB's gems", False
+        role_reason = _role_mismatch(build.get("role"), pob)
+        if role_reason:
+            return False, role_reason, False
     want, have = major_minor(league_patch), major_minor(pob.game_version)
     if want is not None and have is not None and want != have:
         return False, f"game version {pob.game_version} != league patch {league_patch}", False
@@ -323,8 +422,14 @@ class _GearPass:
             f"patch {self.league['patch'] or 'unknown'})",
         )
         try:
-            # builds without a text main skill are skipped by _build: no role searches for them
-            self._role_search([b for b in builds if main_skill_of(self.conn, b["id"])])
+            # builds without a text main skill are skipped by _build (except support roles,
+            # which search by role keyword and need strong PoB signals to match)
+            def _has_main_or_support(b: dict[str, Any]) -> bool:
+                return bool(main_skill_of(self.conn, b["id"])) or (
+                    (b.get("role") or "").strip().lower() in SUPPORT_ROLES
+                )
+
+            self._role_search([b for b in builds if _has_main_or_support(b)])
             for build in builds:
                 run.check_cancel()
                 run.heartbeat()
@@ -386,13 +491,19 @@ class _GearPass:
         run = self.run
         self.summary.builds += 1
         main = main_skill_of(self.conn, build["id"])
-        if main is None:  # no text-sourced main skill: no PoB can match (spec D3), don't search
+        role = (build.get("role") or "").strip().lower()
+        skill = usable_skill(role, main)
+        if skill is None and role not in SUPPORT_ROLES:
+            # Non-support role with no text-sourced main skill: no PoB can match (spec D3)
             run.event(STAGE, f"{build['name']}: no text-sourced main skill, skipped")
             self._mark_checked(build["id"], False)
             return
+        # For support roles with skill None we proceed (match_pob will check strong signals);
+        # _search then queries by role keyword instead of the unusable damage skill
+        main_for_match = skill
         links = self._stored_links(build)
         guide_urls: list[str] = []
-        self._search(build, main, links, guide_urls)
+        self._search(build, main_for_match, links, guide_urls)
         links.extend(self._role_links_for(build))
         interrupted = False
         matched: list[_Matched] = []
@@ -401,14 +512,19 @@ class _GearPass:
                 links.extend(self._guide(url))
             fetched = 0
             for link in dict.fromkeys(links):
-                if len(matched) >= MATCH_TARGET or fetched >= POB_FETCHES_PER_BUILD:
+                if len(matched) >= MATCH_TARGET or fetched >= POB_FETCHES_MAX:
+                    break
+                # adaptive cap: past POB_FETCHES_PER_BUILD only while nothing has matched yet
+                if matched and fetched >= POB_FETCHES_PER_BUILD:
                     break
                 known = link in self._pobs
                 pob = self._pob(link)
                 fetched += 0 if known else 1
                 if pob is None or pob.build is None:
                     continue
-                ok, reason, unverified = match_pob(build, main, pob.build, self.league["patch"])
+                ok, reason, unverified = match_pob(
+                    build, main_for_match, pob.build, self.league["patch"]
+                )
                 if not ok:
                     run.event(STAGE, f"{build['name']}: {link} skipped ({reason})")
                     continue
@@ -450,24 +566,56 @@ class _GearPass:
         source = self.run.deps.search.get(plan_mod.GENERAL)
         if source is None:
             return
-        parts = [p for p in (build["ascendancy"] or build["class_name"], main) if p]
+        asc_or_class = build["ascendancy"] or build["class_name"] or ""
+        role = (build.get("role") or "").strip().lower()
+        if main is None and role in SUPPORT_ROLES:
+            # Support build with no usable skill: search by role keyword (F1-D3)
+            pobb_queries = [f"site:pobb.in {asc_or_class} {ROLE_KEYWORDS.get(role, role)}"]
+        else:
+            parts = [p for p in (asc_or_class, main) if p]
+            key = _norm(main) if main else ""
+            if key in GENERIC_SEARCH_TERMS:
+                pobb_queries = [
+                    f"site:pobb.in {asc_or_class} {t}".replace("  ", " ")
+                    for t in GENERIC_SEARCH_TERMS[key]
+                ]
+            else:
+                pobb_queries = [f"site:pobb.in {' '.join(parts)}"]
+        # maxroll query: use role keyword for support-role builds without a skill
+        if main is None and role in SUPPORT_ROLES:
+            maxroll_query = (
+                f"site:maxroll.gg poe2 build guide {asc_or_class} {ROLE_KEYWORDS.get(role, role)}"
+            )
+        else:
+            parts_for_maxroll = [p for p in (asc_or_class, main) if p]
+            maxroll_query = (
+                f"site:maxroll.gg poe2 build guide {' '.join(reversed(parts_for_maxroll))}"
+            )
         queries = [
-            f"site:pobb.in {' '.join(parts)}",
-            f"site:maxroll.gg poe2 build guide {' '.join(reversed(parts))}",
+            *pobb_queries,
+            maxroll_query,
         ]
+        # Recent PoBs first: search engines rank old popular PoBs first, so each pobb.in query
+        # also runs with a time range ("month" for a current league, else "year") and its links
+        # are collected before the unfiltered ones. The maxroll query stays unfiltered.
+        time_range = "month" if self.league["status"] == "current" else "year"
         for query in queries:
             self.run.check_cancel()
-            self.summary.queries += 1
-            try:
-                hits: list[SearchResult] = source.search(query, limit=SEARCH_LIMIT)
-            except Exception as exc:  # noqa: BLE001 - one dead search must not end the stage
-                self.run.error(STAGE, f"search {query!r} failed: {type(exc).__name__}: {exc}")
-                continue
-            for hit in hits:
-                found = pobb_links(hit.url) + pobb_links(hit.snippet or "")
-                links.extend(found)
-                if _is_maxroll_guide(hit.url):
-                    guide_urls.append(canonical_url(hit.url))
+            ranges = [None] if not query.startswith("site:pobb.in") else [time_range, None]
+            for tr in ranges:
+                self.summary.queries += 1
+                try:
+                    hits: list[SearchResult] = source.search(
+                        query, limit=SEARCH_LIMIT, time_range=tr
+                    )
+                except Exception as exc:  # noqa: BLE001 - one dead search must not end the stage
+                    self.run.error(STAGE, f"search {query!r} failed: {type(exc).__name__}: {exc}")
+                    continue
+                for hit in hits:
+                    found = pobb_links(hit.url) + pobb_links(hit.snippet or "")
+                    links.extend(found)
+                    if _is_maxroll_guide(hit.url):
+                        guide_urls.append(canonical_url(hit.url))
         links[:] = list(dict.fromkeys(links))
         guide_urls[:] = list(dict.fromkeys(guide_urls))
 

@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from collections.abc import Callable
 from dataclasses import replace
 from pathlib import Path
 
@@ -16,6 +17,7 @@ from poe2gp.research.pob import PobBuild, PobGemGroup, PobItem
 from poe2gp.research.schemas import DocExtraction
 
 from .helpers import (
+    LEGACY,
     NOW,
     FakeFetcher,
     FakeLlm,
@@ -72,8 +74,24 @@ def _page(tag: str, title: str = TITLE) -> tuple[str, object]:
     return _url(tag), make_doc(_url(tag), text, kind="pob", title=title)
 
 
+class _RecentSearch(FakeSearch):
+    """Records every (query, time_range) call; results per time range can be overridden."""
+
+    def __init__(self, results: list | None = None, by_range: dict | None = None) -> None:
+        super().__init__(results)
+        self.calls: list[tuple[str, str | None]] = []
+        self.by_range: dict = by_range or {}
+
+    def search(self, query: str, *, limit: int = 10, time_range: str | None = None) -> list:
+        self.queries.append(query)
+        self.calls.append((query, time_range))
+        results = self.by_range.get(time_range, self.results)
+        return list(results[:limit])
+
+
 class Env:
     def __init__(self, conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.search_factory: Callable[[list], FakeSearch] = FakeSearch
         self.conn = conn
         self.lid = league_id(conn)
         conn.execute("UPDATE leagues SET patch = '0.2' WHERE id = ?", (self.lid,))
@@ -109,7 +127,7 @@ class Env:
         return bid
 
     def run(self, build_ids=None, *, llm=None, **settings_kw):
-        self.search = FakeSearch(self.hits)
+        self.search = self.search_factory(self.hits)
         self.fetcher = FakeFetcher(self.docs)  # type: ignore[arg-type]
         deps = make_deps({"searxng-general": self.search}, self.fetcher, llm)
         return enrich_builds(self.conn, deps, settings(**settings_kw), self.lid, build_ids, now=NOW)
@@ -266,6 +284,31 @@ def test_match_pob_rules() -> None:
     assert match_pob(build, None, _pob(game_version="0.3.0"), "0.2")[0] is False
 
 
+def _banner_pob(**kw: object) -> PobBuild:
+    return _pob(
+        class_name="Mercenary",
+        ascendancy="Tactician",
+        skill_groups=(PobGemGroup("Weapon 1", True, ("War Banner",)),),
+        **kw,  # type: ignore[arg-type]
+    )
+
+
+def test_match_pob_generic_skill_names() -> None:
+    tactician = {"ascendancy": "Tactician", "class_name": "Mercenary"}
+    pob = _banner_pob()
+    for name in ("Banners", "banner", "Banner Skills"):
+        assert match_pob(tactician, name, pob, "0.2") == (True, "ok", False)
+    no_banner = _pob(class_name="Mercenary", ascendancy="Tactician")
+    ok, reason, _ = match_pob(tactician, "Banners", no_banner, "0.2")
+    assert ok is False and "main skill 'Banners'" in reason
+    assert match_pob(tactician, "Banners", pob, None)[2] is True  # unknown version flagged
+    assert match_pob(tactician, "Whirling Slash", pob, "0.2") == (
+        False,
+        "main skill 'Whirling Slash' not in the PoB's gems",
+        False,
+    )
+
+
 def test_fetch_budget_stops_cleanly(env: Env) -> None:
     for tag in "abc":
         env.add_pob(tag, _pob(_item("Headhunter")))
@@ -320,10 +363,103 @@ def test_links_from_stored_source_texts(env: Env) -> None:
 def test_queries_skip_unknown_parts(env: Env) -> None:
     env.build(ascendancy=None, class_name="Huntress")
     env.run()
-    assert env.search.queries == [
+    assert list(dict.fromkeys(env.search.queries)) == [
         "site:pobb.in Huntress Whirling Slash",
         "site:maxroll.gg poe2 build guide Whirling Slash Huntress",
     ]
+
+
+def _pobb_queries(env: Env) -> list[str]:
+    """The distinct pobb.in queries issued by _search, ignoring the role-keyword queries.
+    Each pobb query runs twice (time-ranged, then unfiltered), so dedupe the call log."""
+    found = (q for q in env.search.queries if q.startswith("site:pobb.in") and " poe2" not in q)
+    return list(dict.fromkeys(found))
+
+
+def test_generic_main_skill_searches_each_gem(env: Env) -> None:
+    bid = env.build(ascendancy="Tactician", class_name="Marauder")
+    env.conn.execute("DELETE FROM build_skills WHERE build_id = ?", (bid,))
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Banners"}])
+    env.run([bid])
+    assert _pobb_queries(env) == [
+        "site:pobb.in Tactician War Banner",
+        "site:pobb.in Tactician Defiance Banner",
+        "site:pobb.in Tactician Dread Banner",
+    ]
+    assert "site:pobb.in Tactician Banners" not in env.search.queries
+
+
+def test_non_generic_main_skill_keeps_single_query(env: Env) -> None:
+    bid = env.build(ascendancy="Tactician", class_name="Marauder")
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Whirling Slash"}])
+    env.run([bid])
+    assert _pobb_queries(env) == ["site:pobb.in Tactician Whirling Slash"]
+
+
+def test_pobb_queries_search_recent_first(env: Env) -> None:
+    env.search_factory = lambda hits: _RecentSearch(hits)
+    env.build(ascendancy="Tactician", class_name="Marauder")
+    env.run()
+    pobb = _pobb_queries(env)
+    assert pobb  # sanity: the search ran
+    for q in pobb:
+        idx = [i for i, (qq, _) in enumerate(env.search.calls) if qq == q]
+        assert len(idx) == 2  # once time-ranged, once unfiltered
+        assert env.search.calls[idx[0]][1] == "month"  # current league
+        assert env.search.calls[idx[1]][1] is None
+    assert [tr for qq, tr in env.search.calls if qq.startswith("site:maxroll")] == [None]
+
+
+def test_legacy_league_searches_with_year_range(env: Env) -> None:
+    env.lid = league_id(env.conn, LEGACY)
+    env.search_factory = lambda hits: _RecentSearch(hits)
+    env.build()
+    env.run()
+    assert {tr for _, tr in env.search.calls if tr is not None} == {"year"}
+
+
+def test_recent_pobs_are_fetched_first(env: Env) -> None:
+    old_url = env.add_pob("o", _pob())
+    new_url = env.add_pob("n", _pob(), listed=False)
+    recent = [make_result(new_url, TITLE)]
+    env.search_factory = lambda hits: _RecentSearch(hits, {"month": recent})
+    env.build()
+    env.run()
+    assert env.fetcher.fetched[0] == new_url  # the time-ranged hit comes before the old one
+    assert old_url in env.fetcher.fetched
+
+
+def test_fetch_cap_extends_while_nothing_matched(env: Env) -> None:
+    for tag in "abcdef":  # six version mismatches against the league patch 0.2
+        env.add_pob(tag, _pob(game_version="0.4"))
+    last = env.add_pob("g", _pob())
+    bid = env.build()
+    s = env.run([bid])
+    assert s.pobs_matched == 1
+    assert len(env.fetcher.fetched) == 7  # past POB_FETCHES_PER_BUILD, within POB_FETCHES_MAX
+    assert env.fetcher.fetched[-1] == last
+
+
+def test_first_match_stops_fetching_at_five(env: Env) -> None:
+    env.add_pob("a", _pob())  # matches
+    for tag in "bcde":
+        env.add_pob(tag, _pob(game_version="0.4"))
+    extra = env.add_pob("f", _pob())
+    bid = env.build()
+    s = env.run([bid])
+    assert s.pobs_matched == 1
+    assert len(env.fetcher.fetched) == 5  # a match was found: the old cap applies again
+    assert extra not in env.fetcher.fetched
+
+
+def test_nothing_matching_caps_fetches_at_ten(env: Env) -> None:
+    for tag in "abcdefghijkl":  # twelve version mismatches
+        env.add_pob(tag, _pob(game_version="0.4"))
+    env.build()
+    s = env.run()
+    assert s.pobs_matched == 0
+    assert len(env.fetcher.fetched) == gear.POB_FETCHES_MAX == 10
+    assert not s.budget_exhausted  # the pass budget (40) is not what stopped it
 
 
 def test_candidates_order_limit_and_recheck_window(env: Env) -> None:
@@ -662,18 +798,24 @@ AURAS2 = (_group("Hatred"), _group("Discipline"))
     [
         ("aurabot", (_group("Comet", "Fortify"),), (), False),  # DPS PoB vs aurabot
         ("aurabot", (_group("Comet"), _group("Discipline")), (), False),  # one aura only
-        ("aurabot", (_group("Comet"), *AURAS2[1:], _group("Malice")), (), True),
-        ("aurabot", (_group("Comet"), _group("War Banner"), _group("Malice")), (), True),
+        ("aurabot", (_group("Comet"), *AURAS2[1:], _group("Malice"), _group("Warmth")), (), True),
+        (
+            "aurabot",
+            (_group("Comet"), _group("War Banner"), _group("Malice"), _group("Discipline")),
+            (),
+            True,
+        ),
         ("curse", (_group("Comet"),), (), False),
-        ("curse", (_group("Comet"), _group("Temporal Chains")), (), True),
-        ("banner", (_group("Comet"), _group("Dread Banner")), (), True),
+        ("curse", (_group("Comet"), _group("Temporal Chains"), _group("Despair")), (), True),
+        ("banner", (_group("Comet"), _group("Dread Banner"), _group("War Banner")), (), True),
         ("banner", (_group("Comet"),), (), False),
         ("culler", (_group("Comet"),), (), False),
-        ("culler", (_group("Comet"), _group("Culling Strike")), (), True),
-        ("culler", (_group("Comet"),), ("Rarity A", "Rarity B"), True),  # 2 rarity items
+        ("culler", (_group("Comet"), _group("Culling Strike")), ("Rarity A", "Rarity B"), True),
         ("culler", (_group("Comet"),), ("Rarity A",), False),
+        # rarity items only, no cull gem, unusable skill -> False (F1-D2: cull gem AND rarity)
+        ("culler", (_group("Comet"),), ("Rarity A", "Rarity B"), False),
         ("support", (_group("Comet"),), (), False),
-        ("support", (_group("Comet"), _group("Vulnerability")), (), True),
+        ("support", (_group("Comet"), _group("Vulnerability"), _group("Despair")), (), True),
         ("carry", (_group("Comet"),), (), True),
         (None, (_group("Comet"),), (), True),
     ],
@@ -694,6 +836,135 @@ def test_role_ignores_disabled_groups() -> None:
     pob = _pob(skill_groups=(_group("Comet"), PobGemGroup(None, False, ("Temporal Chains",))))
     build = {"ascendancy": "Ritualist", "role": "curse"}
     assert match_pob(build, "Comet", pob, "0.2")[0] is False
+
+
+@pytest.mark.parametrize(
+    ("role", "main", "groups", "ok"),
+    [
+        # Normal path: usable signal skill -> D4 thresholds apply (skill must be in PoB)
+        ("aurabot", "Discipline", (_group("Discipline"), _group("Malice")), True),
+        ("aurabot", "Discipline", (_group("Discipline"),), False),  # 1 aura only
+        ("banner", "War Banner", (_group("War Banner"),), True),
+        ("culler", "Culling Strike", (_group("Culling Strike"),), True),
+        ("support", "Vulnerability", (_group("Vulnerability"),), True),
+    ],
+)
+def test_role_signals_with_usable_skill(role, main, groups, ok) -> None:
+    pob = _pob(skill_groups=groups)
+    build = {"ascendancy": "Ritualist", "role": role}
+    matched, reason, _ = match_pob(build, main, pob, "0.2")
+    assert matched is ok, reason
+
+
+# --- F1a: support builds whose text skill is not a role signal -------------------------------
+
+_RITUALIST = {"ascendancy": "Ritualist", "class_name": "Huntress"}
+
+
+def test_support_unusable_main_skill_strong_signal() -> None:
+    """(a) aurabot whose text skill is the damage skill 'Rake': Rake PoBs rejected, the
+    3-aura control PoB (no Rake) accepted via the strong signal."""
+    build = {**_RITUALIST, "role": "aurabot"}
+    # 'Rake' is not usable for an aurabot -> strong signal path (>= 3 aura/banner gems)
+    rake_pob = _pob(
+        skill_groups=(_group("Rake"), _group("Discipline")), main_skill="Rake"
+    )  # fmt: skip
+    assert match_pob(build, "Rake", rake_pob, "0.2")[0] is False  # 1 aura only
+    control = _pob(
+        skill_groups=(
+            _group("Discipline"),
+            _group("Malice"),
+            _group("Purity of Fire"),
+        ),
+        main_skill="Rake",
+    )  # fmt: skip
+    assert match_pob(build, "Rake", control, "0.2")[0] is True
+
+
+def test_culler_unusable_main_skill() -> None:
+    """(b) culler whose text skill is 'Convalescence': cull gem + 2 rarity items accepted,
+    cull gem alone rejected."""
+    build = {**_RITUALIST, "role": "culler"}
+    rarity_items = tuple(
+        replace(_item(n), explicits=("18% increased Rarity of Items found",))
+        for n in ("Rarity A", "Rarity B")
+    )
+    rarity = rarity_items
+    with_cull = _pob(*rarity, skill_groups=(_group("Culling Strike"),), main_skill="Convalescence")
+    assert match_pob(build, "Convalescence", with_cull, "0.2")[0] is True
+    only_cull = _pob(skill_groups=(_group("Culling Strike"),), main_skill="Convalescence")
+    assert match_pob(build, "Convalescence", only_cull, "0.2")[0] is False
+
+
+def test_curse_build_without_skill() -> None:
+    """(c) curse build with no skills at all: 1 curse rejected, 2 curses accepted."""
+    build = {**_RITUALIST, "role": "curse"}
+    one = _pob(skill_groups=(_group("Despair"),), main_skill=None)
+    assert match_pob(build, None, one, "0.2")[0] is False
+    two = _pob(
+        skill_groups=(_group("Despair"), _group("Temporal Chains")), main_skill=None
+    )  # fmt: skip
+    assert match_pob(build, None, two, "0.2")[0] is True
+
+
+def test_blasphemy_not_a_strong_signal() -> None:
+    """Blasphemy never counts toward the strong curse (>= 2) or aurabot (>= 3) threshold."""
+    curse_build = {**_RITUALIST, "role": "curse"}
+    # (Blasphemy, Despair) = 1 real curse -> rejected
+    one_real = _pob(skill_groups=(_group("Comet"), _group("Blasphemy", "Despair")), main_skill=None)
+    assert match_pob(curse_build, None, one_real, "0.2")[0] is False
+    # (Blasphemy, Despair) + (Temporal Chains) = 2 real curses -> accepted
+    two_real = _pob(
+        skill_groups=(_group("Blasphemy", "Despair"), _group("Temporal Chains")), main_skill=None
+    )  # fmt: skip
+    assert match_pob(curse_build, None, two_real, "0.2")[0] is True
+    # aurabot: Blasphemy + Discipline + Malice = 2 real auras -> rejected
+    aurabot_build = {**_RITUALIST, "role": "aurabot"}
+    two_auras = _pob(
+        skill_groups=(_group("Blasphemy"), _group("Discipline"), _group("Malice")), main_skill=None
+    )  # fmt: skip
+    assert match_pob(aurabot_build, None, two_auras, "0.2")[0] is False
+
+
+def test_usable_skill_alchemists_boon() -> None:
+    """usable_skill matches normalised gem names: Alchemist's Boon is a usable aura skill."""
+    from poe2gp.research.gear import usable_skill
+
+    assert usable_skill("aurabot", "Alchemist's Boon") == "Alchemist's Boon"
+    assert usable_skill("aurabot", "alchemist's  boon") == "alchemist's  boon"
+
+
+def test_support_with_signal_skill_uses_normal_signals() -> None:
+    """A usable signal skill (a curse) keeps the D4 thresholds: the skill must be in the PoB,
+    then one curse is enough; without that skill in the PoB it is rejected."""
+    build = {**_RITUALIST, "role": "curse"}
+    has = _pob(skill_groups=(_group("Despair"),), main_skill=None)
+    assert match_pob(build, "Despair", has, "0.2")[0] is True
+    other = _pob(skill_groups=(_group("Temporal Chains"), _group("Enfeeble")), main_skill=None)
+    assert match_pob(build, "Despair", other, "0.2")[0] is False
+
+
+def test_carry_without_main_skill_still_rejected() -> None:
+    """(d) A1 unchanged: a carry build without a main skill rejects every PoB."""
+    assert match_pob({**_RITUALIST, "role": "carry"}, None, _pob(), "0.2") == (
+        False,
+        "no text-sourced main skill",
+        False,
+    )
+
+
+def test_aurabot_rake_build_searches_by_role(env: Env) -> None:
+    """(e) the aurabot 'Rake' build searches 'site:pobb.in Ritualist aurabot', not '... Rake'."""
+    env.add_pob("a", _pob(main_skill="Rake", skill_groups=(_group("Rake"),)))
+    bid = kb.create_build(
+        env.conn, env.lid, name="Ritualist Aura Bot", class_name="Huntress",
+        ascendancy="Ritualist", role="aurabot", confidence=0.7, status="active",
+    )  # fmt: skip
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Rake"}])
+    env.run()
+    pobb_qs = _pobb_queries(env)
+    assert "site:pobb.in Ritualist aurabot" in pobb_qs
+    assert "site:pobb.in Ritualist Rake" not in pobb_qs
 
 
 def test_replay_gemling_tank_no_main_skill(env: Env) -> None:
@@ -749,7 +1020,13 @@ def test_replay_chronomancer_aurabot(env: Env) -> None:
     env.add_pob("b", chrono(_group("Spark"), _group("Comet"), item="Dps Two"))
     env.add_pob(
         "c",
-        chrono(_group("Comet"), _group("Discipline"), _group("Malice"), item="Aura Cloak"),
+        chrono(
+            _group("Comet"),
+            _group("Discipline"),
+            _group("Malice"),
+            _group("Warmth"),
+            item="Aura Cloak",
+        ),
     )
     bid = kb.create_build(
         env.conn, env.lid, name="Chronomancer Aurabot", class_name="Sorceress",
@@ -760,6 +1037,6 @@ def test_replay_chronomancer_aurabot(env: Env) -> None:
     assert s.pobs_seen == 3 and s.pobs_matched == 1
     assert set(_items(env.conn, bid)) == {"Aura Cloak"}  # nothing from the DPS PoBs
     skills = _skills(env.conn, bid)
-    assert skills == {"Comet": "text", "Discipline": "pob", "Malice": "pob"}
+    assert skills == {"Comet": "text", "Discipline": "pob", "Malice": "pob", "Warmth": "pob"}
     assert "Spark" not in skills
     assert kb.get_build(env.conn, bid)["pob_count"] == 1
