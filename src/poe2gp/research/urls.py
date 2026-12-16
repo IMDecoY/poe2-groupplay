@@ -158,6 +158,8 @@ def classify_kind(url: str) -> str:
         return "forum"
     if _host_matches(host, "caimogu.cc") and (parts.path or "").startswith("/post/"):
         return "forum"  # 踩蘑菇 community posts
+    if _host_matches(host, "devilcatpoe.com") and (parts.path or "").startswith("/builds/"):
+        return "guide"  # DevilCat (zh-TW) build pages
     if host in ("www.iyingdi.com", "iyingdi.com") and (parts.path or "").startswith("/tz/post/"):
         return "forum"  # 旅法师营地 posts
     if host == "mob.iyingdi.com" and (parts.path or "").startswith("/post/"):

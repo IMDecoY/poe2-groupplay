@@ -314,7 +314,7 @@ def test_role_queries_find_pobs_for_the_builds_ascendancy(env: Env) -> None:
     deps = make_deps({GENERAL: search}, FakeFetcher(env.docs), None)  # type: ignore[arg-type]
     s = enrich_builds(env.conn, deps, settings(), env.lid, None, now=NOW)
     assert "site:pobb.in Ritualist aurabot poe2" in search.queries
-    for role in ("culler", "curse support", "carry"):
+    for role in ("culler", "curse bot", "carry"):
         assert f"site:pobb.in Ritualist {role} poe2" in search.queries
     assert s.pobs_matched == 1 and kb.get_build(env.conn, bid)["pob_url"] == url
     assert (

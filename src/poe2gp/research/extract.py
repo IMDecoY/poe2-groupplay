@@ -62,7 +62,7 @@ RULES:
 7. archetype (methods only): the canonical strategy the method is an instance of, exactly one
    id from this list ("other" if none fits; do not force it; synonyms share one id):
 {ARCHETYPES}
-   main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse,
+   main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse bot,
    banner, culler, support) the defining aura/curse/banner/culling skill if the document
    names one, else null - never a damage skill or a generic buff.
 8. Setup details, only when the document states them (else null / empty list, never guess):
@@ -71,11 +71,11 @@ RULES:
    pobb.in/poe.ninja, as written), key_items (exact unique names), key_skills (exact gem names).
    methods: tablets, map_types, waystone_mods (exact in-game names, e.g. "Breach Precursor
    Tablet", "Vaal Temple", "Rarity of Items found"; one name per entry).
-
 9. methods[].mechanics: ONLY names from: {MECHANICS}. Sentences -> key_facts (max 8, <=200 chars).
 10. SKIP joke, meme, challenge or "for fun" compositions; they are not real farming strategies.
 11. stance (builds, methods): recommends (recommends/uses it now), nerfed (nerfed, dead or gone),
-    outdated (about an older patch or calls itself outdated), neutral (otherwise).
+    outdated (the text itself says outdated/replaced/no longer applies; a guide from an earlier
+    patch without that is judged by what it says, usually "recommends"), neutral (otherwise).
 Reply with ONE JSON object and nothing else:
 {"relevant": true, "league_or_patch": null,
  "methods": [{"name": "", "archetype": "other", "aliases": [], "mechanics": [], "key_facts": [],

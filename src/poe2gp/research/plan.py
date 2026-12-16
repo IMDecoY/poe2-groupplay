@@ -27,8 +27,14 @@ CHINESE = "chinese"
 TEMPLATES: tuple[str, ...] = (
     "group play farming",
     "party farm strategy",
+    "curse bot",
     "aura bot",
     "rarity culler",
+    "cursebot",
+    "curse support Blasphemy",
+    "Whispers of Doom curse",
+    "aura stacker",
+    "banner support",
     "6 man party",
     "duo farm",
     "best group farm",
@@ -65,6 +71,7 @@ FORUM_TARGETS: tuple[tuple[str, str], ...] = (
     ("pathofexile.com/forum/view-forum", "builds support aurabot"),
     ("pathofexile.com/forum/view-thread", "party farming guide"),
     ("pathofexile.com/forum/view-thread", "aurabot culler build"),
+    ("pathofexile.com/forum/view-thread", "curse bot Blasphemy build"),
     ("pathofexile.com/forum/view-thread", "6 man party carry"),
     ("pathofexile.com/forum/view-thread", "group play loot rarity"),
 )
@@ -72,6 +79,10 @@ VIDEO_TOPICS: tuple[str, ...] = (
     "party farming guide",
     "6 man party",
     "aurabot",
+    "curse bot",
+    "cursebot",
+    "aura stacker",
+    "banner support",
     "rarity culler support",
     "duo farm",
     "carry juiced maps",
@@ -82,11 +93,24 @@ PATCH_TOPICS: tuple[str, ...] = (
     "group play farming",
     "party farm",
     "aurabot",
+    "curse bot",
+    "aura stacker",
     "rarity culler",
     "duo farm",
 )
-REDDIT_TERMS: tuple[str, ...] = ("party", "group play", "aurabot", "culler", "duo", "6 man")
+REDDIT_TERMS: tuple[str, ...] = (
+    "party",
+    "group play",
+    "aurabot",
+    "curse bot",
+    "culler",
+    "duo",
+    "6 man",
+)
+# Support/curse topics first: a capped run only reaches the head of the chinese family.
 CN_TOPICS: tuple[str, ...] = (
+    "诅咒辅助 亵渎 组队",
+    "光环辅助 光环堆叠",
     "组队 刷图 攻略",
     "组队 MF 辅助 BD",
     "多人 组队 收益",
@@ -96,6 +120,47 @@ CN_TOPICS: tuple[str, ...] = (
 )
 # caimogu.cc (踩蘑菇) carries long server-rendered build/farm guides for the China realm
 CN_SITES: tuple[str, ...] = ("bilibili.com", "tieba.baidu.com", "caimogu.cc")
+# Traditional-Chinese (TW) topics; 流亡黯道 is the PoE name there. A topic that already
+# starts with the game name is used as-is, the others are prefixed with it.
+CN_TW_TOPICS: tuple[str, ...] = (
+    "詛咒輔助 褻瀆 組隊",
+    "光環輔助 組隊",
+    "流亡黯道2 輔助 組隊",
+)
+# forum.gamer.com.tw (Bahamut) is the TW forum; searched with the Traditional topics only
+CN_TW_SITES: tuple[str, ...] = ("forum.gamer.com.tw",)
+
+
+def _tw_topic(topic: str) -> str:
+    """Traditional-Chinese query body: prefix 流亡黯道2 unless the topic already names the game."""
+    return topic if topic.startswith("流亡黯道") else f"流亡黯道2 {topic}"
+
+
+def _cn_ordered() -> list[tuple[str, str | None]]:
+    """Chinese queries as (body, site-or-None) in search order.
+
+    Every topic's plain query comes first - support/curse topics first, alternating
+    Simplified (CN_TOPICS) and Traditional (CN_TW_TOPICS) - then the site-scoped variants
+    round-robin by topic (bilibili/tieba/caimogu for Simplified, forum.gamer.com.tw for
+    Traditional). A run that only reaches the first few chinese queries therefore still
+    sees the curse-bot and aura topics in both scripts before any site: variant.
+    """
+    cn = [(f"流放之路2 {t}", CN_SITES) for t in CN_TOPICS]
+    tw = [(_tw_topic(t), CN_TW_SITES) for t in CN_TW_TOPICS]
+    tops: list[tuple[str, tuple[str, ...]]] = []
+    for i in range(max(len(cn), len(tw))):
+        if i < len(cn):
+            tops.append(cn[i])
+        if i < len(tw):
+            tops.append(tw[i])
+    out: list[tuple[str, str | None]] = [(body, None) for body, _ in tops]
+    for k in range(max((len(s) for _, s in tops), default=0)):
+        for body, sites in tops:
+            if k < len(sites):
+                out.append((body, sites[k]))
+    return out
+
+
 RECHECK_TOP = 5
 LLM_EXPAND_MAX = 10
 _MAX_QUERY_LEN = 140
@@ -190,17 +255,12 @@ def plan_queries(
     family(reddit)
     cn_patch = f" {patch}" if patch else ""
     if chinese:  # skipped when no Chinese searcher is configured, so no slots are wasted
-        # site-specific queries alternate with the general ones: a run only reaches the first
-        # few Chinese queries, and Tieba threads rarely surface without site:
+        # Tieba/Bahamut threads rarely surface without site:, but the plain queries come
+        # first so a capped run still reaches curse/aura topics in both scripts (_cn_ordered)
         cn: list[PlannedQuery] = []
-        for i, t in enumerate(CN_TOPICS):
-            cn.append(PlannedQuery(f"流放之路2 {t}{cn_patch}", CHINESE, "chinese"))
-            if i < 3:  # both sites for the first topics, the leading site rotating
-                for k in range(len(CN_SITES)):
-                    site = CN_SITES[(i + k) % len(CN_SITES)]
-                    cn.append(
-                        PlannedQuery(f"site:{site} 流放之路2 {t}{cn_patch}", CHINESE, "chinese")
-                    )
+        for body, site in _cn_ordered():
+            text = f"site:{site} {body}" if site else body
+            cn.append(PlannedQuery(f"{text}{cn_patch}", CHINESE, "chinese"))
         family(cn)
     family([PlannedQuery(f"site:{s} {q(t)}", GENERAL, "site") for t in SITE_TOPICS for s in SITES])
     family([PlannedQuery(f"site:{s} {q(t)}", GENERAL, "forum") for s, t in FORUM_TARGETS])
@@ -304,7 +364,11 @@ def plan_window_queries(
     reddit = [pq(t, REDDIT, "reddit") for t in REDDIT_TERMS]
     reddit += [pq(f"{name} {t}", REDDIT, "reddit") for t in REDDIT_TERMS[:3]]
     cn_patch = f" {patch}" if patch else ""
-    cn = [pq(f"流放之路2 {t}{cn_patch}", CHINESE, "chinese") for t in CN_TOPICS] if chinese else []
+    cn: list[PlannedQuery] = []
+    if chinese:
+        for body, site in _cn_ordered():  # plain first, site: variants after (_cn_ordered)
+            text = f"site:{site} {body}" if site else body
+            cn.append(pq(f"{text}{cn_patch}", CHINESE, "chinese"))
 
     seen: set[tuple[str, str]] = set()
     out: list[PlannedQuery] = []

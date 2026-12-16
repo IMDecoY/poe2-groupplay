@@ -132,3 +132,8 @@ def test_bilibili_av_canonical(raw: str) -> None:
 )
 def test_is_search_page(url: str, expected: bool) -> None:
     assert is_search_page(url) is expected
+
+
+def test_devilcat_build_pages_are_guides() -> None:
+    assert classify_kind("https://devilcatpoe.com/builds/motang-curse-support") == "guide"
+    assert classify_kind("https://devilcatpoe.com/gems") != "guide"

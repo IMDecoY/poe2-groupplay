@@ -273,3 +273,44 @@ def test_reasoning_param_sent() -> None:
     assert seen[0]["chat_template_kwargs"] == {"reasoning_effort": "off"}
     q.chat_json("sys", "user", Ok)
     assert seen[1]["chat_template_kwargs"] == {"reasoning_effort": "low"}
+
+
+def _qwen_finish(replies: list[tuple[str, str]], seen: list[dict]) -> QwenLlm:
+    it = iter(replies)
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(json.loads(request.content))
+        content, finish = next(it)
+        return httpx.Response(
+            200,
+            json={
+                "choices": [{"message": {"content": content}, "finish_reason": finish}],
+                "usage": {"prompt_tokens": 10, "completion_tokens": 5},
+            },
+        )
+
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    return QwenLlm(client, "http://qwen.test:11434/", "m")
+
+
+def test_reasoning_ate_budget_retries_fresh_with_double_tokens() -> None:
+    seen: list[dict] = []
+    q = _qwen_finish([("", "length"), ('{"ok": true}', "stop")], seen)
+    assert q.chat_json("s", "u", Ok, max_tokens=6000) == Ok(ok=True)
+    assert [b["max_tokens"] for b in seen] == [6000, 12000]
+    assert seen[1]["messages"] == seen[0]["messages"]  # fresh ask, not a repair turn
+
+
+def test_reasoning_retry_is_capped() -> None:
+    seen: list[dict] = []
+    q = _qwen_finish([("", "length"), ('{"ok": true}', "stop")], seen)
+    q.chat_json("s", "u", Ok, max_tokens=10_000)
+    assert seen[1]["max_tokens"] == 16_000
+
+
+def test_empty_stop_answer_goes_to_repair_not_budget_retry() -> None:
+    seen: list[dict] = []
+    q = _qwen_finish([("", "stop"), ('{"ok": true}', "stop")], seen)
+    assert q.chat_json("s", "u", Ok, max_tokens=6000).ok is True
+    assert [b["max_tokens"] for b in seen] == [6000, 6000]
+    assert "invalid" in seen[1]["messages"][-1]["content"]

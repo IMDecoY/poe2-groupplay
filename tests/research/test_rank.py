@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 
 from poe2gp.research.rank import (
+    _distinct_hits,
     is_public_url,
     mentions_other_league,
     other_league_names,
@@ -69,6 +70,50 @@ def test_is_public_url() -> None:
         "javascript:alert(1)",
     ):
         assert not is_public_url(bad), bad
+
+
+def test_traditional_chinese_curse_build_scores_above_unrelated() -> None:
+    from poe2gp.research.types import SearchResult
+
+    devilkat = SearchResult(
+        url="https://www.devilcatpoe.com/builds/curse-support",
+        title="0.5 母湯｜組隊詛咒師（時空幻術師／智勇軍師）",
+        snippet="流亡黯道2 組隊 詛咒輔助",
+        published_at=None,
+        kind="guide",
+        engine="bing",
+    )
+    box = SearchResult(
+        url="https://shop.example.com/wraeclast-box",
+        title="Conquerors of Wraeclast Mystery Box",
+        snippet="Collectible mystery box for Path of Exile fans",
+        published_at=None,
+        kind="other",
+        engine="bing",
+    )
+    assert score_result(devilkat, "Forbidden Rites", "0.5", OTHERS) > 0
+    assert score_result(devilkat, "Forbidden Rites", "0.5", OTHERS) > score_result(
+        box, "Forbidden Rites", "0.5", OTHERS
+    )
+    # 流亡黯道2 counts as PoE2
+    assert score_result(devilkat, "Forbidden Rites", "0.5", OTHERS) >= 1.0
+
+
+def test_english_curse_build_gets_keyword_hits() -> None:
+    from poe2gp.research.types import SearchResult
+
+    pob = SearchResult(
+        url="https://pobb.in/abc123",
+        title="Level 96 Hybrid Blasphemy Ritualist",
+        snippet="pobb.in curse banner party support build for 0.5",
+        published_at=None,
+        kind="pobb",
+        engine="bing",
+    )
+    assert score_result(pob, "Forbidden Rites", "0.5", OTHERS) > 0
+    # distinct keyword hits: blasphemy, curse, banner, party, support
+    assert _distinct_hits("Hybrid Blasphemy Ritualist") >= 1
+    assert _distinct_hits(pob.snippet or "") >= 3
 
 
 def test_chinese_group_play_results_rank_above_unrelated_chinese_pages() -> None:

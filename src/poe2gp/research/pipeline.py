@@ -21,6 +21,7 @@ from poe2gp.research import gear as gear_mod
 from poe2gp.research import plan as plan_mod
 from poe2gp.research import rank as rank_mod
 from poe2gp.research import score as score_mod
+from poe2gp.research import sitewatch as sitewatch_mod
 from poe2gp.research.errors import BackendUnavailable, LlmError
 from poe2gp.research.extract import (
     DocResult,
@@ -94,6 +95,7 @@ class Deps:
     reprocess: bool = False  # ignore the 'unchanged content' / processed-hash skips
     on_event: Callable[[str, str, str], None] | None = None  # (stage, level, message) live hook
     windows: tuple[str, ...] | None = None  # backtest windows to target (default week-1/2/4)
+    site_watch: tuple[sitewatch_mod.SiteWatch, ...] = sitewatch_mod.SITE_WATCH  # () = off
 
 
 class _Stop(Exception):
@@ -653,7 +655,50 @@ def _run_local(run: _Run) -> None:
     queries = _plan(run)
     results = _search(run, queries)
     ranked = _rank(run, results)
-    _process_documents(run, ranked)
+    _process_documents(run, _with_site_watch(run, ranked))
+
+
+def _with_site_watch(
+    run: _Run, ranked: Sequence[rank_mod.RankedResult]
+) -> list[rank_mod.RankedResult]:
+    """Put the watched build sites' sitemap pages (see sitewatch.py) ahead of the ranked search
+    candidates. They are fetched through the same fetcher and share the fetch budget; a ranked
+    result for the same URL is dropped so it isn't fetched twice. Never fails the run."""
+    out = list(ranked)
+    if run.windows or not run.deps.site_watch:
+        return out  # backtests replay dated search windows; a sitemap has no dates
+    try:
+        urls = sitewatch_mod.watch_urls(
+            run.deps.fetcher, run.deps.site_watch, known=_known_urls(run.conn)
+        )
+    except Exception as exc:  # noqa: BLE001 - watch_urls never raises; belt and braces
+        run.error("fetch", f"site watch failed: {type(exc).__name__}: {exc}")
+        return out
+    if not urls:
+        return out
+    by_host: dict[str, int] = {}
+    for url in urls:
+        host = urlsplit(url).hostname or ""
+        by_host[host] = by_host.get(host, 0) + 1
+    for host, n in by_host.items():
+        run.event("fetch", f"site watch: {host} {n} page(s) queued")
+    watched = set(urls)
+    front = [
+        rank_mod.RankedResult(
+            SearchResult(
+                url=url,
+                title="",
+                snippet="",
+                published_at=None,
+                kind=classify_kind(url),
+                engine="site-watch",
+                extra={},
+            ),
+            0.0,
+        )
+        for url in urls
+    ]
+    return front + [rr for rr in out if canonical_url(rr.result.url) not in watched]
 
 
 def _search(run: _Run, queries: Sequence[PlannedQuery]) -> list[SearchResult]:
@@ -1032,8 +1077,9 @@ Return JSON matching the schema, one item per source page you actually read:
 - every item needs evidence_quote: copied VERBATIM from that page, one passage, <= 300 chars.
 - stance (builds, methods): what the document says about it in this patch: "recommends"
   (recommends/uses it now), "nerfed" (says it was nerfed, no longer works, is dead or
-  gone), "outdated" (explicitly about an older patch or calls itself outdated),
-  "neutral" (otherwise).
+  gone), "outdated" (the text itself says it is outdated, replaced or no longer applies;
+  a guide written for an earlier patch without such a statement is judged by what it
+  says, usually "recommends"), "neutral" (otherwise).
 - method mechanics: only short canonical mechanic names (Ritual, Breach, Delirium, Expedition,
   Abyss, Trial of Chaos, ...), never sentences or numbers; facts go in key_facts (max 8
   short sentences, each <= 200 chars).
@@ -1086,8 +1132,9 @@ Return JSON matching the schema, one item per source page you actually read:
 - every item needs evidence_quote: copied VERBATIM from that page, one passage, <= 300 chars.
 - stance (builds, methods): what the document says about it in this patch: "recommends"
   (recommends/uses it now), "nerfed" (says it was nerfed, no longer works, is dead or
-  gone), "outdated" (explicitly about an older patch or calls itself outdated),
-  "neutral" (otherwise).
+  gone), "outdated" (the text itself says it is outdated, replaced or no longer applies;
+  a guide written for an earlier patch without such a statement is judged by what it
+  says, usually "recommends"), "neutral" (otherwise).
 - method mechanics: only short canonical mechanic names (Ritual, Breach, Delirium, Expedition,
   Abyss, Trial of Chaos, ...), never sentences or numbers; facts go in key_facts (max 8
   short sentences, each <= 200 chars).

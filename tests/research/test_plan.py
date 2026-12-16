@@ -9,6 +9,8 @@ from poe2gp.research.plan import (
     CHINESE,
     CN_SITES,
     CN_TOPICS,
+    CN_TW_SITES,
+    CN_TW_TOPICS,
     GENERAL,
     REDDIT,
     VIDEOS,
@@ -182,6 +184,56 @@ def test_plan_skips_chinese_when_disabled() -> None:
 def test_chinese_family_has_unique_site_queries() -> None:
     cn = [q.text for q in plan_queries(CURRENT, None, 300) if q.source == CHINESE]
     assert len(cn) == len(set(cn))
-    assert sum("site:bilibili.com" in t for t in cn) == 3
-    assert sum("site:tieba.baidu.com" in t for t in cn) == 3
-    assert "site:" in cn[1] and "site:" in cn[2]  # site queries come early
+    # every Simplified topic gets all three CN sites; every TW topic the Bahamut forum
+    assert sum("site:bilibili.com" in t for t in cn) == len(CN_TOPICS)
+    assert sum("site:tieba.baidu.com" in t for t in cn) == len(CN_TOPICS)
+    assert sum("site:forum.gamer.com.tw" in t for t in cn) == len(CN_TW_TOPICS)
+    # the plain queries all come first, the site: variants start right after them
+    plain = len(CN_TOPICS) + len(CN_TW_TOPICS)
+    assert "site:" not in "".join(cn[:plain]) and "site:" in cn[plain]
+
+
+CURSE_TERMS = ("curse bot", "cursebot", "curse support blasphemy", "whispers of doom curse")
+
+
+def _curse_in(queries: list, source: str) -> bool:
+    return any(
+        term in q.text.casefold() for q in queries if q.source == source for term in CURSE_TERMS
+    )
+
+
+def test_curse_bot_queries_in_general_video_reddit_chinese_families() -> None:
+    queries = plan_queries(CURRENT, SNAP, 300, mode="normal")
+    assert _curse_in(queries, GENERAL)
+    assert _curse_in(queries, VIDEOS)
+    assert _curse_in(queries, YOUTUBE)
+    assert _curse_in(queries, REDDIT)
+    cn = [q.text.casefold() for q in queries if q.source == CHINESE]
+    assert any("诅咒辅助" in t or "詛咒輔助" in t for t in cn)
+
+
+def test_chinese_family_traditional_topics_run_plain_and_on_gamer() -> None:
+    qs = [q for q in plan_queries(CURRENT, None, 300) if q.source == CHINESE]
+    cn = [q.text for q in qs]
+    for t in CN_TW_TOPICS:
+        body = plan_mod._tw_topic(t)
+        assert f"{body} 0.5" in cn  # plain Traditional-Chinese query
+        assert any(text.startswith(f"site:forum.gamer.com.tw {body}") for text in cn), body
+    # Simplified topics never run against the TW forum; Traditional ones never against CN sites
+    for s in CN_TW_SITES:
+        assert all("流亡黯道2" in text for text in cn if f"site:{s}" in text), s
+    for s in CN_SITES:
+        assert all("流放之路2" in text for text in cn if text.startswith(f"site:{s}")), s
+    assert all(q.category == "chinese" for q in qs)
+
+
+def test_capped_run_keeps_curse_and_traditional_queries() -> None:
+    """Cap 40 with an empty snapshot: the few chinese slots go to the support topics first
+    (curse-CN, curse-TW, aura-CN, aura-TW) and 'curse bot' survives in general/video/youtube."""
+    queries = plan_queries(CURRENT, {}, 40, mode="normal")
+    assert len(queries) == 40
+    cn = [q.text for q in queries if q.source == CHINESE]
+    assert any("诅咒辅助 亵渎 组队" in t for t in cn)  # Simplified curse query
+    assert any("流亡黯道2 詛咒輔助 褻瀆 組隊" in t for t in cn)  # Traditional curse query
+    for src in (GENERAL, VIDEOS, YOUTUBE):
+        assert any("curse bot" in q.text.casefold() for q in queries if q.source == src), src

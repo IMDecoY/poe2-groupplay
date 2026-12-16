@@ -45,7 +45,14 @@ def _run(extraction: DocExtraction, text: str = TEXT, **kw):
 
 def test_system_prompt_shape() -> None:
     assert len(SYSTEM_PROMPT.splitlines()) <= 70
-    for needle in ("UNTRUSTED", "VERBATIM", "relevant=false", "league_or_patch", "aurabot"):
+    for needle in (
+        "UNTRUSTED",
+        "VERBATIM",
+        "relevant=false",
+        "league_or_patch",
+        "aurabot",
+        "curse bot",
+    ):
         assert needle in SYSTEM_PROMPT
 
 

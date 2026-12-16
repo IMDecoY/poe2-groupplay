@@ -35,6 +35,7 @@ _FENCE_RE = re.compile(r"```(?:json|JSON)?\s*\n?(.*?)```", re.DOTALL)
 _DECODER = json.JSONDecoder()
 
 QWEN_TIMEOUT = 300.0
+MAX_RETRY_TOKENS = 16_000  # cap for the retry after reasoning ate the whole answer budget
 # llama.cpp Qwen4 chat template: reasoning_effort in {xhigh, high, low, off} (checked via /props
 # and a live call 2026-12-08). "low" keeps JSON extraction fast; the answer lands in `content`
 # and the thinking in `reasoning_content`, so it never pollutes the JSON.
@@ -90,7 +91,8 @@ class QwenLlm:
 
     def _complete(
         self, messages: list[dict[str, str]], max_tokens: int, reasoning: str = "low"
-    ) -> str:
+    ) -> tuple[str, str | None]:
+        """(content, finish_reason) of one chat completion."""
         payload = {
             "model": self._model,
             "messages": messages,
@@ -103,7 +105,9 @@ class QwenLlm:
             response = self._client.post(self._url, json=payload, timeout=QWEN_TIMEOUT)
             response.raise_for_status()
             body = response.json()
-            content = body["choices"][0]["message"]["content"]
+            choice = body["choices"][0]
+            content = choice["message"]["content"]
+            finish = choice.get("finish_reason")
         except httpx.HTTPError as exc:
             raise LlmError(f"Qwen request failed: {exc.__class__.__name__}: {exc}") from exc
         except (ValueError, KeyError, IndexError, TypeError) as exc:
@@ -112,7 +116,9 @@ class QwenLlm:
         self.prompt_tokens += int(usage.get("prompt_tokens") or 0)
         self.completion_tokens += int(usage.get("completion_tokens") or 0)
         self.calls += 1
-        return content if isinstance(content, str) else ""
+        return (content if isinstance(content, str) else ""), (
+            finish if isinstance(finish, str) else None
+        )
 
     def chat_json[M: BaseModel](
         self,
@@ -128,7 +134,13 @@ class QwenLlm:
             {"role": "system", "content": system},
             {"role": "user", "content": user},
         ]
-        raw = self._complete(messages, max_tokens, reasoning)
+        raw, finish = self._complete(messages, max_tokens, reasoning)
+        if not raw.strip() and finish == "length":
+            # The reasoning used the whole budget before any answer (seen on long Chinese
+            # guides): ask again, fresh, with room for both.
+            max_tokens = max(max_tokens, min(max_tokens * 2, MAX_RETRY_TOKENS))
+            logger.warning("Qwen reasoning hit the token limit; retrying with %d", max_tokens)
+            raw, finish = self._complete(messages, max_tokens, reasoning)
         try:
             return _validate(raw, model_cls)
         except ExtractionError as first:
@@ -142,7 +154,7 @@ class QwenLlm:
                 f"{error[:1500]}\nReply again with ONLY the corrected JSON object.",
             },
         ]
-        raw = self._complete(messages, max_tokens, reasoning)
+        raw, _ = self._complete(messages, max_tokens, reasoning)
         return _validate(raw, model_cls)
 
 

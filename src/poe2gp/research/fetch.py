@@ -478,6 +478,8 @@ class Fetcher:
             self._firecrawl
             and kind != "bilibili"
             and not _is_pobb_build_url(canon)
+            # Sitemaps (site watch) are XML for a parser, not a page to render into Markdown.
+            and not urlsplit(canon).path.lower().endswith(".xml")
             # Bot-protected hosts (even with permission) are read by plain HTTP only: a rendering
             # browser could solve their challenge, which would route around the block.
             and not _is_bot_protected(urlsplit(canon).netloc)

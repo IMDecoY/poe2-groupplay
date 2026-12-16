@@ -53,7 +53,7 @@ ROLE_KEYWORDS: dict[str, str] = {
     "aurabot": "aurabot",
     "banner": "banner",
     "culler": "culler",
-    "curse": "curse support",
+    "curse": "curse bot",
     "carry": "carry",
     "support": "support",
 }
@@ -569,8 +569,11 @@ class _GearPass:
         asc_or_class = build["ascendancy"] or build["class_name"] or ""
         role = (build.get("role") or "").strip().lower()
         if main is None and role in SUPPORT_ROLES:
-            # Support build with no usable skill: search by role keyword (F1-D3)
+            # Support build with no usable skill: search by role keyword (F1-D3); curse bots
+            # get a second query naming their defining gems (Blasphemy + Whispers of Doom)
             pobb_queries = [f"site:pobb.in {asc_or_class} {ROLE_KEYWORDS.get(role, role)}"]
+            if role == "curse":
+                pobb_queries.append(f"site:pobb.in {asc_or_class} Blasphemy Whispers of Doom")
         else:
             parts = [p for p in (asc_or_class, main) if p]
             key = _norm(main) if main else ""

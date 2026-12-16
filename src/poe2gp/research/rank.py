@@ -19,12 +19,14 @@ logger = logging.getLogger(__name__)
 _KEYWORDS = re.compile(
     r"party|parties|group|duo|trio|squad|6[- ]?man|aura ?bot|culler|support|carry|rarity"
     r"|iiq|iir|juic"
+    r"|curse|cursebot|blasphemy|whispers of doom|banner"
     # Chinese community terms: party play, multi-player, loot group, carry runs, aura support,
-    # rarity, profit, mapping
-    r"|组队|多人|打宝团|带刷|光环|辅助|稀有度|收益|刷图|掉落",
+    # rarity, profit, mapping, curse builds (Simplified + Traditional)
+    r"|组队|多人|打宝团|带刷|光环|辅助|稀有度|收益|刷图|掉落|诅咒|亵渎"
+    r"|組隊|多人|輔助|光環|詛咒|褻瀆|瀆神|稀有度|收益|刷圖|帶刷|掉落",
     re.IGNORECASE,
 )
-_POE2 = re.compile(r"poe ?2|path of exile 2|流放之路\s*2|流放2", re.IGNORECASE)
+_POE2 = re.compile(r"poe ?2|path of exile 2|流放之路\s*2|流放2|流亡黯道\s*2|流亡2", re.IGNORECASE)
 TITLE_WEIGHT = 1.5
 SNIPPET_WEIGHT = 1.0
 KEYWORD_CAP = 6.0

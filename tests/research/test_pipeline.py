@@ -707,3 +707,67 @@ def test_interrupted_runs_swept_at_startup(conn: sqlite3.Connection) -> None:
         conn.execute("SELECT status FROM research_runs WHERE id = ?", (claimed,)).fetchone()[0]
         == "running"
     )
+
+
+BUILD_URL = "https://devilcatpoe.com/builds/motang-curse-support"
+SITEMAP_URL = "https://devilcatpoe.com/sitemap.xml"
+
+
+def _site_watch_docs() -> dict[str, Any]:
+    sitemap = (
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        f"<url><loc>{BUILD_URL}</loc></url>"
+        "</urlset>"
+    )
+    return {
+        SITEMAP_URL: make_doc(SITEMAP_URL, sitemap),
+        BUILD_URL: make_doc(
+            BUILD_URL,
+            "Motang curse support build guide for the league.",
+            kind="guide",
+            title="Motang",
+        ),
+    }
+
+
+def test_site_watch_fetches_sitemap_pages_first(conn: sqlite3.Connection) -> None:
+    from poe2gp.research.sitewatch import SiteWatch
+
+    search, fetcher = _world()
+    fetcher.docs.update(_site_watch_docs())
+    site = SiteWatch(
+        host="devilcatpoe.com",
+        sitemap_url=SITEMAP_URL,
+        path_prefix="/builds/",
+        exclude=(),
+    )
+    table = {**EXTRACTIONS, BUILD_URL: _ex(relevant=False)}
+    llm = FakeLlm(_handler(table))
+    run_id, status = _run(conn, make_deps(search, fetcher, llm, site_watch=(site,)))
+    assert status == "done"
+    assert fetcher.fetched[0] == SITEMAP_URL
+    assert fetcher.fetched[1] == BUILD_URL
+    assert set(fetcher.fetched[:2]).isdisjoint({R_URL, Y_URL, G_URL, O_URL})
+    events = _events(conn, run_id)
+    assert any("site watch: devilcatpoe.com 1 page(s) queued" in e["message"] for e in events)
+
+
+def test_site_watch_url_also_search_hit_fetched_once(conn: sqlite3.Connection) -> None:
+    from poe2gp.research.sitewatch import SiteWatch
+
+    search, fetcher = _world()
+    fetcher.docs.update(_site_watch_docs())
+    search["searxng-general"].results.append(
+        make_result(BUILD_URL, "Motang curse support", "build guide", kind="guide")
+    )
+    site = SiteWatch(
+        host="devilcatpoe.com",
+        sitemap_url=SITEMAP_URL,
+        path_prefix="/builds/",
+        exclude=(),
+    )
+    table = {**EXTRACTIONS, BUILD_URL: _ex(relevant=False)}
+    llm = FakeLlm(_handler(table))
+    _, status = _run(conn, make_deps(search, fetcher, llm, site_watch=(site,)))
+    assert status == "done"
+    assert fetcher.fetched.count(BUILD_URL) == 1

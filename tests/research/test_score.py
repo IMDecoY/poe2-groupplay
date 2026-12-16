@@ -437,3 +437,88 @@ def test_rescore_no_claims_rules(conn: sqlite3.Connection) -> None:
     assert kb.get_method(conn, method)["confidence"] == 0.0
     assert kb.get_method(conn, method)["evidence_score"] == 0.0
     assert kb.get_method(conn, carry)["confidence"] == 0.6
+
+
+def patched_league_id(conn: sqlite3.Connection) -> int:
+    """A league with patch 1.0.0 (the fixture league is 0.5.0)."""
+    conn.execute(
+        "INSERT INTO leagues (slug, name, patch, start_at, status) "
+        "VALUES ('patched', 'Patched', '1.0.0', '2026-05-01T00:00:00Z', 'current')"
+    )
+    return int(conn.execute("SELECT id FROM leagues WHERE slug = 'patched'").fetchone()["id"])
+
+
+def test_older_patch_claim_weighs_half() -> None:
+    def w(older: bool) -> float:
+        return sc.evidence_score([C(1, "guide", 1.0, AS_OF, older_patch=older)], AS_OF)
+
+    assert sc.PREVIOUS_PATCH_FACTOR == 0.5
+    assert w(True) == pytest.approx(0.5 * w(False))
+
+    # group score uses the same factor
+    def g(older: bool) -> float:
+        return sc.group_score([C(1, "guide", 1.0, AS_OF, focus=0.6, older_patch=older)], AS_OF)
+
+    assert g(True) == pytest.approx(g(False))  # weighted mean: the factor cancels out
+    # a nerfed claim with an older patch still counts 0
+    assert (
+        sc.evidence_score([C(1, "guide", 1.0, AS_OF, stance="nerfed", older_patch=True)], AS_OF)
+        == 0.0
+    )
+
+
+def test_older_patch_is_not_fresh_evidence() -> None:
+    old = C(1, "guide", 1.0, days_ago(1), older_patch=True)
+    fresh = C(1, "guide", 1.0, days_ago(1), older_patch=False)
+    assert sc._recent_verified(old, days_ago(3), AS_OF) is False
+    assert sc._recent_verified(fresh, days_ago(3), AS_OF) is True
+
+
+def test_load_claims_sets_older_patch_from_data_json(conn: sqlite3.Connection) -> None:
+    lid = patched_league_id(conn)
+    b = kb.create_build(conn, lid, name="B")
+    # tag -> league_or_patch in the claim data; expected older_patch in a 1.0.0 league
+    cases = {
+        "old": ("0.5", True),
+        "patch": ("0.5.2", True),
+        "same": ("1.0", False),
+        "newer2": ("1.0.2", False),
+        "newer": ("1.1", False),
+        "none": (None, False),
+        "junk": ("Forbidden Rites", False),
+    }
+    for tag, (lop, _) in cases.items():
+        s = kb.upsert_source(
+            conn, url=f"https://op/{tag}", kind="reddit", published_at="2026-06-01T00:00:00Z"
+        )
+        kb.add_claim(
+            conn,
+            source_id=s,
+            league_id=lid,
+            entity_type="build",
+            entity_id=b,
+            quote_verified=1.0,
+            data={"league_or_patch": lop} if lop is not None else {},
+        )
+    url = {s["id"]: s["url"] for s in conn.execute("SELECT id, url FROM sources").fetchall()}
+    got = {url[c.source_id]: c.older_patch for c in sc.load_claims(conn, lid)[("build", b)]}
+    assert got == {f"https://op/{tag}": older for tag, (_, older) in cases.items()}
+
+
+def test_older_patch_excluded_from_recent_verified_sources(conn: sqlite3.Connection) -> None:
+    lid = patched_league_id(conn)
+    b = kb.create_build(conn, lid, name="B")
+    for tag, lop in (("old", "0.5"), ("fresh", "1.0")):
+        s = kb.upsert_source(
+            conn, url=f"https://rv2/{tag}", kind="reddit", published_at="2026-05-31T00:00:00Z"
+        )
+        kb.add_claim(
+            conn,
+            source_id=s,
+            league_id=lid,
+            entity_type="build",
+            entity_id=b,
+            quote_verified=1.0,
+            data={"league_or_patch": lop},
+        )
+    assert sc.recent_verified_sources(conn, lid, now=AS_OF)[("build", b)] == 1

@@ -418,6 +418,30 @@ def test_pobb_page_keeps_code_title_and_skips_firecrawl() -> None:
     assert not any("fc.test" in u for u in seen)  # a renderer would drop the textarea
 
 
+def test_sitemap_xml_skips_firecrawl_and_stays_raw() -> None:
+    from poe2gp.research.sitewatch import parse_sitemap
+
+    seen: list[str] = []
+    xml = (
+        '<?xml version="1.0" encoding="UTF-8"?>'
+        '<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9">'
+        "<url><loc>https://devilcatpoe.com/builds/motang-curse-support</loc></url></urlset>"
+    )
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(str(req.url))
+        if req.url.path == "/robots.txt":
+            return httpx.Response(200, text="User-agent: *\nAllow: /\n")
+        return httpx.Response(200, text=xml, headers={"content-type": "application/xml"})
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://devilcatpoe.com/sitemap.xml"
+    )
+    assert doc.status == "ok"
+    assert parse_sitemap(doc.text) == ["https://devilcatpoe.com/builds/motang-curse-support"]
+    assert not any("fc.test" in u for u in seen)  # a renderer would turn the XML into Markdown
+
+
 def test_pobb_raw_is_barred_by_robots() -> None:
     def handler(req: httpx.Request) -> httpx.Response:
         if req.url.path == "/robots.txt":

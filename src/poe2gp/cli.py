@@ -351,14 +351,19 @@ def _cmd_worker(cfg: Settings, args: argparse.Namespace) -> int:
 
 def _cmd_glossary(cfg: Settings, args: argparse.Namespace, factory: ClientFactory | None) -> int:
     from poe2gp.research.deps import make_web_client
-    from poe2gp.research.glossary import BUNDLED_PATH, fetch_glossary, load_glossary, save_glossary
+    from poe2gp.research.glossary import (
+        BUNDLED_PATH,
+        fetch_all_glossaries,
+        load_glossary,
+        save_glossary,
+    )
 
     if args.glossary_command is None:
         _parser().parse_args(["glossary", "--help"])
         return 2
     out = Path(args.out) if args.out else BUNDLED_PATH
     with (factory or make_web_client)(cfg) as client:
-        glossary = fetch_glossary(client)
+        glossary = fetch_all_glossaries(client)
     current = load_glossary(out)
     if not getattr(args, "force", False) and (
         not glossary or len(glossary) < len(current) // 2

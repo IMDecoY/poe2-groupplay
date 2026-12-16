@@ -395,7 +395,8 @@ meant for the entity:
 
 - recommends: the source recommends or uses the entity as it is now.
 - nerfed: the source says it was nerfed, dead or gone.
-- outdated: the source is about an older patch/league or calls itself outdated.
+- outdated: the quote itself says it is outdated, replaced or no longer applies. A guide
+  written for an earlier patch without such a statement is judged by what it says.
 - neutral: anything else (or the text is unclear).
 
 Reply with ONE JSON object and nothing else:

@@ -138,6 +138,7 @@ def make_deps(
     runner: Any = None,
     **kw: Any,
 ) -> Deps:
+    kw.setdefault("site_watch", ())  # no live sitemap fetches unless a test opts in
     return Deps(
         search=search,  # type: ignore[arg-type]
         fetcher=fetcher,

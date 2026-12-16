@@ -967,6 +967,31 @@ def test_aurabot_rake_build_searches_by_role(env: Env) -> None:
     assert "site:pobb.in Ritualist Rake" not in pobb_qs
 
 
+def test_curse_bot_without_skill_searches_blasphemy_pair(env: Env) -> None:
+    """(e2) a curse build without a usable skill searches '... curse bot' AND
+    '... Blasphemy Whispers of Doom', each with the recent-first pair handling."""
+    env.search_factory = lambda hits: _RecentSearch(hits)
+    bid = kb.create_build(
+        env.conn, env.lid, name="Curse Bot", class_name="Witch",
+        ascendancy="Infernalist", role="curse", confidence=0.7, status="active",
+    )  # fmt: skip
+    kb.add_build_skills(env.conn, bid, [{"skill_name": "Whirling Slash"}])  # not a curse gem
+    env.run()
+    expected = [
+        "site:pobb.in Infernalist curse bot",
+        "site:pobb.in Infernalist Blasphemy Whispers of Doom",
+    ]
+    pobb_qs = _pobb_queries(env)
+    for q in expected:
+        assert q in pobb_qs, q
+    assert "site:pobb.in Infernalist Whirling Slash" not in pobb_qs
+    for q in expected:
+        idx = [i for i, (qq, _) in enumerate(env.search.calls) if qq == q]
+        assert len(idx) == 2  # once time-ranged, once unfiltered
+        assert env.search.calls[idx[0]][1] == "month"
+        assert env.search.calls[idx[1]][1] is None
+
+
 def test_replay_gemling_tank_no_main_skill(env: Env) -> None:
     """A11: a Gemling build with only a YouTube claim (no main skill) rejects Flameblast PoBs."""
     flame = _pob(

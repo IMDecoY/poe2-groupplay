@@ -6,6 +6,7 @@ import httpx
 import pytest
 
 from poe2gp.research.glossary import (
+    fetch_all_glossaries,
     fetch_glossary,
     load_glossary,
     parse_poe2db_links,
@@ -133,6 +134,29 @@ def test_parse_drops_language_links_and_non_english_slugs() -> None:
         '<a href="/cn/Ingenuity">巧思 皮革腰带</a>'
     )
     assert parse_poe2db_links(page) == {"巧思 皮革腰带": "Ingenuity", "巧思": "Ingenuity"}
+
+
+def test_parse_tw_prefixed_links() -> None:
+    page = '<a href="/tw/Tactician">智勇軍師</a>'
+    assert parse_poe2db_links(page) == {"智勇軍師": "Tactician"}
+
+
+def test_fetch_all_glossaries_merges_bases() -> None:
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path.startswith("/cn/"):
+            return httpx.Response(200, text='<a href="/cn/Ritualist">仪祭师</a>')
+        return httpx.Response(
+            200,
+            text='<a href="/tw/Tactician">智勇軍師</a><a href="/tw/Ritualist">仪祭师</a>',
+        )
+
+    sleeps: list[float] = []
+    g = fetch_all_glossaries(
+        httpx.Client(transport=httpx.MockTransport(handler)), sleep=sleeps.append
+    )
+    assert g["智勇軍師"] == "Tactician"
+    assert g["仪祭师"] == "Ritualist"  # shared key: earlier (cn) base wins
+    assert sleeps == [2.0] * 9  # 4 inter-page sleeps x2 bases + 1 inter-base sleep
 
 
 def test_load_glossary_reloads_after_refresh(tmp_path: Path) -> None:

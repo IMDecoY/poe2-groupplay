@@ -46,14 +46,14 @@ GLOSSARY_PAGES = (
 # href may come after other attributes (poe2db writes class= and data-hover= first);
 # bounded quantifiers keep the scan linear on hostile pages
 _LINK_RE = re.compile(
-    r'<a\b[^>]{0,1024}?\bhref=["\']((?:/cn/)?[A-Za-z0-9_%\'-]{1,128})["\'][^>]{0,1024}>(.{0,400}?)</a>',
+    r'<a\b[^>]{0,1024}?\bhref=["\']((?:/(?:cn|tw)/)?[A-Za-z0-9_%\'-]{1,128})["\'][^>]{0,1024}>(.{0,400}?)</a>',
     re.S,
 )
 _ASCII_LETTER = re.compile(r"[A-Za-z]")
 _ENGLISH_OK = re.compile(r"[A-Za-z0-9 '\-:,]{1,80}")
 _CJK_RUN = re.compile(r"[\u3400-\u4dbf\u4e00-\u9fff]+")
 _CJK_RE = re.compile(r"[一-鿿]")
-_SLUG_RE = re.compile(r"^(?:/cn/)?([A-Za-z0-9_%'-]+)$")
+_SLUG_RE = re.compile(r"^(?:/(?:cn|tw)/)?([A-Za-z0-9_%'-]+)$")
 
 BUNDLED_PATH = Path(__file__).resolve().parent.parent / "seed" / "cn_glossary.json"
 
@@ -124,6 +124,26 @@ def fetch_glossary(
             continue
         pairs.extend(parse_poe2db_pairs(resp.text))
     return _resolve(pairs)
+
+
+GLOSSARY_BASES = ("https://poe2db.tw/cn/", "https://poe2db.tw/tw/")
+
+
+def fetch_all_glossaries(
+    client: httpx.Client,
+    *,
+    bases: tuple[str, ...] = GLOSSARY_BASES,
+    sleep: Callable[[float], object] = time.sleep,
+) -> dict[str, str]:
+    """Fetch every GLOSSARY_PAGES page from each base and merge (earlier base wins)."""
+    out: dict[str, str] = {}
+    for i, base in enumerate(bases):
+        if i:
+            sleep(2.0)
+        logger.info("fetching glossary from %s", base)
+        for cn, en in fetch_glossary(client, base=base, sleep=sleep).items():
+            out.setdefault(cn, en)
+    return out
 
 
 @functools.lru_cache(maxsize=4)
