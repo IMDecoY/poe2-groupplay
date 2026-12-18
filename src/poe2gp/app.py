@@ -82,20 +82,26 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         cfg: Settings = app.state.settings
         scheduler: Scheduler | None = None
         task: asyncio.Task[None] | None = None
-        if cfg.schedule != "off":
+        if cfg.schedule != "off" or cfg.price_refresh:
 
             def conn_factory() -> sqlite3.Connection:
                 return db.connect(cfg.db_path)
 
+            jobs = make_jobs(cfg, conn_factory, lambda: httpx.Client(timeout=20))
+            if cfg.schedule == "off":
+                # Research and snapshots stay off, but prices still refresh by themselves.
+                jobs = {name: fn for name, fn in jobs.items() if name == "prices"}
+            if not cfg.price_refresh:
+                jobs.pop("prices", None)
             scheduler = Scheduler(
                 conn_factory=conn_factory,
                 preset=cfg.schedule,
-                jobs=make_jobs(cfg, conn_factory, lambda: httpx.Client(timeout=20)),
+                jobs=jobs,
                 clock=lambda: datetime.now(UTC),
                 sleep=asyncio.sleep,
             )
             task = asyncio.create_task(scheduler.run_forever())
-            logger.info("scheduler started (preset %s)", cfg.schedule)
+            logger.info("scheduler started (preset %s, jobs %s)", cfg.schedule, sorted(jobs))
         app.state.scheduler = scheduler
         try:
             yield

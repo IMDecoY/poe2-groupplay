@@ -8,8 +8,7 @@ import sqlite3
 from datetime import UTC, datetime
 from typing import Any
 
-import httpx
-from fastapi import APIRouter, Depends, Form, HTTPException, Query, Request
+from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
 from poe2gp import charts, farmlog, kb, prices, tracker
@@ -164,23 +163,13 @@ def _page_context(
 def sessions_page(
     request: Request,
     group_id: int,
-    refreshed: int | None = Query(None, ge=0, le=100000),
     user: User = Depends(require_user),
     league: Any = Depends(league_dep),
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> Response:
     group = _group_or_404(conn, group_id, league)
     _require_member(group, user)
-    notice = None
-    if refreshed is not None:
-        notice = (
-            f"Refreshed {refreshed} prices."
-            if refreshed
-            else "Price refresh failed; cached prices were kept."
-        )
-    return render(
-        request, "sessions.html", _page_context(conn, league, group, notice=notice), league=league
-    )
+    return render(request, "sessions.html", _page_context(conn, league, group), league=league)
 
 
 @router.post("/l/{slug}/group/{group_id}/sessions", response_class=HTMLResponse)
@@ -251,26 +240,3 @@ def add_session_route(
         )
     logger.info("farm session %d added to group %d by user %d", session_id, group_id, user.id)
     return RedirectResponse(f"/l/{league['slug']}/group/{group_id}/sessions", status_code=303)
-
-
-@router.post("/l/{slug}/group/{group_id}/sessions/prices")
-def refresh_prices_route(
-    request: Request,
-    group_id: int,
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    group = _group_or_404(conn, group_id, league)
-    _require_member(group, user)
-    factory = getattr(request.app.state, "http_client_factory", None)
-    client: httpx.Client = factory() if factory is not None else httpx.Client(timeout=20)
-    try:
-        count = prices.refresh_prices(conn, client, dict(league), datetime.now(UTC))
-    finally:
-        client.close()
-    logger.info("price refresh for league %s stored %d prices", league["slug"], count)
-    return RedirectResponse(
-        f"/l/{league['slug']}/group/{group_id}/sessions?refreshed={count}", status_code=303
-    )

@@ -75,11 +75,15 @@ th { color: var(--accent); }
 .badge-unverified { background: var(--amber); color: #241a08; }
 .badge-contradicted { background: var(--red); color: #fff; }
 .badge-emerging { background: var(--purple); color: #fff; }
+.badge.play-group { background: var(--green); color: #10231a; }
+.badge.play-solo { background: transparent; color: var(--muted); border: 1px solid var(--muted); }
+.badge.play-unknown { background: transparent; color: var(--muted); border: 1px dashed var(--muted); }
 
 .badge-verified,
 .badge-unverified,
 .badge-contradicted,
-.badge-emerging {
+.badge-emerging,
+.badge {
   display: inline-block;
   padding: 0.1rem 0.5rem;
   border-radius: 999px;

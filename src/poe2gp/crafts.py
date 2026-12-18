@@ -17,7 +17,10 @@ MAX_TITLE = 120
 MAX_ACTION = 200
 MAX_ITEM_TEXT = 8192
 MAX_QTY = 10000
-VALID_STATUSES = ("open", "done", "abandoned")
+VALID_STATUSES = ("planned", "crafting", "done", "abandoned")
+# Old callers and templates still post 'open'; it means "being worked on".
+STATUS_ALIASES = {"open": "crafting"}
+VALID_SOURCES = ("user", "build")
 
 
 @dataclass(frozen=True)
@@ -30,7 +33,11 @@ class Craft:
     item_class: str
     ilvl: int
     targets: list[dict[str, Any]] = field(default_factory=list)
-    status: str = "open"
+    status: str = "planned"
+    source: str = "user"
+    build_item_id: int | None = None
+    build_id: int | None = None
+    build_slot: str | None = None
     created_at: str = ""
     updated_at: str = ""
     owner_name: str = ""
@@ -44,6 +51,8 @@ class CraftStep:
     currencies: list[dict[str, Any]] = field(default_factory=list)
     cost_div: float | None = None
     item_text: str | None = None
+    attempts: int = 1
+    step_index: int | None = None
     created_at: str = ""
 
 
@@ -59,6 +68,22 @@ def _row_to_craft(row: sqlite3.Row) -> Craft:
         ilvl=int(row["ilvl"]),
         targets=targets,
         status=str(row["status"]),
+        source=str(row["source"]) if "source" in row.keys() else "user",
+        build_item_id=(
+            int(row["build_item_id"])
+            if "build_item_id" in row.keys() and row["build_item_id"] is not None
+            else None
+        ),
+        build_id=(
+            int(row["build_id"])
+            if "build_id" in row.keys() and row["build_id"] is not None
+            else None
+        ),
+        build_slot=(
+            str(row["build_slot"])
+            if "build_slot" in row.keys() and row["build_slot"] is not None
+            else None
+        ),
         created_at=str(row["created_at"]),
         updated_at=str(row["updated_at"]),
         owner_name=str(row["owner_name"]) if "owner_name" in row.keys() else "",
@@ -74,6 +99,12 @@ def _row_to_step(row: sqlite3.Row) -> CraftStep:
         currencies=currencies,
         cost_div=None if row["cost_div"] is None else float(row["cost_div"]),
         item_text=None if row["item_text"] is None else str(row["item_text"]),
+        attempts=int(row["attempts"]) if "attempts" in row.keys() else 1,
+        step_index=(
+            int(row["step_index"])
+            if "step_index" in row.keys() and row["step_index"] is not None
+            else None
+        ),
         created_at=str(row["created_at"]),
     )
 
@@ -88,6 +119,11 @@ def create_craft(
     item_class: str,
     ilvl: int,
     targets: list[dict[str, Any]],
+    source: str = "user",
+    build_item_id: int | None = None,
+    build_id: int | None = None,
+    build_slot: str | None = None,
+    status: str = "planned",
 ) -> int:
     """Insert a new craft; returns the new craft id."""
     title = title.strip()
@@ -95,13 +131,19 @@ def create_craft(
         raise ValueError(f"title must be 1..{MAX_TITLE} characters")
     if not 1 <= ilvl <= 100:
         raise ValueError("ilvl must be between 1 and 100")
+    if source not in VALID_SOURCES:
+        raise ValueError(f"source must be one of {VALID_SOURCES}")
+    status = STATUS_ALIASES.get(status, status)
+    if status not in VALID_STATUSES:
+        raise ValueError(f"status must be one of {VALID_STATUSES}")
     now = kb.now_iso()
     with db.transaction(conn):
         cur = conn.execute(
             """INSERT INTO crafts
                    (league_id, user_id, title, base_name, item_class, ilvl,
-                    targets_json, status, created_at, updated_at)
-               VALUES (?, ?, ?, ?, ?, ?, ?, 'open', ?, ?)""",
+                    targets_json, status, source, build_item_id, build_id, build_slot,
+                    created_at, updated_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
             (
                 league_id,
                 user_id,
@@ -110,6 +152,11 @@ def create_craft(
                 item_class,
                 ilvl,
                 json.dumps(targets, ensure_ascii=False),
+                status,
+                source,
+                build_item_id,
+                build_id,
+                build_slot,
                 now,
                 now,
             ),
@@ -130,6 +177,50 @@ def _require_owner(
     return row
 
 
+def _insert_step(
+    conn: sqlite3.Connection,
+    craft: sqlite3.Row,
+    *,
+    action: str,
+    payload: list[dict[str, Any]],
+    cost: float | None,
+    item_text: str | None,
+    attempts: int,
+    step_index: int | None,
+    user_id: int,
+) -> int:
+    """Insert one step row, touch the craft, and flip planned -> crafting (L4)."""
+    craft_id = int(craft["id"])
+    now = kb.now_iso()
+    with db.transaction(conn):
+        cur = conn.execute(
+            """INSERT INTO craft_steps
+                   (craft_id, action, currencies_json, cost_div, item_text,
+                    attempts, step_index, created_at)
+               VALUES (?, ?, ?, ?, ?, ?, ?, ?)""",
+            (
+                craft_id,
+                action,
+                json.dumps(payload, ensure_ascii=False),
+                cost,
+                item_text,
+                attempts,
+                step_index,
+                now,
+            ),
+        )
+        step_id = int(cur.lastrowid or 0)
+        if craft["status"] == "planned":
+            conn.execute(
+                "UPDATE crafts SET status = 'crafting', updated_at = ? WHERE id = ?",
+                (now, craft_id),
+            )
+        else:
+            conn.execute("UPDATE crafts SET updated_at = ? WHERE id = ?", (now, craft_id))
+    log.info("step %s added to craft %s by user %s", step_id, craft_id, user_id)
+    return step_id
+
+
 def add_step(
     conn: sqlite3.Connection,
     craft_id: int,
@@ -140,6 +231,8 @@ def add_step(
     currencies: list[tuple[str, int]],
     cost_div: float | None = None,
     item_text: str | None = None,
+    attempts: int = 1,
+    step_index: int | None = None,
 ) -> int:
     """Append a step to a craft (owner or admin only); returns the step id."""
     action = action.strip()
@@ -156,26 +249,74 @@ def add_step(
     cost = None if cost_div is None else float(cost_div)
     if cost is not None and (math.isnan(cost) or math.isinf(cost) or cost < 0):
         raise ValueError("cost_div must be a finite number >= 0")
-    _require_owner(conn, craft_id, user_id=user_id, is_admin=is_admin)
-    now = kb.now_iso()
-    with db.transaction(conn):
-        cur = conn.execute(
-            """INSERT INTO craft_steps
-                   (craft_id, action, currencies_json, cost_div, item_text, created_at)
-               VALUES (?, ?, ?, ?, ?, ?)""",
-            (
-                craft_id,
-                action,
-                json.dumps(payload, ensure_ascii=False),
-                cost,
-                item_text,
-                now,
-            ),
-        )
-        step_id = int(cur.lastrowid or 0)
-        conn.execute("UPDATE crafts SET updated_at = ? WHERE id = ?", (now, craft_id))
-    log.info("step %s added to craft %s by user %s", step_id, craft_id, user_id)
-    return step_id
+    if attempts < 1:
+        raise ValueError("attempts must be >= 1")
+    craft = _require_owner(conn, craft_id, user_id=user_id, is_admin=is_admin)
+    return _insert_step(
+        conn,
+        craft,
+        action=action,
+        payload=payload,
+        cost=cost,
+        item_text=item_text,
+        attempts=attempts,
+        step_index=step_index,
+        user_id=user_id,
+    )
+
+
+def log_path_step(
+    conn: sqlite3.Connection,
+    craft_id: int,
+    user_id: int,
+    *,
+    action_title: str,
+    currencies: list[tuple[str, float]],
+    attempts: int,
+    step_index: int | None,
+    item_text: str | None = None,
+    prices: dict[str, float],
+    is_admin: bool = False,
+) -> int:
+    """Log one path step (L5): cost = sum(qty x live price) x attempts (owner or admin).
+
+    ``currencies`` are ``(name, qty per attempt)`` and ``prices`` maps currency
+    names to their live div prices -- no user-entered prices anywhere. A missing
+    (or unusable) price makes the step's cost unknown (None). Returns the step id.
+    """
+    action = action_title.strip()
+    if not 1 <= len(action) <= MAX_ACTION:
+        raise ValueError(f"action must be 1..{MAX_ACTION} characters")
+    if item_text is not None and len(item_text) > MAX_ITEM_TEXT:
+        raise ValueError(f"item_text must be at most {MAX_ITEM_TEXT} characters")
+    if attempts < 1:
+        raise ValueError("attempts must be >= 1")
+    payload: list[dict[str, Any]] = []
+    per_try = 0.0
+    known = True
+    for name, qty in currencies:
+        q = float(qty)
+        if math.isnan(q) or math.isinf(q) or q < 0:
+            raise ValueError("currency qty must be a finite number >= 0")
+        payload.append({"name": name, "qty": qty})
+        price = prices.get(name)
+        if price is None or math.isnan(price) or math.isinf(price) or price < 0:
+            known = False
+        else:
+            per_try += q * float(price)
+    cost = per_try * attempts if known else None
+    craft = _require_owner(conn, craft_id, user_id=user_id, is_admin=is_admin)
+    return _insert_step(
+        conn,
+        craft,
+        action=action,
+        payload=payload,
+        cost=cost,
+        item_text=item_text,
+        attempts=attempts,
+        step_index=step_index,
+        user_id=user_id,
+    )
 
 
 def set_status(
@@ -187,6 +328,7 @@ def set_status(
     is_admin: bool,
 ) -> None:
     """Set a craft's status (owner or admin only)."""
+    status = STATUS_ALIASES.get(status, status)
     if status not in VALID_STATUSES:
         raise ValueError(f"status must be one of {VALID_STATUSES}")
     _require_owner(conn, craft_id, user_id=user_id, is_admin=is_admin)
@@ -245,14 +387,29 @@ def total_cost(steps: list[CraftStep]) -> tuple[float, int]:
     return known, unknown
 
 
-def list_crafts(conn: sqlite3.Connection, league_id: int, *, limit: int = 100) -> list[Craft]:
-    """All users' crafts in the league, newest updated first."""
-    rows = conn.execute(
-        """SELECT c.*, u.username AS owner_name
-             FROM crafts c JOIN users u ON u.id = c.user_id
-            WHERE c.league_id = ?
-            ORDER BY c.updated_at DESC, c.id DESC
-            LIMIT ?""",
-        (league_id, limit),
-    ).fetchall()
+def list_crafts(
+    conn: sqlite3.Connection,
+    league_id: int,
+    *,
+    limit: int = 100,
+    user_id: int | None = None,
+    status: str | None = None,
+) -> list[Craft]:
+    """All users' crafts in the league, newest updated first (optionally filtered)."""
+    sql = """SELECT c.*, u.username AS owner_name
+               FROM crafts c JOIN users u ON u.id = c.user_id
+              WHERE c.league_id = ?"""
+    args: list[Any] = [league_id]
+    if user_id is not None:
+        sql += " AND c.user_id = ?"
+        args.append(user_id)
+    if status is not None:
+        status = STATUS_ALIASES.get(status, status)
+        if status not in VALID_STATUSES:
+            raise ValueError(f"status must be one of {VALID_STATUSES}")
+        sql += " AND c.status = ?"
+        args.append(status)
+    sql += " ORDER BY c.updated_at DESC, c.id DESC LIMIT ?"
+    args.append(limit)
+    rows = conn.execute(sql, tuple(args)).fetchall()
     return [_row_to_craft(r) for r in rows]

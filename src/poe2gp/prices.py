@@ -17,7 +17,19 @@ logger = logging.getLogger(__name__)
 
 ECONOMY_URL = "https://poe.ninja/poe2/api/economy/exchange/current/overview"
 # Ritual holds the omens, Abyss the bones; Alloys have no poe.ninja price.
-TYPES = ("Currency", "Essences", "Ritual", "Abyss")
+TYPES = (
+    "Currency",
+    "Essences",
+    "Ritual",
+    "Abyss",
+    "Breach",
+    "Delirium",
+    "Expedition",
+    "Runes",
+    "SoulCores",
+    "Idols",
+    "Fragments",
+)
 
 _DIVINE = "divine"
 
@@ -82,14 +94,23 @@ def _store_type(
         for i in [*(core.get("items") or []), *(data.get("items") or [])]
         if isinstance(i, dict) and i.get("id")
     }
+    # poe.ninja item icons (items[].image / core.items[].image); NULL when absent or not https.
+    images = {
+        str(i["id"]): str(i["image"])
+        for i in [*(core.get("items") or []), *(data.get("items") or [])]
+        if isinstance(i, dict)
+        and i.get("id")
+        and isinstance(i.get("image"), str)
+        and i["image"].startswith("https://")
+    }
     rates = core.get("rates") if isinstance(core.get("rates"), dict) else {}
     primary = core.get("primary")
     stored: set[str] = set()
 
-    def upsert(item_id: str, value: float) -> None:
+    def upsert(item_id: str, value: float, image: str | None = None) -> None:
         conn.execute(
-            """INSERT INTO price_cache (league_id, item_id, name, value_div, fetched_at)
-               VALUES (?, ?, ?, ?, ?)
+            """INSERT INTO price_cache (league_id, item_id, name, value_div, fetched_at, image)
+               VALUES (?, ?, ?, ?, ?, ?)
                ON CONFLICT(league_id, item_id) DO UPDATE SET
                  name = CASE
                           WHEN excluded.name = excluded.item_id
@@ -98,8 +119,9 @@ def _store_type(
                           ELSE excluded.name
                         END,
                  value_div = excluded.value_div,
-                 fetched_at = excluded.fetched_at""",
-            (league_id, item_id, names.get(item_id, item_id), value, fetched_at),
+                 fetched_at = excluded.fetched_at,
+                 image = COALESCE(excluded.image, price_cache.image)""",
+            (league_id, item_id, names.get(item_id, item_id), value, fetched_at, image),
         )
         stored.add(item_id)
 
@@ -122,7 +144,7 @@ def _store_type(
         else:
             logger.warning("no usable divine rate in core; skipping %s", item_id)
             continue
-        upsert(str(item_id), div)
+        upsert(str(item_id), div, images.get(str(item_id)))
 
     if stored:
         upsert(_DIVINE, 1.0)

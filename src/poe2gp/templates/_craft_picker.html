@@ -1,43 +1,57 @@
-{#- Target picker: `picker` = {sides: {prefix: [...], suffix: [...]}, essence_only: [...]}. Renders inputs only. -#}
-<div class="craft-sides">
-{% for side in ("prefix", "suffix") %}
-  <section class="craft-side">
-    <h3>{{ side|capitalize }}es ({{ picker.sides[side]|length }})</h3>
-    {% for f in picker.sides[side] %}
-    <div class="fam{% if f.checked %} fam-on{% endif %}">
-      <div class="fam-head">
-        <label class="fam-pick"><input type="checkbox" name="target" value="{{ f.id }}"{% if f.checked %} checked{% endif %}> <span>{{ f.label }}</span></label>
-        <label class="fam-min">min tier
-          <select name="min__{{ f.id }}">
-            <option value="">any</option>
-            {% for t in f.tiers if t.available %}<option value="{{ t.tier }}"{% if f.min == t.tier %} selected{% endif %}>T{{ t.tier }} or better</option>{% endfor %}
-          </select>
-        </label>
-      </div>
-      <details class="fam-tiers">
-        <summary>{{ f.tiers|length }} tiers</summary>
-        <div class="table-wrap"><table class="tier-table">
-          <thead><tr><th>Tier</th><th>Level</th><th>Modifier</th></tr></thead>
-          <tbody>
-          {% for t in f.tiers %}
-            <tr class="{% if not t.available %}tier-locked{% endif %}"><td>T{{ t.tier }}</td><td>{{ t.level }}</td><td>{{ t.text }}{% if not t.available %} <span class="muted">needs ilvl {{ t.level }}</span>{% endif %}</td></tr>
-          {% endfor %}
-          </tbody>
-        </table></div>
-      </details>
-    </div>
-    {% else %}<p class="muted">No {{ side }} modifiers.</p>{% endfor %}
-  </section>
-{% endfor %}
+{#- Mod picker. `picker` = {sides: {prefix: [...], suffix: [...]}, essence_only: [...]}.
+    One row per mod family; the tier chips set the minimum tier (the select is the no-JS fallback). -#}
+{% macro fam_row(f, side) %}
+<div class="fam{% if f.checked %} fam-on{% endif %}{% if f.blocked %} fam-blocked{% endif %}" data-side="{{ side }}" data-groups="{{ f.groups|join(' ') }}" data-label="{{ f.label }}" data-text="{{ f.label|lower }}">
+  <label class="fam-pick"><input type="checkbox" name="target" value="{{ f.id }}"{% if f.checked %} checked{% endif %}{% if f.blocked %} disabled{% endif %}> <span class="fam-label">{{ f.label }}</span></label>
+  {% if f.tiers %}
+  <div class="fam-min">
+    <span class="fam-min-label">min tier</span>
+    <span class="tier-chips" role="group" aria-label="Minimum tier for {{ f.label }}">
+      {% for t in f.tiers %}<button type="button" class="tier-chip{% if f.min and t.tier <= f.min %} on{% endif %}{% if not t.available %} tier-locked{% endif %}" data-tier="{{ t.tier }}" title="T{{ t.tier }}: {{ t.text }}{% if not t.available %} (needs ilvl {{ t.level }}){% endif %}" aria-pressed="{{ 'true' if f.min == t.tier else 'false' }}"{% if not t.available %} disabled{% endif %}>T{{ t.tier }}</button>{% endfor %}
+    </span>
+    <select name="min__{{ f.id }}" class="fam-min-select" aria-label="Minimum tier for {{ f.label }}">
+      <option value="">any</option>
+      {% for t in f.tiers if t.available %}<option value="{{ t.tier }}"{% if f.min == t.tier %} selected{% endif %}>T{{ t.tier }} or better</option>{% endfor %}
+    </select>
+  </div>
+  {% else %}
+  <div class="fam-min"><span class="badge-essence">essence only</span> <span class="muted">{% if f.via %}via {{ f.via|join(", ") }}{% else %}on the item{% endif %}</span></div>
+  {% endif %}
+  <span class="fam-reason" data-reason>{{ f.blocked }}</span>
+  {% if f.tiers %}
+  <details class="fam-tiers">
+    <summary>tier details</summary>
+    <div class="table-wrap"><table class="tier-table">
+      <thead><tr><th>Tier</th><th>Level</th><th>Modifier</th></tr></thead>
+      <tbody>
+      {% for t in f.tiers %}
+        <tr{% if not t.available %} class="tier-locked"{% endif %}><td>T{{ t.tier }}</td><td>{{ t.level }}</td><td>{{ t.text }}{% if not t.available %} <span class="muted">needs ilvl {{ t.level }}</span>{% endif %}</td></tr>
+      {% endfor %}
+      </tbody>
+    </table></div>
+  </details>
+  {% endif %}
 </div>
-{% if picker.essence_only %}
-<section class="craft-ess">
-  <h3>Only via essences / alloys</h3>
-  <ul class="plain-list">
-  {% for e in picker.essence_only %}
-    <li><label class="fam-pick"><input type="checkbox" name="target" value="{{ e.id }}"{% if e.checked %} checked{% endif %}> <span>{{ e.label }}</span></label>
-      <span class="muted">({{ e.side }}{% if e.via %}, only via {{ e.via|join(", ") }}{% else %}, on the item{% endif %})</span></li>
+{% endmacro %}
+{% set n_prefix = namespace(v=0) %}{% set n_suffix = namespace(v=0) %}
+{% for f in picker.sides.prefix if f.checked %}{% set n_prefix.v = n_prefix.v + 1 %}{% endfor %}
+{% for f in picker.essence_only if f.checked and f.side == "prefix" %}{% set n_prefix.v = n_prefix.v + 1 %}{% endfor %}
+{% for f in picker.sides.suffix if f.checked %}{% set n_suffix.v = n_suffix.v + 1 %}{% endfor %}
+{% for f in picker.essence_only if f.checked and f.side == "suffix" %}{% set n_suffix.v = n_suffix.v + 1 %}{% endfor %}
+<div class="craft-picker" data-max="3">
+  <div class="cp-top">
+    <input type="search" class="cp-search" placeholder="Search modifiers..." aria-label="Search modifiers" autocomplete="off">
+    <p class="cp-counter" aria-live="polite" data-counter>prefixes {{ n_prefix.v }}/3, suffixes {{ n_suffix.v }}/3</p>
+  </div>
+  <div class="craft-sides">
+  {% for side in ("prefix", "suffix") %}
+    <section class="craft-side" data-side="{{ side }}">
+      <h3>{{ side|capitalize }}es <span class="muted">({{ picker.sides[side]|length + (picker.essence_only|selectattr("side", "equalto", side)|list|length) }})</span></h3>
+      {% for f in picker.sides[side] %}{{ fam_row(f, side) }}{% endfor %}
+      {% for e in picker.essence_only if e.side == side %}{{ fam_row({"id": e.id, "label": e.label, "checked": e.checked, "blocked": e.blocked, "groups": e.groups, "tiers": [], "via": e.via, "min": none}, side) }}{% endfor %}
+      {% if not picker.sides[side] and not (picker.essence_only|selectattr("side", "equalto", side)|list) %}<p class="muted">No {{ side }} modifiers.</p>{% endif %}
+      <p class="muted cp-nomatch" hidden>No {{ side }} matches the search.</p>
+    </section>
   {% endfor %}
-  </ul>
-</section>
-{% endif %}
+  </div>
+</div>

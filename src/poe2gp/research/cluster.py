@@ -199,6 +199,12 @@ def _norm_set(values: list[str]) -> set[str]:
     return {kb.normalize_name(v) for v in values}
 
 
+def _method_archetype(conn: sqlite3.Connection, method_id: int) -> str | None:
+    """Archetype id of a method's cluster key ("archetype|<id>"), else None."""
+    key = cluster_key_of(conn, "method", method_id)
+    return key[len("archetype|") :] if key and key.startswith("archetype|") else None
+
+
 def _merge_method_fields(
     conn: sqlite3.Connection, keep: dict[str, Any], drop: dict[str, Any]
 ) -> None:
@@ -224,6 +230,13 @@ def _merge_method_fields(
         not keep["first_seen_at"] or drop["first_seen_at"] < keep["first_seen_at"]
     ):
         updates["first_seen_at"] = drop["first_seen_at"]
+    if (
+        drop["participation"] == "service"
+        and keep["participation"] != "service"
+        and not keep["locked"]
+        and _method_archetype(conn, int(keep["id"])) not in taxonomy.PARTY_ARCHETYPES
+    ):  # a 'service' drop must not lose its classification (C7)
+        updates["participation"] = "service"
     if updates:
         kb.update_method(conn, int(keep["id"]), **updates)
     roles = {
@@ -624,6 +637,8 @@ def apply_plan(conn: sqlite3.Connection, plan: ReclusterPlan) -> int:
             if row["cluster_key"].split("|", 1)[1] not in ids:  # archetype left the taxonomy
                 conn.execute("DELETE FROM entity_clusters WHERE id = ?", (row["id"],))
         for g in plan.groups:
+            # key the keep first, so field merges see its archetype (party-by-definition guard)
+            set_cluster(conn, plan.league_id, g.entity_type, g.key, g.keep.id)
             for m in g.drop:
                 merge_entities(conn, g.entity_type, g.keep.id, m.id)
                 merged += 1

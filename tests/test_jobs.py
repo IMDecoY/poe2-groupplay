@@ -149,6 +149,50 @@ def test_scheduler_not_started_when_off(settings: Settings) -> None:
         assert c.app.state.scheduler is None  # type: ignore[attr-defined]
 
 
+def test_price_refresh_runs_even_when_schedule_off(
+    settings: Settings, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Prices are automatic: schedule=off keeps research off but still starts the price job."""
+    import dataclasses
+
+    import poe2gp.app as app_mod
+
+    def fake_make_jobs(*_a: object, **_k: object) -> dict[str, object]:
+        noop = lambda _slug: None  # noqa: E731
+        return {"prices": noop, "research": noop, "ninja_snapshot": noop, "league_sync": noop}
+
+    monkeypatch.setattr(app_mod, "make_jobs", fake_make_jobs)
+    on = dataclasses.replace(settings, price_refresh=True)
+    with TestClient(create_app(on)) as c:
+        sched = c.app.state.scheduler  # type: ignore[attr-defined]
+        assert sched is not None
+        assert sorted(sched._jobs) == ["prices"]
+    off = dataclasses.replace(settings, price_refresh=False)
+    with TestClient(create_app(off)) as c:
+        assert c.app.state.scheduler is None  # type: ignore[attr-defined]
+
+
+def test_scheduler_skips_unregistered_jobs(settings: Settings, conn_factory: object) -> None:
+    from datetime import UTC, datetime
+
+    from poe2gp.scheduler import Scheduler
+
+    sched = Scheduler(
+        conn_factory=conn_factory,  # type: ignore[arg-type]
+        preset="off",
+        jobs={},
+        clock=lambda: datetime.now(UTC),
+        sleep=lambda _s: None,  # type: ignore[arg-type,return-value]
+        close_conn=False,
+    )
+    conn = db.connect(settings.db_path)
+    try:
+        sched._run_job(conn, "ninja_snapshot", "x", datetime.now(UTC))  # no KeyError
+        assert sched._last_run(conn, "ninja_snapshot", "x") is None
+    finally:
+        conn.close()
+
+
 def test_jobs_ninja_snapshot_alerts_even_without_new_rows(
     settings: Settings, conn_factory: object
 ) -> None:
@@ -162,8 +206,8 @@ def test_jobs_ninja_snapshot_alerts_even_without_new_rows(
             "VALUES (50, 'hot', 'Hot League', 'current', 'hot')"
         )
         conn.execute(
-            "INSERT INTO farm_methods (league_id, slug, name, trend_score) "
-            "VALUES (50, 'm', 'Hot Method', 4.0)"
+            "INSERT INTO farm_methods (league_id, slug, name, trend_score, group_score) "
+            "VALUES (50, 'm', 'Hot Method', 4.0, 0.8)"
         )
         method_id = conn.execute("SELECT id FROM farm_methods").fetchone()["id"]
         recent = (datetime.now(UTC) - timedelta(hours=2)).strftime("%Y-%m-%dT%H:%M:%SZ")

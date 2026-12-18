@@ -81,7 +81,9 @@ def _mock_client(handler: Callable[[httpx.Request], httpx.Response]) -> httpx.Cl
 def test_migration_003_tables(tmp_path: Path) -> None:
     c = db.connect(tmp_path / "test.db")
     try:
-        assert db.migrate(c) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+        versions = db.migrate(c)
+        assert versions == sorted(versions)  # applied in order, no gaps skipped
+        assert set(range(1, 16)) | {18} <= set(versions)  # 018 adds price_cache.image
         rows = c.execute("SELECT name FROM sqlite_master WHERE type='table'").fetchall()
         tables = {row["name"] for row in rows}
         assert NEW_TABLES <= tables, f"missing: {NEW_TABLES - tables}"
@@ -207,8 +209,8 @@ def test_refresh_all_types(conn: sqlite3.Connection) -> None:
 
     assert seen == list(prices.TYPES)
     rows = {row["item_id"]: dict(row) for row in conn.execute("SELECT * FROM price_cache")}
-    # 4 type items + the forced divine row; distinct items only, so 5
-    assert stored == 5
+    # one item per type + the forced divine row; distinct items only
+    assert stored == len(prices.TYPES) + 1
     assert rows["currency-orb"]["value_div"] == pytest.approx(1.5)
     assert rows["essences-orb"]["name"] == "Essences Orb"
     assert rows["ritual-orb"]["name"] == "Ritual Orb"
@@ -221,7 +223,7 @@ def test_refresh_all_types(conn: sqlite3.Connection) -> None:
 
 
 def test_refresh_partial_failure(conn: sqlite3.Connection) -> None:
-    """T2.2: a failing type (Essences -> 500) is skipped, the other three are kept."""
+    """T2.2: a failing type (Essences -> 500) is skipped, the others are kept."""
     league = _league(conn)
 
     def handler(request: httpx.Request) -> httpx.Response:
@@ -235,9 +237,9 @@ def test_refresh_partial_failure(conn: sqlite3.Connection) -> None:
     with _mock_client(handler) as client:
         stored = prices.refresh_prices(conn, client, league, NOW)
 
-    assert stored == 4  # Currency, Ritual, Abyss + divine; nothing from Essences
+    assert stored == len(prices.TYPES)  # every type but Essences + the forced divine row
     rows = {row["item_id"] for row in conn.execute("SELECT item_id FROM price_cache")}
-    assert rows == {"currency-orb", "ritual-orb", "abyss-orb", "divine"}
+    assert rows == {f"{t.lower()}-orb" for t in prices.TYPES if t != "Essences"} | {"divine"}
 
 
 def test_price_book_missing(conn: sqlite3.Connection) -> None:
@@ -257,3 +259,71 @@ def test_price_book_missing(conn: sqlite3.Connection) -> None:
     assert prices.price_book(conn, 12345) == {}
     assert prices.price_by_name({}, "Divine Orb") is None
     assert prices.prices_fetched_at(conn, 12345) is None
+
+
+def test_refresh_stores_image(conn: sqlite3.Connection) -> None:
+    """018: https image URLs are cached (items[] and core.items[]); others are not."""
+    league = _league(conn)
+    icon = "https://assets.poe.ninja/gen/CurrencyUpgradeToRare.png"
+    payload = {
+        "core": {
+            "items": [{"id": "divine", "name": "Divine Orb", "image": icon}],
+            "rates": {"divine": 1.0},
+            "primary": "divine",
+        },
+        "items": [
+            {"id": "alch", "name": "Orb of Alchemy", "image": icon},
+            {"id": "chaos", "name": "Chaos Orb", "image": "/gen/relative.png"},
+        ],
+        "lines": [
+            {"id": "alch", "primaryValue": 1.5},
+            {"id": "chaos", "primaryValue": 0.2},
+            {"id": "divine", "primaryValue": 1.0},
+        ],
+    }
+    with _client(payload) as client:
+        prices.refresh_prices(conn, client, league, NOW)
+    rows = {
+        row["item_id"]: row["image"]
+        for row in conn.execute("SELECT item_id, image FROM price_cache")
+    }
+    assert rows["alch"] == icon
+    assert rows["divine"] == icon  # core.items carries the divine icon too
+    assert rows["chaos"] is None  # a relative path is not an icon URL
+
+    stripped = {  # same item, no image anywhere: value updates, icon survives
+        "core": {"items": [], "rates": {"divine": 1.0}, "primary": "divine"},
+        "items": [{"id": "alch", "name": "Orb of Alchemy"}],
+        "lines": [{"id": "alch", "primaryValue": 1.0}],
+    }
+    with _client(stripped) as client:
+        prices.refresh_prices(conn, client, league, NOW)
+    row = conn.execute("SELECT image, value_div FROM price_cache WHERE item_id = 'alch'").fetchone()
+    assert row["image"] == icon
+    assert row["value_div"] == pytest.approx(1.0)
+
+
+def test_price_map_new_types(conn: sqlite3.Connection) -> None:
+    """P4: omens (Ritual), catalysts (Breach), runes and soul cores price via price_map."""
+    league = _league(conn)
+    items = {
+        "Ritual": ("omen-of-the-siege", "Omen of the Siege", 0.25),
+        "Breach": ("blood-catalyst", "Breach Catalyst", 1.5),
+        "Runes": ("rune-of-life", "Rune of Life", 0.1),
+        "SoulCores": ("soul-core", "Soul Core", 3.0),
+    }
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        item_type = request.url.params["type"]
+        item_id, name, value = items.get(
+            item_type, (f"{item_type.lower()}-x", f"{item_type} X", 1.0)
+        )
+        return httpx.Response(200, json=_payload(item_id, name, value))
+
+    with _mock_client(handler) as client:
+        prices.refresh_prices(conn, client, league, NOW)
+
+    pm = prices.price_map(conn, league["id"])
+    for item_id, name, value in items.values():
+        assert pm[item_id.lower()] == pytest.approx(value)
+        assert pm[name.lower()] == pytest.approx(value)

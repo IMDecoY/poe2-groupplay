@@ -8,6 +8,8 @@ import sqlite3
 from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime, timedelta
 
+from poe2gp import prices
+
 logger = logging.getLogger(__name__)
 
 _LEAGUE_START_WINDOW = timedelta(days=14)
@@ -24,6 +26,10 @@ _INTERVALS: dict[str, timedelta] = {
 _INTERVAL_IDLE = timedelta(hours=24)
 _LEAGUE_SYNC_INTERVAL = timedelta(hours=24)
 _NINJA_SNAPSHOT_INTERVAL = timedelta(hours=24)
+# Prices: due when the newest cached price for a league is older than this (or none).
+_PRICE_INTERVAL = timedelta(hours=1)
+# A failed fetch keeps the old rows (fetched_at never moves), so retry at most this often.
+_PRICE_RETRY = timedelta(minutes=15)
 
 
 def research_interval(
@@ -121,6 +127,8 @@ class Scheduler:
         _set_setting(conn, f"sched.{job}.{slug or '_'}", now.isoformat())
 
     def _run_job(self, conn: sqlite3.Connection, job: str, slug: str, now: datetime) -> None:
+        if job not in self._jobs:  # e.g. schedule=off registers only the price job
+            return
         self._record(conn, job, slug, now)
         try:
             self._jobs[job](slug)
@@ -137,7 +145,7 @@ class Scheduler:
         conn = self._conn_factory()
         try:
             leagues = conn.execute(
-                "SELECT slug, name, start_at, status, hardcore FROM leagues"
+                "SELECT id, slug, name, start_at, status, hardcore FROM leagues"
             ).fetchall()
             for league in leagues:
                 slug = str(league["slug"])
@@ -154,6 +162,19 @@ class Scheduler:
                         if last is None or now - last >= _NINJA_SNAPSHOT_INTERVAL:
                             self._run_job(conn, "ninja_snapshot", slug, now)
                             started.append(("ninja_snapshot", slug))
+
+                        # Prices run when the newest cache is stale (or missing); the job
+                        # logs failures and keeps the old rows, so a stale cache just retries.
+                        if "prices" in self._jobs:
+                            newest = prices.prices_fetched_at(conn, int(league["id"]))
+                            newest_dt = None if newest is None else _parse_dt(newest)
+                            last_try = self._last_run(conn, "prices", slug)
+                            retry_ok = last_try is None or now - last_try >= _PRICE_RETRY
+                            if (newest_dt is None or now - newest_dt >= _PRICE_INTERVAL) and (
+                                retry_ok
+                            ):
+                                self._run_job(conn, "prices", slug, now)
+                                started.append(("prices", slug))
 
                     last = self._last_run(conn, "research", slug)
                     due = next_research_at(self._preset, start_at, last, now)

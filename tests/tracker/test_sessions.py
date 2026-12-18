@@ -75,11 +75,6 @@ def test_non_member_403(admin_client: TestClient, member_client: TestClient) -> 
     url = f"/l/{SLUG}/group/{gid}/sessions"
     assert member_client.get(url).status_code == 403
     assert _post(member_client, gid).status_code == 403
-    r = member_client.post(
-        f"{url}/prices",
-        data={"csrf_token": member_client.csrf_token},  # type: ignore[attr-defined]
-    )
-    assert r.status_code == 403
     # once added, the member may see and log
     conn = _open(admin_client)
     try:
@@ -148,36 +143,14 @@ def test_validation_errors(admin_client: TestClient) -> None:
         conn.close()
 
 
-def test_refresh_prices_uses_client_factory(admin_client: TestClient) -> None:
-    league_id, gid, _ = _setup(admin_client)
-    payload = {
-        "core": {"primary": "divine", "rates": {}},
-        "items": [{"id": "alch", "name": "Orb of Alchemy"}],
-        "lines": [{"id": "alch", "primaryValue": 0.02}],
-    }
-
-    def handler(request: httpx.Request) -> httpx.Response:
-        return httpx.Response(200, json=payload)
-
-    admin_client.app.state.http_client_factory = lambda: httpx.Client(  # type: ignore[attr-defined]
-        transport=httpx.MockTransport(handler)
-    )
-    r = admin_client.post(
-        f"/l/{SLUG}/group/{gid}/sessions/prices",
-        data={"csrf_token": admin_client.csrf_token},  # type: ignore[attr-defined]
-        follow_redirects=False,
-    )
-    assert r.status_code == 303
-    assert "refreshed=2" in r.headers["location"]
-    conn = _open(admin_client)
-    try:
-        row = conn.execute(
-            "SELECT value_div FROM price_cache WHERE league_id = ? AND item_id = 'alch'",
-            (league_id,),
-        ).fetchone()
-    finally:
-        conn.close()
-    assert row is not None and row["value_div"] == 0.02
+def test_manual_price_refresh_is_gone(admin_client: TestClient) -> None:
+    """Prices refresh automatically: the POST route and the button are removed."""
+    _, gid, _ = _setup(admin_client)
+    r = admin_client.post(f"/l/{SLUG}/group/{gid}/sessions/prices", data={}, follow_redirects=False)
+    assert r.status_code == 404
+    page = admin_client.get(f"/l/{SLUG}/group/{gid}/sessions")
+    assert "Refresh prices" not in page.text
+    assert "Total value override" in page.text  # the user's own sale values stay
 
 
 def test_unpriced_warning_clears_after_prices_arrive(admin_client: TestClient) -> None:

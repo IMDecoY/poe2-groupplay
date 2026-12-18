@@ -1,40 +1,164 @@
 {% extends "base.html" %}
-{% from "_craft_actions.html" import item_card, actions_list %}
-{% block title %}{{ craft.title }} - Crafts - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% from "_craft_actions.html" import item_card, money, div, target_lines, status_tag %}
+{% block title %}{{ craft.title }} - Craft list - {{ league.name }} - PoE2 Group Play{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/craft.css">{% endblock %}
 {% block content %}
-<h1>{{ craft.title }} <span class="status-tag status-{{ craft.status }}">{{ craft.status }}</span></h1>
-<p><a href="/l/{{ league.slug }}/crafts">All crafts</a>
-  <span class="muted">&middot; {{ craft.base_name }}, item level {{ craft.ilvl }}, by {{ craft.owner_name }}</span></p>
+{% set epd = prices.epd %}
+<p class="crumbs"><a href="/l/{{ league.slug }}/craft">&larr; Craft list</a></p>
+<h1>{{ craft.title }} {{ status_tag(craft.status) }}</h1>
 {% if data_empty %}<p class="error" role="alert">Craft data not built - run <code>poe2gp craft-data refresh</code>.</p>{% endif %}
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 
-<section class="panel">
-  <h2>Targets</h2>
-  <p>{% for t in target_labels %}<span class="chip">{{ t.label }} ({{ t.side }}){% if t.min %} T{{ t.min }}+{% endif %}</span>{% endfor %}</p>
-  <p data-testid="running-total">Spent so far: <b>{{ "%.2f"|format(spent) }} div</b>{% if spent_ex is not none %} / {{ "%.1f"|format(spent_ex) }} ex{% endif %}
-    {% if unknown %}<span class="muted">(+ {{ unknown }} step{{ "s" if unknown != 1 }} without price)</span>{% endif %}</p>
-  {% if links %}<p class="muted">
-    {% if links.trade %}<a href="{{ links.trade }}" target="_blank" rel="noopener noreferrer">Trade search for this base</a> &middot; {% endif %}
-    <a href="{{ links.poe2db }}" target="_blank" rel="noopener noreferrer">poe2db</a></p>{% endif %}
-  {% if can_edit %}
-  <form class="inline-form" method="post" action="/l/{{ league.slug }}/crafts/{{ craft.id }}/status">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    {% for s in ("open", "done", "abandoned") if s != craft.status %}
-    <button type="submit" name="status" value="{{ s }}">Mark {{ s }}</button>
-    {% endfor %}
-  </form>
-  {% endif %}
+<section class="cd-head">
+  <div class="craft-card">
+    <span class="item-card rarity-rare craft-itemcard">
+      <span class="ic-head"><span class="ic-name">{{ craft.base_name }}</span><span class="ic-base">wanted modifiers</span></span>
+      <span class="ic-req">item level {{ craft.ilvl }} &middot; {{ craft.owner_name }}{% if craft.source == "build" %} &middot; from a build{% endif %}</span>
+      <span class="ic-block ic-explicits">{{ target_lines(target_chips) }}</span>
+    </span>
+  </div>
+  {% if current %}<div><p class="cd-cap muted">Current item (from the last paste)</p>{{ item_card(current) }}</div>{% endif %}
+  <div class="cd-summary panel">
+    {% if plan_total %}
+    <p class="cd-big" data-testid="plan-total"><span class="cd-lab">Expected total</span>
+      {% if plan_total.div == 0 and plan_total.at_least %}<span class="muted">unknown so far</span>{% else %}{{ money(plan_total.div, epd, "at least " if plan_total.at_least else "~") }}{% endif %}</p>
+    <p class="muted cd-est">estimate, equal mod odds{% if plan_total.at_least %} &middot; some steps have unknown odds, so the real cost is higher{% endif %}</p>
+    {% endif %}
+    <p class="cd-big" data-testid="running-total"><span class="cd-lab">Spent so far</span> {{ money(spent, epd) }}
+      {% if unknown %}<span class="muted">(+ {{ unknown }} step{{ "s" if unknown != 1 }} without price)</span>{% endif %}</p>
+    {% if links %}<p class="muted">
+      {% if links.trade %}<a href="{{ links.trade }}" target="_blank" rel="noopener noreferrer">Trade search for this base</a> &middot; {% endif %}
+      <a href="{{ links.poe2db }}" target="_blank" rel="noopener noreferrer">poe2db</a></p>{% endif %}
+    {% if can_edit %}
+    <form class="cd-status" method="post" action="/l/{{ league.slug }}/crafts/{{ craft.id }}/status">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      {% if craft.status in ("planned", "crafting") %}
+      <button type="submit" name="status" value="done">Mark craft done</button>
+      <button type="submit" name="status" value="abandoned" class="secondary">Abandon</button>
+      {% else %}
+      <button type="submit" name="status" value="{{ 'crafting' if history else 'planned' }}" class="secondary">Reopen</button>
+      {% endif %}
+    </form>
+    {% endif %}
+  </div>
 </section>
 
-<section class="panel">
-  <h2>Steps</h2>
-  {% for row in rows %}
+{% if mode != "none" %}
+<section class="panel cd-path" id="path">
+  <h2>{% if mode == "route" %}Craft path{% else %}Next step{% endif %}</h2>
+  <p class="muted">
+    {% if mode == "route" %}From a white {{ craft.base_name }}. Tick steps off as you do them; paste the item after any step and the rest of the path is re-planned from it.
+    {% else %}Planned from the item you pasted, best option first. Pick one, do it, then log it (with the new item pasted) for the next step.{% endif %}
+    Tries are an <b>estimate, equal mod odds</b> (real weights are not in the game data).</p>
+  {% for n in notes %}
+  <div class="craft-stop" role="note"><strong>{{ n.title }}</strong><p>{{ n.explanation }}</p></div>
+  {% endfor %}
+  <ol class="timeline">
+  {% for r in timeline %}
+    {% set a = r.action %}
+    <li class="tl-step{% if r.done %} tl-isdone{% endif %}" id="path-step-{{ r.index }}">
+      <span class="tl-num" aria-hidden="true">{% if r.done %}&#10003;{% else %}{{ r.number }}{% endif %}</span>
+      <div class="tl-body">
+        <div class="tl-head">
+          <strong class="tl-title">{{ a.title }}</strong>
+          <span class="cert cert-{{ a.certainty }}">{{ a.certainty }}</span>
+          {% if r.done %}<span class="tl-donetag">done &times;{{ r.done.attempts }}{% if not r.done.unknown %}, {{ money(r.done.cost, epd) }}{% endif %}</span>{% endif %}
+        </div>
+        {% if a.explanation %}<p class="tl-expl">{{ a.explanation }}</p>{% endif %}
+        {% if a.omen_reason %}<p class="muted">Omen: {{ a.omen_reason }}</p>{% endif %}
+        {% if a.removal_target %}<p class="muted">Removes: {{ a.removal_target }}</p>{% endif %}
+        {% if a.currencies or a.omen %}
+        <div class="ca-uses">
+          {% for c in a.currencies %}<span class="chip">{{ c.qty }} &times; {{ c.name }}{% if c.price_div is not none %} <span class="muted">({{ div(c.price_div) }} div)</span>{% endif %}</span>{% endfor %}
+          {% if a.omen %}<span class="chip chip-omen">{{ a.omen }}{% if a.omen_price_div is not none %} <span class="muted">({{ div(a.omen_price_div) }} div)</span>{% endif %}</span>{% endif %}
+        </div>
+        {% endif %}
+        <dl class="tl-nums">
+          <div><dt>Tries</dt><dd>
+            {% if a.certainty == "certain" and a.tries_est == 1 %}1
+            {% elif a.tries_est is not none %}~{{ a.tries_est }} <span class="est">estimate, equal mod odds</span>
+            {% else %}<span class="muted">unknown</span>{% if a.estimate_note %} <span class="est">{{ a.estimate_note }}</span>{% endif %}{% endif %}
+          </dd></div>
+          <div><dt>Cost per try</dt><dd>
+            {% if a.cost_div is not none %}{{ money(a.cost_div, epd) }}
+            {% elif a.currencies or a.omen %}<span class="muted">unknown</span>{% if a.missing_prices %} <span class="est">no price for {{ a.missing_prices|join(", ") }}</span>{% endif %}
+            {% else %}<span class="muted">free</span>{% endif %}
+          </dd></div>
+          <div><dt>Expected cost</dt><dd>
+            {% if a.cost_est_div is not none %}{{ money(a.cost_est_div, epd, "~") }}
+            {% else %}<span class="muted">per try only</span>{% endif %}
+          </dd></div>
+          {% if mode == "route" %}
+          <div><dt>Running total</dt><dd>{% if r.run_div == 0 and r.run_at_least %}<span class="muted">unknown so far</span>{% else %}{{ money(r.run_div, epd, "at least " if r.run_at_least else "~") }}{% endif %} <span class="est">estimate, equal mod odds</span></dd></div>
+          {% endif %}
+        </dl>
+        {% if a.notes %}
+        <details class="tl-notes"><summary>notes</summary>
+          <ul class="ca-notes">{% for n in a.notes %}<li>{{ n.text }} <span class="basis basis-{{ n.basis|replace(' ', '-') }}">{{ n.basis }}</span></li>{% endfor %}</ul>
+        </details>
+        {% endif %}
+        {% if can_edit %}
+        <form class="tl-form" method="post" action="/l/{{ league.slug }}/crafts/{{ craft.id }}/steps">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="step_index" value="{{ r.index }}">
+          <input type="hidden" name="title" value="{{ a.title }}">
+          <div class="tl-row">
+            <label>Attempts <input type="number" name="attempts" min="1" max="1000" value="{{ r.default_attempts }}"></label>
+            <button type="submit">{% if r.done %}Log more{% else %}Done{% endif %}</button>
+          </div>
+          <details class="tl-paste"><summary>Paste the item after this step (optional)</summary>
+            <textarea name="item_text" rows="7" maxlength="8192" class="import-box" placeholder="Ctrl+Alt+C copy of the item"></textarea>
+          </details>
+        </form>
+        {% endif %}
+      </div>
+    </li>
+  {% endfor %}
+  </ol>
+</section>
+{% endif %}
+
+{% if can_edit %}
+<section class="panel cd-other" id="other-step">
+  <h2>Other step</h2>
+  <p class="muted">Used something that is not on the path? Pick the currency; the price is the live one.</p>
+  <form class="stack other-form" method="post" action="/l/{{ league.slug }}/crafts/{{ craft.id }}/steps/other">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="of-row">
+      <label class="of-cur">Currency
+        <select name="currency" required>
+          <option value="">Choose...</option>
+          {% if other_path %}<optgroup label="Used on this path">
+            {% for n, p in other_path %}<option value="{{ n }}"{% if form.currency == n %} selected{% endif %}>{{ n }} ({{ div(p) }} div)</option>{% endfor %}
+          </optgroup>{% endif %}
+          <optgroup label="All priced items">
+            {% for n, p in other_all %}<option value="{{ n }}"{% if form.currency == n %} selected{% endif %}>{{ n }} ({{ div(p) }} div)</option>{% endfor %}
+          </optgroup>
+        </select>
+      </label>
+      <label>Qty per try <input type="number" name="qty" min="1" max="10000" value="{{ form.qty or 1 }}"></label>
+      <label>Attempts <input type="number" name="attempts" min="1" max="1000" value="{{ form.attempts or 1 }}"></label>
+    </div>
+    <label>Note <span class="muted">(optional)</span> <input type="text" name="label" maxlength="200" value="{{ form.label or '' }}" placeholder="e.g. Bought a better base"></label>
+    <details class="tl-paste"><summary>Paste the item after this step (optional)</summary>
+      <textarea name="item_text" rows="7" maxlength="8192" class="import-box" placeholder="Ctrl+Alt+C copy of the item">{{ form.item_text or "" }}</textarea>
+    </details>
+    <div><button type="submit">Log step</button></div>
+  </form>
+</section>
+{% else %}
+<p class="muted">Only {{ craft.owner_name }} and admins can log steps.</p>
+{% endif %}
+
+<details class="panel cd-history" id="history"{% if error %} open{% endif %}>
+  <summary><h2>History <span class="cl-count">{{ history|length }}</span></h2>
+    <span class="muted">Spent {{ money(spent, epd) }}{% if unknown %} (+ {{ unknown }} unpriced){% endif %}</span></summary>
+  {% for row in history %}
   <article class="craft-step" id="step-{{ row.step.id }}">
-    <h3>{{ loop.index }}. {{ row.step.action }}</h3>
+    <h3>{{ loop.index }}. {{ row.step.action }}{% if row.step.attempts > 1 %} <span class="muted">&times;{{ row.step.attempts }}</span>{% endif %}</h3>
     <p class="muted">{{ row.step.created_at[:16]|replace("T", " ") }}
       {% for c in row.step.currencies %}<span class="chip">{{ c.qty }} &times; {{ c.name }}</span>{% endfor %}
-      {% if row.step.cost_div is not none %}<b>{{ "%.2f"|format(row.step.cost_div) }} div</b>{% if prices.epd %} / {{ "%.1f"|format(row.step.cost_div * prices.epd) }} ex{% endif %}{% else %}cost unknown{% endif %}
+      {% if row.step.cost_div is not none %}{{ money(row.step.cost_div, epd) }}{% else %}cost unknown{% endif %}
     </p>
     {% if row.problem %}<p class="error">Item text not readable: {{ row.problem }}</p>{% endif %}
     {% if row.card %}
@@ -58,40 +182,7 @@
     {% endif %}
   </article>
   {% else %}<p class="muted">No steps logged yet.</p>{% endfor %}
-</section>
-
-{% if actions %}
-<section class="panel">
-  <h2>{{ actions_heading }}</h2>
-  {{ actions_list(actions, prices.epd) }}
-</section>
-{% endif %}
-
-{% if can_edit %}
-<section class="panel">
-  <h2>Log a step</h2>
-  <form class="stack" method="post" action="/l/{{ league.slug }}/crafts/{{ craft.id }}/steps">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <label>Action taken
-      <select name="choice">
-        {% for a in actions if a.kind != "stop" %}<option value="{{ a.title }}"{% if form.choice == a.title %} selected{% endif %}>{{ a.title }}</option>{% endfor %}
-        <option value="free"{% if form.choice == "free" or not actions|selectattr("kind", "ne", "stop")|list %} selected{% endif %}>Something else (describe below)</option>
-      </select>
-    </label>
-    <label>Attempts (multiplies the suggested currencies) <input type="number" name="times" min="1" max="1000" value="{{ form.times or 1 }}"></label>
-    <label>Own action (only when "Something else") <input type="text" name="free_action" maxlength="200" value="{{ form.free_action or '' }}"></label>
-    <label>Own currencies, one per line (<code>3 x Chaos Orb</code>)
-      <textarea name="free_currencies" rows="3">{{ form.free_currencies or "" }}</textarea>
-    </label>
-    <label>Item after the step (Ctrl+Alt+C copy)
-      <textarea name="item_text" rows="8" maxlength="8192" class="import-box">{{ form.item_text or "" }}</textarea>
-    </label>
-    <button type="submit">Log step</button>
-  </form>
-</section>
-{% else %}
-<p class="muted">Only {{ craft.owner_name }} and admins can log steps.</p>
-{% endif %}
+</details>
 
 {% include "_craft_prices.html" %}
 {% include "_craft_foot.html" %}

@@ -63,6 +63,7 @@ METHOD_FIELDS: tuple[str, ...] = (
     "created_by",
     "origin_id",
     "locked",
+    "participation",
 )
 
 FACT_FIELDS: tuple[str, ...] = (
@@ -598,8 +599,13 @@ def list_methods(
     *,
     status: str | None = None,
     include_rejected: bool = False,
+    include_services: bool = False,
 ) -> list[dict[str, Any]]:
-    """Methods for a league ordered by confidence, evidence_score, name; mechanics parsed."""
+    """Methods for a league ordered by confidence, evidence_score, name; mechanics parsed.
+
+    ``participation='service'`` methods (one active player, everyone else passive)
+    are excluded unless ``include_services`` is set; NULL participation counts as party.
+    """
     where = ["league_id = ?"]
     vals: list[Any] = [league_id]
     if status is not None:
@@ -607,6 +613,8 @@ def list_methods(
         vals.append(status)
     elif not include_rejected:
         where.append("status != 'rejected'")
+    if not include_services:
+        where.append("(participation IS NULL OR participation != 'service')")
     sql = (
         "SELECT * FROM farm_methods WHERE "
         + " AND ".join(where)

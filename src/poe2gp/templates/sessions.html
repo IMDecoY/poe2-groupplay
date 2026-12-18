@@ -11,7 +11,7 @@
 <p class="notice" data-testid="unpriced-warning">
   <span class="badge-unverified">unpriced</span>
   {{ unpriced | length }} loot item(s) have no price and count as 0 div:
-  {{ unpriced | join(", ") }}. Add a manual value (<code>2 x Item @ 0.5</code>) or refresh prices.
+  {{ unpriced | join(", ") }}. Add a manual value (<code>2 x Item @ 0.5</code>) or wait for the hourly price update.
 </p>
 {% endif %}
 {% if prices_stale %}
@@ -40,10 +40,6 @@
     <label>Total value override (div, optional) <input type="text" name="total_value_div" value="{{ form.total_value_div or '' }}"></label>
     <label>Notes <input type="text" name="notes" maxlength="500" value="{{ form.notes or '' }}"></label>
     <button type="submit">Add session</button>
-  </form>
-  <form class="inline-form" method="post" action="/l/{{ league.slug }}/group/{{ group.id }}/sessions/prices">
-    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-    <button type="submit">Refresh prices</button>
   </form>
 </section>
 

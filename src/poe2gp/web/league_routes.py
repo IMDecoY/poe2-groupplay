@@ -17,6 +17,7 @@ from fastapi.responses import HTMLResponse, RedirectResponse, Response
 from poe2gp import kb, leagues, tracker, trends
 from poe2gp.auth import User, csrf_protect, require_admin, require_user
 from poe2gp.party import party_label
+from poe2gp.research import playstyle
 from poe2gp.web import research_view
 from poe2gp.web.deps import LEAGUE_COOKIE, get_conn, league_dep, render, set_league_cookie
 
@@ -94,6 +95,9 @@ def _count(conn: sqlite3.Connection, table: str, league_id: int) -> int:
     if table not in ("builds", "farm_methods", "mechanics_facts"):
         raise ValueError(table)
     extra = "" if table == "mechanics_facts" else " AND status != 'rejected'"
+    if table == "farm_methods":
+        # carry services are hidden from the overview by default (spec 2026-12-18)
+        extra += " AND (participation IS NULL OR participation != 'service')"
     row = conn.execute(
         f"SELECT COUNT(*) FROM {table} WHERE league_id = ?{extra}", (league_id,)
     ).fetchone()
@@ -106,8 +110,13 @@ HOME_PANEL_SIZE = 5
 
 
 def _best_farms(conn: sqlite3.Connection, league_id: int) -> list[dict[str, Any]]:
-    """Top farm methods of the league by confidence (live statuses only)."""
-    methods = [m for m in kb.list_methods(conn, league_id) if m["status"] in LIVE_STATUSES]
+    """Top group-play farm methods of the league by confidence (live statuses only)."""
+    archetypes = playstyle.method_archetypes(conn, league_id)
+    methods = [
+        m
+        for m in kb.list_methods(conn, league_id)
+        if m["status"] in LIVE_STATUSES and playstyle.is_group(m, archetypes.get(int(m["id"])))
+    ]
     methods.sort(key=lambda m: (-float(m["confidence"] or 0.0), str(m["name"]).casefold()))
     return [
         {

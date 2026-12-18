@@ -233,6 +233,21 @@ def _parser() -> argparse.ArgumentParser:
     )
     _add_league_scope(sb)
     sb.add_argument("--dry-run", action="store_true", help="classify, but store nothing")
+
+    pb = sub.add_parser(
+        "participation-backfill",
+        help="Classify party/service of farm methods that have no participation",
+        description=(
+            "Per league: ask the local LLM to classify methods with NULL participation "
+            "(name + summary + claim quotes, spec §2 rule) and store the decision. Locked "
+            "methods and already-set values are skipped. Runs for ONE league (--league, "
+            "default: the top league) unless --all."
+        ),
+    )
+    pgroup = pb.add_mutually_exclusive_group()
+    pgroup.add_argument("--league", default=None, help="league slug (default: the top league)")
+    pgroup.add_argument("--all", action="store_true", help="run for every league")
+    pb.add_argument("--dry-run", action="store_true", help="classify, but store nothing")
     return parser
 
 
@@ -323,6 +338,8 @@ def main(
             return _cmd_evidence_cleanup(conn, cfg, args, deps_factory, client_factory)
         if args.command == "stance-backfill":
             return _cmd_stance_backfill(conn, cfg, args, client_factory, llm_factory)
+        if args.command == "participation-backfill":
+            return _cmd_participation_backfill(conn, cfg, args, client_factory, llm_factory)
     finally:
         conn.close()
     parser.print_help()
@@ -822,6 +839,39 @@ def _cmd_stance_backfill(
             rescored = score.rescore_league(conn, league_id)
         _out(cleanup.result_of(classification, stored).render())
         _out(f"{rescored} entity/entities rescored")
+    return 0
+
+
+def _cmd_participation_backfill(
+    conn: sqlite3.Connection,
+    cfg: Settings,
+    args: argparse.Namespace,
+    client_factory: ClientFactory | None,
+    llm_factory: Callable[[Settings], Any] | None = None,
+) -> int:
+    from poe2gp.research.participation import backfill_participation
+
+    if args.all:
+        league_id: int | None = None
+    else:
+        league = _resolve_league(conn, args.league)
+        if league is None:
+            _err(f"unknown league {args.league!r} and no default league")
+            return 2
+        league_id = int(league["id"])
+    if llm_factory is not None:
+        llm = llm_factory(cfg)
+    else:
+        from poe2gp.research.llm import QwenLlm
+
+        llm = QwenLlm(_client(cfg, client_factory), cfg.qwen_url, cfg.qwen_model)
+    decisions = backfill_participation(conn, llm, league_id, dry_run=args.dry_run)
+    if not decisions:
+        _out("no methods need a participation decision")
+    for decision in decisions:
+        _out(f"{decision.method_id}\t{decision.name}\t{decision.participation}\t{decision.reason}")
+    if args.dry_run:
+        _out("dry run: nothing stored")
     return 0
 
 

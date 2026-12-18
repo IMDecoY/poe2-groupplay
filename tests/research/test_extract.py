@@ -407,3 +407,38 @@ def test_build_class_and_ascendancy_are_normalised() -> None:
     assert len(out) == 1
     assert out[0].data["class_name"] == "Mercenary"
     assert out[0].data["ascendancy"] is None  # class-only parts never match a PoB
+
+
+def test_system_prompt_mentions_any_farm_strategy() -> None:
+    assert "ANY farm strategy, solo or party" in SYSTEM_PROMPT
+    assert "party builds/archetypes only" in SYSTEM_PROMPT
+    assert "skip purely solo content" not in SYSTEM_PROMPT
+
+
+def test_solo_method_from_solo_farming_doc_is_kept() -> None:
+    solo_text = (
+        "Solo farming guide\n\n"
+        "Rune farming solo is the best profit per hour strategy this league.\n\n"
+        "Clear every map and sell the runes at the end."
+    )
+    q = "Rune farming solo is the best profit per hour strategy this league"
+    res = _run(_extraction(methods=[_method("Rune farm", q, group_focus="solo")]), text=solo_text)
+    by = {i.name: i for i in res.items}
+    assert "Rune farm" in by
+    assert by["Rune farm"].data["group_focus"] == "solo"
+
+
+def test_irrelevant_solo_doc_yields_no_items() -> None:
+    res = _run(
+        _extraction(relevant=False, methods=[_method("Rune farm", "Rune farming solo is fun")]),
+        text="Rune farming solo is fun.\n\nNothing else here.",
+    )
+    assert not res.relevant and res.items == []
+
+
+def test_prompt_keeps_mechanics_party_only() -> None:
+    """Spec A3 (review): solo-only mechanics facts stay out even though solo methods are in."""
+    from poe2gp.research.extract import SYSTEM_PROMPT
+
+    assert "- mechanics: party-only facts" in SYSTEM_PROMPT
+    assert "skip solo facts" in SYSTEM_PROMPT

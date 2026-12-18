@@ -14,6 +14,7 @@ from fastapi.responses import HTMLResponse
 from poe2gp import gear_view, kb, links
 from poe2gp.auth import User, require_user
 from poe2gp.party import party_label
+from poe2gp.research import playstyle
 from poe2gp.research.score import recent_verified_sources
 from poe2gp.web import kbview
 from poe2gp.web.deps import get_conn, league_dep, render
@@ -179,6 +180,8 @@ def methods_list(
     party: str | None = None,
     q: str | None = None,
     outdated: str = "",
+    services: str = "",
+    group: str = "",
     sort: str | None = None,
     dir: str | None = None,
     conn: sqlite3.Connection = Depends(get_conn),
@@ -186,10 +189,52 @@ def methods_list(
     league: sqlite3.Row = Depends(league_dep),
 ) -> Response:
     league_id = int(league["id"])
-    all_methods = kb.list_methods(conn, league_id)  # every non-rejected method
+    show_services = flag_value(services)
+    include_outdated = flag_value(outdated)
+    group_only = flag_value(group)
+    all_methods = kb.list_methods(  # every non-rejected method
+        conn, league_id, include_services=show_services
+    )
+    # the hidden count uses the same status filter as the list below (C-review)
+    allowed = (
+        ("active", "outdated", "carried-over")
+        if include_outdated
+        else (
+            "active",
+            "carried-over",
+        )
+    )
+    archetypes = playstyle.method_archetypes(conn, league_id)
+    if group_only:
+        # With the group filter on, the "show" link reveals only services that
+        # pass it too, so count only group-labelled services (T3 review fix 3).
+        n_services = sum(
+            1
+            for m in kb.list_methods(conn, league_id, include_services=True)
+            if m["participation"] == "service"
+            and _status_allowed(str(m["status"]), outdated=include_outdated)
+            and playstyle.play_label(m, archetypes.get(int(m["id"]))) == "group"
+        )
+    else:
+        n_services = int(
+            conn.execute(
+                "SELECT COUNT(*) FROM farm_methods WHERE league_id = ? "
+                "AND participation = 'service'"
+                f" AND status IN ({','.join('?' * len(allowed))})",
+                (league_id, *allowed),
+            ).fetchone()[0]
+        )
+    hidden_services = 0 if show_services else n_services
+    toggle = dict(request.query_params)
+    if show_services:
+        toggle.pop("services", None)
+    else:
+        toggle["services"] = "1"
+    services_url = f"/l/{league['slug']}/methods"
+    if toggle:
+        services_url += "?" + urlencode(toggle)
     mechanics_options = sorted({c for m in all_methods for c in m["mechanics"]})
     methods = list(all_methods)
-    include_outdated = flag_value(outdated)
     methods = [m for m in methods if _status_allowed(str(m["status"]), outdated=include_outdated)]
     if mechanic:
         wanted = mechanic.casefold()
@@ -212,6 +257,10 @@ def methods_list(
             if needle in str(m["name"]).casefold()
             or any(needle in alias.casefold() for alias in aliases.get(int(m["id"]), []))
         ]
+    for m in methods:
+        m["play"] = playstyle.play_label(m, archetypes.get(int(m["id"])))
+    if group_only:
+        methods = [m for m in methods if m["play"] == "group"]
     recent = recent_verified_sources(conn, league_id)
     for m in methods:
         m["sources_72h"] = recent.get(("method", int(m["id"])), 0)
@@ -225,6 +274,7 @@ def methods_list(
     display = [
         {
             "entity": m,
+            "play": m["play"],
             "roles": _roles_summary(conn, m["id"]),
             "party_size": party_label(m.get("party_size_min"), m.get("party_size_max"), short=True),
             "first_seen": (m["first_seen_at"] or "")[:10],
@@ -251,9 +301,18 @@ def methods_list(
         "party_sizes": PARTY_SIZES,
         "q": q or "",
         "outdated": include_outdated,
+        "hidden_services": hidden_services,
+        "show_services": show_services,
+        "n_services": n_services,
+        "services_url": services_url,
+        "group_only": group_only,
     }
     ctx["filtered"] = bool(
-        mechanic or (party and party.isdigit()) or (q and q.strip()) or include_outdated
+        mechanic
+        or (party and party.isdigit())
+        or (q and q.strip())
+        or include_outdated
+        or group_only
     )
     if is_partial_request(request):
         ctx["oob"] = True

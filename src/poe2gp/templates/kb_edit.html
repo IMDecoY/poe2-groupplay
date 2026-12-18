@@ -26,7 +26,7 @@
       {% elif field.type == "select" %}
       <select name="{{ field.name }}">
         {% for choice in field.choices %}
-        <option value="{{ choice }}"{% if choice == field.value %} selected{% endif %}>{{ choice }}</option>
+        <option value="{{ choice }}"{% if choice == field.value %} selected{% endif %}>{{ choice or "unset" }}</option>
         {% endfor %}
       </select>
       {% else %}

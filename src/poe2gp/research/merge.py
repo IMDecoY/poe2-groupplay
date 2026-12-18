@@ -138,6 +138,13 @@ def _number(raw: str) -> float:
     return float(raw.replace(",", "."))
 
 
+def _participation(value: object) -> str:
+    """Normalize an extracted participation to 'party'/'service' (anything else -> 'party')."""
+    if isinstance(value, str) and value.strip().lower() == "service":
+        return "service"
+    return "party"
+
+
 def parse_div_per_hour(text: str | None) -> float | None:
     """Divines per hour from a clear rate in a profit claim ("12 div/h", "~30 divines per
     hour", "10 div an hour", "10-15 div/h" -> midpoint); None when absent or ambiguous
@@ -551,6 +558,7 @@ class Merger:
                 created_by="research",
                 first_seen_at=self._first_seen(published_at),
                 last_seen_at=self._first_seen(published_at),
+                participation=_participation(d.get("participation")),
             )
             created = True
         else:
@@ -559,6 +567,20 @@ class Merger:
             kb.add_alias(self.conn, self.league_id, "method", mid, n)
         row = kb.get_method(self.conn, mid)
         assert row is not None
+        if not row["locked"] and row["participation"] != "service":
+            extracted = _participation(d.get("participation"))
+            # party-by-definition archetypes never auto-flip to service (admin can still set it)
+            stored_key = cluster.cluster_key_of(self.conn, "method", mid) or ""
+            party_by_def = (canonical and archetype in taxonomy.PARTY_ARCHETYPES) or (
+                stored_key.startswith("archetype|")
+                and stored_key[len("archetype|") :] in taxonomy.PARTY_ARCHETYPES
+            )
+            if (extracted == "service" and not party_by_def) or (
+                extracted == "party" and not row["participation"]
+            ):
+                kb.update_method(self.conn, mid, participation=extracted)
+                row = kb.get_method(self.conn, mid)
+                assert row is not None
         if (canonical or not created) and not row["locked"]:
             updates: dict[str, Any] = {}
             for col, val in (

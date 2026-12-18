@@ -10,6 +10,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
+from poe2gp.research import playstyle
 from poe2gp.research.score import NEGATIVE_STANCES, normalize_stance
 
 logger = logging.getLogger(__name__)
@@ -141,15 +142,37 @@ def _scored_entities(
     conn: sqlite3.Connection, league_id: int, min_trend: float
 ) -> list[sqlite3.Row]:
     """Builds and farm methods of the league that are not rejected and score at least
-    ``min_trend``."""
-    return conn.execute(
-        "SELECT 'build' AS entity_type, id, name, trend_score FROM builds"
+    ``min_trend``. Only group-play methods trend (spec D5); carry services never do.
+
+    Builds are unaffected; method rows carry the columns ``playstyle.is_group`` needs
+    (group_score, party_size_min, party_size_max) and are filtered on them, with the
+    archetype mapping computed once per call.
+    """
+    rows = conn.execute(
+        "SELECT 'build' AS entity_type, id, name, trend_score,"
+        " NULL AS group_score, NULL AS party_size_min, NULL AS party_size_max FROM builds"
         " WHERE league_id = ? AND status != 'rejected' AND trend_score >= ?"
         " UNION ALL"
-        " SELECT 'method', id, name, trend_score FROM farm_methods"
-        " WHERE league_id = ? AND status != 'rejected' AND trend_score >= ?",
+        " SELECT 'method', id, name, trend_score, group_score, party_size_min, party_size_max"
+        " FROM farm_methods"
+        " WHERE league_id = ? AND status != 'rejected' AND trend_score >= ?"
+        " AND (participation IS NULL OR participation != 'service')",
         (league_id, min_trend, league_id, min_trend),
     ).fetchall()
+    archetypes = playstyle.method_archetypes(conn, league_id)
+    return [
+        row
+        for row in rows
+        if row["entity_type"] != "method"
+        or playstyle.is_group(
+            {
+                "group_score": row["group_score"],
+                "party_size_min": row["party_size_min"],
+                "party_size_max": row["party_size_max"],
+            },
+            archetypes.get(row["id"]),
+        )
+    ]
 
 
 def _verified_sources(

@@ -33,6 +33,7 @@ from poe2gp.craft_data import (
     Mod,
     ModFamily,
 )
+from poe2gp.craft_estimate import Estimate, add_estimate, estimate_for, multi_add_estimate
 
 if TYPE_CHECKING:  # contract lives in craft_item.py (parallel worker)
     from poe2gp.craft_item import ItemState
@@ -98,6 +99,9 @@ class Action:
     missing_prices: tuple[str, ...] = ()
     omen_price_div: float | None = None
     target_risk: str | None = None  # set when the removal may hit a target
+    tries_est: int | None = None  # expected tries, equal mod odds; None = can't be modelled
+    cost_est_div: float | None = None  # cost_div * tries_est when both are known
+    estimate_note: str = ""  # why tries_est is unknown
 
 
 @dataclass(frozen=True)
@@ -550,6 +554,18 @@ def _pool_count(v: _View, sides: Iterable[str], source: str) -> str | None:
     return " and ".join(parts) if parts else None
 
 
+def _add_est(v: _View, sides: Sequence[str], source: str, *, options: int = 1) -> Estimate:
+    fams = {s: _available_families(v, s, source) for s in sides}
+    return add_estimate(fams, v.missing, sides, options=options)
+
+
+def _multi_est(
+    v: _View, sides: Sequence[str], source: str, fill: Sequence[Target], *, options: int = 1
+) -> Estimate:
+    fams = {s: _available_families(v, s, source) for s in sides}
+    return multi_add_estimate(fams, fill, sides, options=options)
+
+
 def _target_names(v: _View, ts: Iterable[Target]) -> str:
     return "; ".join(f"{v.ctx.target_label(t)} ({t.side})" for t in ts)
 
@@ -584,6 +600,7 @@ class _Mk:
         removal_target: str | None = None,
         notes: Sequence[Note] = (),
         target_risk: str | None = None,
+        est: Estimate | None = None,
     ) -> Action:
         currencies = tuple(CurrencyUse(n, q, self.prices.get(n)) for n, q in uses)
         omen_price = self.prices.get(omen) if omen else None
@@ -595,6 +612,8 @@ class _Mk:
             cost = sum(c.qty * (c.price_div or 0.0) for c in currencies) + (omen_price or 0.0)
         cost_ex = cost * self.epd if cost is not None and self.epd else None
         all_notes = tuple(Note(n.text, n.basis) for n in (*notes, *self.shared))
+        est = est or estimate_for(kind, certainty)
+        cost_est = cost * est.tries if cost is not None and est.tries is not None else None
         return Action(
             kind=kind,
             title=title,
@@ -611,6 +630,9 @@ class _Mk:
             missing_prices=tuple(missing),
             omen_price_div=omen_price,
             target_risk=target_risk,
+            tries_est=est.tries,
+            cost_est_div=cost_est,
+            estimate_note=est.note,
         )
 
 
@@ -854,6 +876,7 @@ def _magic_actions(v: _View, mk: _Mk) -> Scored:
                     explanation="Upgrades the magic item to rare, adding one random modifier.",
                     pool_count=_pool_count(v, plan[2], "normal"),
                     notes=notes,
+                    est=_add_est(v, plan[2], "normal"),
                 ),
             )
         )
@@ -872,6 +895,7 @@ def _magic_actions(v: _View, mk: _Mk) -> Scored:
                         f"{open_sides[0]} slot of the magic item."
                     ),
                     pool_count=_pool_count(v, open_sides, "normal"),
+                    est=_add_est(v, open_sides, "normal"),
                     notes=[
                         Note(
                             "PoE2 has no Orb of Alteration: a failed start burns the base.",
@@ -1024,7 +1048,7 @@ def _essence_rare_actions(v: _View, mk: _Mk) -> Scored:
     return out
 
 
-def _exalt_actions(v: _View, mk: _Mk) -> Scored:
+def _exalt_actions(v: _View, mk: _Mk, fill: Sequence[Target] | None = None) -> Scored:
     wanted = {t.side for t in v.missing if _reachable(v, t, "normal")}
     plan = _add_plan(v.room, wanted, "an Exalted", "Exaltation")
     if plan is None:
@@ -1063,12 +1087,17 @@ def _exalt_actions(v: _View, mk: _Mk) -> Scored:
                 ),
                 pool_count=_pool_count(v, sides, "normal"),
                 notes=notes,
+                est=(
+                    _add_est(v, sides, "normal")
+                    if fill is None
+                    else _multi_est(v, sides, "normal", fill)
+                ),
             ),
         )
     ]
 
 
-def _desecration_actions(v: _View, mk: _Mk) -> Scored:
+def _desecration_actions(v: _View, mk: _Mk, fill: Sequence[Target] | None = None) -> Scored:
     bone = _bone_for(v.ctx.base.item_class)
     if bone is None:
         return []
@@ -1105,6 +1134,11 @@ def _desecration_actions(v: _View, mk: _Mk) -> Scored:
                 ),
                 pool_count=_pool_count(v, sides, "desecration"),
                 notes=notes,
+                est=(
+                    _add_est(v, sides, "desecration", options=3)
+                    if fill is None
+                    else _multi_est(v, sides, "desecration", fill, options=3)
+                ),
             ),
         )
     ]
@@ -1498,6 +1532,7 @@ def route(
                         "redo than to repair."
                     ),
                     pool_count=_pool_count(vr, plan[2], "normal"),
+                    est=_add_est(vr, plan[2], "normal"),
                 )
             )
     # 3. guaranteed adds: Perfect Essence / Alloy + Crystallisation (L2)
@@ -1541,8 +1576,22 @@ def route(
                 notes=[Note("Essence mods ignore item level (observed in 1.0).", _BASIS_OBS)],
             )
         )
-    # 4. fill sides with Exalted (L1)
-    for _, a in _exalt_actions(vr, mk):
+    # 4. fill sides with Exalted (L1). The essence step fills its targets and the last slot
+    # goes to desecration, so the Exalted estimate covers the remaining normal targets.
+    ess_keys = set(best)
+    desec_c = [
+        t
+        for t in targets
+        if (t.side, t.family_type) not in ess_keys and _reachable(vr, t, "desecration")
+    ]
+    desec_pick = next((t for t in desec_c if t not in normal_t), desec_c[-1] if desec_c else None)
+    if _bone_for(base.item_class) is None:  # no desecration for this class: Exalts cover it
+        desec_pick = None
+    desec_fill = [desec_pick] if desec_pick is not None else []
+    exalt_fill = [
+        t for t in normal_t if (t.side, t.family_type) not in ess_keys and t is not desec_pick
+    ]
+    for _, a in _exalt_actions(vr, mk, exalt_fill):
         steps.append(
             replace(
                 a,
@@ -1553,7 +1602,7 @@ def route(
             )
         )
     # 5. last open slot by desecration (L3)
-    for _, a in _desecration_actions(vr, mk):
+    for _, a in _desecration_actions(vr, mk, desec_fill):
         steps.append(
             replace(
                 a,

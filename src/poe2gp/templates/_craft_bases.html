@@ -1,4 +1,14 @@
-<div hx-swap-oob="innerHTML:#pool"><p class="muted">Pick a base to see its modifier pool.</p></div>
-<option value="">Choose a base...</option>
-{% for b in bases %}<option value="{{ b.name }}">{{ b.name }} (drop level {{ b.drop_level }})</option>
+{#- Base type-ahead results: links work without JS, htmx swaps the mod picker in place. -#}
+{% if results %}
+<ul class="base-list" data-testid="base-results">
+{% for b in results %}
+  <li><a class="base-opt" href="/l/{{ league.slug }}/craft/new?base={{ b.name|urlencode }}&amp;item_class={{ b.item_class|urlencode }}&amp;ilvl={{ ilvl }}"
+         hx-get="/l/{{ league.slug }}/craft/pool?base={{ b.name|urlencode }}" hx-include="#ilvl" hx-target="#pool" hx-swap="innerHTML"
+         ><span class="bo-name">{{ b.name }}</span><span class="bo-meta">{{ b.item_class }} &middot; drop level {{ b.drop_level }}</span></a></li>
 {% endfor %}
+</ul>
+{% elif searched %}
+<p class="muted">No base matches. Try a shorter name or another item class.</p>
+{% else %}
+<p class="muted">Type a base name or choose an item class.</p>
+{% endif %}

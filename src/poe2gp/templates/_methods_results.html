@@ -1,5 +1,10 @@
 {% from "_macros.html" import conf_bar, chips, sort_th %}
 <p class="count muted" role="status">{{ count }} method{{ "" if count == 1 else "s" }}{% if filtered %} <span class="sep">·</span> <a href="/l/{{ league.slug }}/methods">reset filters</a>{% endif %}</p>
+{% if hidden_services %}
+<p class="muted">{{ hidden_services }} carry service{{ "" if hidden_services == 1 else "s" }} hidden · <a href="{{ services_url }}">show</a></p>
+{% elif show_services and n_services %}
+<p class="muted"><a href="{{ services_url }}">hide carry services</a></p>
+{% endif %}
 {% if rows %}
 <div class="table-wrap"><table class="list-table">
   <thead>
@@ -10,7 +15,11 @@
     <tr>
       <td class="name-cell">
         <a href="/l/{{ league.slug }}/methods/{{ row.entity.id }}">{{ row.entity.name }}</a>
+        {% if row.play == "group" %}<span class="badge play-group">Group</span>
+        {% elif row.play == "solo" %}<span class="badge play-solo">Solo</span>
+        {% else %}<span class="badge play-unknown" title="Group size unclear">?</span>{% endif %}
         {% if row.emerging %}<span class="badge-emerging">emerging</span>{% endif %}
+        {% if row.entity.participation == "service" %}<span class="status-tag">carry service</span>{% endif %}
         {% if row.entity.status != "active" %}<span class="status-tag">{{ row.entity.status }}</span>{% endif %}
         {% if row.roles %}<span class="roles">{{ row.roles }}</span>{% endif %}
       </td>
@@ -25,7 +34,10 @@
 </table></div>
 {% else %}
 <div class="empty-state">
-  {% if filtered %}
+  {% if group_only and not (mechanic or party or q or outdated) %}
+  <strong>No group-play methods yet.</strong>
+  <span class="muted">Turn off the "Group play" filter or wait for the next research run.</span>
+  {% elif filtered %}
   <strong>No methods match these filters.</strong>
   <span class="muted">Try another mechanic or party size, or <a href="/l/{{ league.slug }}/methods">reset the filters</a>.</span>
   {% else %}

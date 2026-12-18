@@ -1,20 +1,27 @@
-"""Craft planner pages: plan a craft, paste an item for next steps, log crafts and their steps."""
+"""Craft pages: list, item builder (base + mods or a pasted item) and craft path."""
 
 from __future__ import annotations
 
-import hashlib
 import logging
 import re
 import sqlite3
-import threading
+from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
 
-import httpx
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse, RedirectResponse, Response
 
-from poe2gp import craft_data, craft_item, craft_plan, crafts, links, prices
+from poe2gp import (
+    craft_data,
+    craft_estimate,
+    craft_item,
+    craft_plan,
+    craft_suggest,
+    crafts,
+    links,
+    prices,
+)
 from poe2gp.auth import User, csrf_protect, require_user
 from poe2gp.craft_data import Base, CraftData
 from poe2gp.craft_plan import Action, Target
@@ -26,21 +33,12 @@ router = APIRouter()
 
 SIDES = ("prefix", "suffix")
 EXPLICIT_KINDS = ("normal", "desecrated", "crafted", "fractured")
-STALE_AFTER = timedelta(hours=6)
-REFRESH_COOLDOWN = timedelta(minutes=10)
+STALE_AFTER = timedelta(hours=3)
+MAX_PER_SIDE = 3
 MAX_TARGET_FIELDS = 40
 MAX_TIMES = 1000
-MAX_FREE_LINES = 12
-MAX_CURRENCY_NAME = 80
 DEFAULT_ILVL = 82
-_QTY_LINE = re.compile(r"^\s*([0-9]{1,6})\s*[x×]\s*(.+?)\s*$", re.IGNORECASE)
 _ASCII_INT = re.compile(r"[0-9]{1,6}")
-_ATTEMPT_LOCK = threading.Lock()
-_PRICE_NOTICES = {
-    "refreshed": "Prices refreshed.",
-    "failed": "Price refresh failed; cached prices were kept.",
-    "toosoon": "Prices were refreshed less than 10 minutes ago; try again later.",
-}
 
 FormValues = dict[str, list[str]]
 
@@ -80,10 +78,6 @@ def _normalise_text(text: str) -> str:
     return text.replace("\r\n", "\n").replace("\r", "\n")
 
 
-def text_hash(text: str) -> str:
-    return hashlib.sha256(_normalise_text(text).strip().encode("utf-8")).hexdigest()[:16]
-
-
 def _parse_ilvl(raw: str) -> int:
     parsed = _ascii_int(raw, 0, 10**6)
     if parsed is None:
@@ -113,16 +107,6 @@ def _targets(selected: dict[tuple[str, str], int | None]) -> list[Target]:
     return [Target(ftype, side, mt) for (side, ftype), mt in selected.items()]
 
 
-def _hidden_targets(selected: dict[tuple[str, str], int | None]) -> list[tuple[str, str]]:
-    out: list[tuple[str, str]] = []
-    for (side, ftype), mt in selected.items():
-        tid = _target_id(side, ftype)
-        out.append(("target", tid))
-        if mt is not None:
-            out.append(("min__" + tid, str(mt)))
-    return out
-
-
 def _one_line(text: str) -> str:
     return " / ".join(text.splitlines())
 
@@ -144,6 +128,9 @@ def _picker(
                 ),
                 "checked": key in selected,
                 "min": selected.get(key),
+                "side": fam.side,
+                "groups": list(fam.groups),
+                "blocked": "",
                 "tiers": [
                     {
                         "tier": t.tier,
@@ -164,6 +151,8 @@ def _picker(
             "label": _one_line(et.text),
             "via": list(et.currencies),
             "checked": key in selected,
+            "groups": [],
+            "blocked": "",
         }
     for key in selected:  # current item mods that are in neither list stay visible
         if key not in shown and key not in only:
@@ -173,8 +162,32 @@ def _picker(
                 "label": craft_plan.target_label(Target(key[1], key[0]), base, ilvl, data),
                 "via": [],
                 "checked": True,
+                "groups": [],
+                "blocked": "",
             }
-    return {"sides": sides, "essence_only": sorted(only.values(), key=lambda e: e["label"])}
+    picker = {"sides": sides, "essence_only": sorted(only.values(), key=lambda e: e["label"])}
+    _apply_blocks(picker)
+    return picker
+
+
+def _apply_blocks(picker: dict[str, Any]) -> None:
+    """Grey out families that cannot be added next to the ticked ones (same modifier group,
+    or the side already holds 3). The page script repeats this live; this is the no-JS state."""
+    rows = [f for side in SIDES for f in picker["sides"][side]] + picker["essence_only"]
+    ticked = [f for f in rows if f["checked"]]
+    full = {
+        side: sum(1 for f in ticked if (f.get("side") or "") == side) >= MAX_PER_SIDE
+        for side in SIDES
+    }
+    for f in rows:
+        if f["checked"]:
+            continue
+        mine = set(f["groups"])
+        clash = next((t for t in ticked if mine & set(t["groups"])), None)
+        if clash is not None:
+            f["blocked"] = f"conflicts with {clash['label']}"
+        elif full.get(f["side"], False):
+            f["blocked"] = f"{f['side']} slots full ({MAX_PER_SIDE}/{MAX_PER_SIDE})"
 
 
 def _price_info(conn: sqlite3.Connection, league_id: int, now: datetime) -> dict[str, Any]:
@@ -196,7 +209,6 @@ def _price_info(conn: sqlite3.Connection, league_id: int, now: datetime) -> dict
         if minutes is None
         else (f"{minutes} min" if minutes < 120 else f"{minutes // 60} h"),
         "stale": age is None or age > STALE_AFTER,
-        "can_refresh": age is None or age >= REFRESH_COOLDOWN,
     }
 
 
@@ -273,22 +285,6 @@ def _diff(
     return out
 
 
-def _has_open_slots(state: craft_item.ItemState) -> bool:
-    """True when the item can still take another explicit modifier."""
-    if state.corrupted:
-        return False
-    cap = {"normal": 0, "magic": 1, "rare": 3}.get(state.rarity.lower())
-    if cap is None:
-        return False
-    if cap == 0:
-        return True
-    used = {side: 0 for side in SIDES}
-    for m in state.mods:
-        if m.side in used and m.kind in EXPLICIT_KINDS:
-            used[m.side] += 1
-    return any(n < cap for n in used.values())
-
-
 def _result_actions(
     state: craft_item.ItemState, targets: list[Target], info: dict[str, Any], data: CraftData
 ) -> list[Action]:
@@ -301,372 +297,131 @@ def _result_actions(
     )
 
 
-def _page(
-    request: Request,
-    conn: sqlite3.Connection,
-    league: Any,
-    *,
-    data: CraftData,
-    tab: str = "plan",
-    status_code: int = 200,
-    **extra: Any,
-) -> HTMLResponse:
-    info = _price_info(conn, int(league["id"]), datetime.now(UTC))
-    ctx: dict[str, Any] = {
-        "tab": tab,
-        "data": data,
-        "data_empty": data.empty,
-        "classes": [] if data.empty else data.item_classes(),
-        "prices": info,
-        "price_notice": _PRICE_NOTICES.get(request.query_params.get("p", "")),
-        "default_ilvl": DEFAULT_ILVL,
-        "plan": None,
-        "paste": None,
-        "form": {},
-        "error": None,
-    }
-    ctx.update(extra)
-    return render(request, "craft.html", ctx, status_code=status_code, league=league)
+# --------------------------------------------------------------------------- shared views
+
+OPEN_STATUSES = ("planned", "crafting")
+INFO_KINDS = ("stop", "blocked")  # shown as notes, never as a step with a "Done" form
+GROUP_ORDER = (
+    ("crafting", "Crafting"),
+    ("planned", "Planned"),
+    ("done", "Done"),
+    ("abandoned", "Abandoned"),
+)
+BASE_RESULT_LIMIT = 40
+SUGGESTION_LIMIT = 40
+MAX_TITLE_FIELD = 120
+CARD_LIMIT = 200  # crafts shown per tab; the page says so when it is reached
+_SUMMARY_CACHE: dict[tuple[int, str, str | None, str], dict[str, Any] | None] = {}
+_SUMMARY_CACHE_MAX = 512
+_MISS: Any = object()
 
 
-def _plan_view(
-    data: CraftData,
-    league: Any,
-    info: dict[str, Any],
-    base: Base,
-    ilvl: int,
-    selected: dict[tuple[str, str], int | None],
-    *,
-    actions: list[Action] | None,
-    errors: list[str],
-    kind: str,
-) -> dict[str, Any]:
-    return {
-        "base": base,
-        "ilvl": ilvl,
-        "kind": kind,  # "route" | "next"
-        "errors": errors,
-        "actions": actions,
-        "targets": [
+class _Labels:
+    """Cheap target labels: one pool lookup per (base, ilvl), not a planner context per target."""
+
+    def __init__(self, data: CraftData) -> None:
+        self._data = data
+        self._fams: dict[tuple[str, int], dict[tuple[str, str], Any]] = {}
+
+    def _families(self, base_name: str, ilvl: int) -> dict[tuple[str, str], Any]:
+        key = (base_name, ilvl)
+        if key not in self._fams:
+            base = None if self._data.empty else self._data.base_by_name(base_name)
+            self._fams[key] = (
+                {} if base is None else {(f.side, f.type): f for f in self._data.pool(base, ilvl)}
+            )
+        return self._fams[key]
+
+    def label(self, base_name: str, ilvl: int, target: Target) -> str:
+        fam = self._families(base_name, ilvl).get((target.side, target.family_type))
+        if fam is not None and fam.tiers:
+            tier = next((t for t in fam.tiers if t.available), fam.tiers[0])
+            return _one_line(tier.mod.text)
+        base = None if self._data.empty else self._data.base_by_name(base_name)
+        if base is not None:
+            return _one_line(craft_plan.target_label(target, base, ilvl, self._data))
+        return target.family_type
+
+    def chips(self, base_name: str, ilvl: int, targets: list[Target]) -> list[dict[str, Any]]:
+        return [
             {
-                "label": craft_plan.target_label(Target(ft, side), base, ilvl, data),
-                "side": side,
-                "min": mt,
+                "label": self.label(base_name, ilvl, t),
+                "side": t.side,
+                "min": t.min_tier,
             }
-            for (side, ft), mt in selected.items()
-        ],
-        "hidden": _hidden_targets(selected),
-        "links": _base_links(league, base),
-        "default_title": f"{base.name} craft",
-    }
+            for t in targets
+        ]
 
 
-# --------------------------------------------------------------------------- plan tab
+def _targets_of(craft: crafts.Craft) -> list[Target]:
+    out = []
+    for t in craft.targets:
+        mt = t.get("min_tier")
+        out.append(Target(str(t["family_type"]), str(t["side"]), int(mt) if mt else None))
+    return out
 
 
-@router.get("/l/{slug}/craft", response_class=HTMLResponse)
-def craft_page(
-    request: Request,
-    item_class: str = Query("", max_length=60),
-    base: str = Query("", max_length=120),
-    ilvl: int = Query(DEFAULT_ILVL, ge=1, le=100),
-    tab: str = Query("plan", pattern="^(plan|paste)$"),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-) -> Response:
-    data = _load()
-    form = {"item_class": item_class, "base": base, "ilvl": ilvl}
-    extra: dict[str, Any] = {"form": form}
-    if not data.empty:
-        chosen = data.base_by_name(base) if base else None
-        if chosen is not None and item_class and chosen.item_class != item_class:
-            chosen = None  # the class was changed without JS: the old base is stale
-            form["base"] = ""
-        if chosen is not None:
-            form["item_class"] = chosen.item_class
-            extra["bases"] = data.bases(chosen.item_class)
-            extra["pool"] = {
-                "base": chosen,
-                "ilvl": ilvl,
-                "picker": _picker(data, chosen, ilvl, {}),
-                "links": _base_links(league, chosen),
+def _latest_state(
+    data: CraftData, steps: list[crafts.CraftStep]
+) -> tuple[craft_item.ParsedItem, craft_item.ItemState] | None:
+    """The newest pasted item that still reads (the state the path is planned from)."""
+    if data.empty:
+        return None
+    for step in reversed(steps):
+        if step.item_text:
+            res = _item_state(data, step.item_text)
+            if not isinstance(res, str):
+                return res
+    return None
+
+
+def _real_actions(actions: list[Action]) -> list[Action]:
+    return [a for a in actions if a.kind not in INFO_KINDS]
+
+
+def _craft_summary(
+    craft: crafts.Craft,
+    load_steps: Callable[[], list[crafts.CraftStep]],
+    data: CraftData,
+    info: dict[str, Any],
+) -> dict[str, Any] | None:
+    """Expected total for a list card: whole route from a white base, or the best next step
+    when an item was pasted. Cached per (craft, update time, price snapshot, craft-data version);
+    ``load_steps`` is only called on a cache miss."""
+    if craft.status not in OPEN_STATUSES or data.empty:
+        return None
+    key = (craft.id, craft.updated_at, info["fetched_at"], data.version)
+    hit = _SUMMARY_CACHE.get(key, _MISS)
+    if hit is not _MISS:
+        return hit  # type: ignore[no-any-return]
+    base = data.base_by_name(craft.base_name)
+    summary: dict[str, Any] | None = None
+    if base is not None:
+        targets = _targets_of(craft)
+        latest = _latest_state(data, load_steps())
+        if latest is not None:
+            actions = _real_actions(_result_actions(latest[1], targets, info, data))[:1]
+            mode = "next"
+        else:
+            actions = _real_actions(
+                craft_plan.route(
+                    base, craft.ilvl, targets, info["book"], data, exalted_per_divine=info["epd"]
+                )
+            )
+            mode = "route"
+        if actions:
+            total, at_least = craft_estimate.plan_total(actions)
+            summary = {
+                "mode": mode,
+                "div": total,
+                "at_least": at_least,
+                "unknown": at_least and total == 0,  # nothing priced/modelled yet
             }
-        elif item_class in data.item_classes():
-            extra["bases"] = data.bases(item_class)
-    return _page(request, conn, league, data=data, tab=tab, **extra)
-
-
-@router.get("/l/{slug}/craft/bases", response_class=HTMLResponse)
-def craft_bases(
-    request: Request,
-    item_class: str = Query("", max_length=60),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-) -> Response:
-    data = _load()
-    bases = data.bases(item_class) if not data.empty else []
-    return render(request, "_craft_bases.html", {"bases": bases}, league=league)
-
-
-@router.get("/l/{slug}/craft/pool", response_class=HTMLResponse)
-def craft_pool(
-    request: Request,
-    base: str = Query("", max_length=120),
-    ilvl: int = Query(DEFAULT_ILVL, ge=1, le=100),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-) -> Response:
-    data = _load()
-    chosen = None if data.empty else data.base_by_name(base)
-    pool = (
-        None
-        if chosen is None
-        else {
-            "base": chosen,
-            "ilvl": ilvl,
-            "picker": _picker(data, chosen, ilvl, {}),
-            "links": _base_links(league, chosen),
-        }
-    )
-    return render(
-        request, "_craft_pool.html", {"pool": pool, "data_empty": data.empty}, league=league
-    )
-
-
-@router.post("/l/{slug}/craft/plan", response_class=HTMLResponse)
-def craft_plan_route(
-    request: Request,
-    form: FormValues = Depends(form_values),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    data = _load()
-    if data.empty:
-        return _page(request, conn, league, data=data)
-    base_name = _first(form, "base")
-    base = data.base_by_name(base_name)
-    form_echo = {"base": base_name, "ilvl": _first(form, "ilvl")}
-    try:
-        ilvl = _parse_ilvl(_first(form, "ilvl"))
-    except ValueError as exc:
-        return _page(
-            request, conn, league, data=data, form=form_echo, error=str(exc), status_code=422
-        )
-    if base is None:
-        return _page(
-            request, conn, league, data=data, form=form_echo, error="Unknown base", status_code=422
-        )
-    selected = _selected_from_form(form)
-    info = _price_info(conn, int(league["id"]), datetime.now(UTC))
-    targets = _targets(selected)
-    errors = craft_plan.validate_targets(targets, base, ilvl, data) if targets else []
-    if not targets:
-        errors = ["Tick at least one modifier you want."]
-    actions = (
-        None
-        if errors
-        else craft_plan.route(
-            base, ilvl, targets, info["book"], data, exalted_per_divine=info["epd"]
-        )
-    )
-    plan = _plan_view(
-        data, league, info, base, ilvl, selected, actions=actions, errors=errors, kind="route"
-    )
-    form_echo["item_class"] = base.item_class
-    return _page(
-        request,
-        conn,
-        league,
-        data=data,
-        form=form_echo,
-        bases=data.bases(base.item_class),
-        pool={
-            "base": base,
-            "ilvl": ilvl,
-            "picker": _picker(data, base, ilvl, selected),
-            "links": plan["links"],
-        },
-        plan=plan,
-    )
-
-
-# --------------------------------------------------------------------------- paste tab
-
-
-@router.post("/l/{slug}/craft/paste", response_class=HTMLResponse)
-def craft_paste(
-    request: Request,
-    form: FormValues = Depends(form_values),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    data = _load()
-    text = _normalise_text(_first(form, "text"))
-    if data.empty:
-        return _page(
-            request,
-            conn,
-            league,
-            data=data,
-            tab="paste",
-            form={"text": text[: craft_item.MAX_ITEM_TEXT]},
-        )
-    echo = {"text": text[: craft_item.MAX_ITEM_TEXT]}
-
-    def fail(message: str) -> Response:
-        return _page(
-            request, conn, league, data=data, tab="paste", form=echo, error=message, status_code=422
-        )
-
-    if len(text) > craft_item.MAX_ITEM_TEXT:
-        return fail(
-            f"Item text is too long ({len(text)} characters, limit {craft_item.MAX_ITEM_TEXT})."
-        )
-    res = _item_state(data, text)
-    if isinstance(res, str):
-        return fail(res)
-    parsed, state = res
-    info = _price_info(conn, int(league["id"]), datetime.now(UTC))
-    # a different item than the one the targets were ticked for: start over
-    explicit = "plan" in form and _first(form, "text_hash") == text_hash(text)
-    selected = _selected_from_form(form)
-    if not explicit:  # first look: prefill with what the item already has
-        selected = {
-            (m.side, m.family_type): None
-            for m in state.mods
-            if m.side in SIDES and m.family_type and m.kind in EXPLICIT_KINDS
-        }
-    targets = _targets(selected)
-    open_slots = _has_open_slots(state)
-    actions: list[Action] | None = None
-    errors: list[str] = []
-    if not targets:
-        errors = ["Tick at least one modifier you want."] if explicit else []
-    else:
-        errors = craft_plan.validate_targets(targets, state.base, state.ilvl, data)
-        if not errors and (explicit or open_slots):
-            actions = _result_actions(state, targets, info, data)
-    plan = _plan_view(
-        data,
-        league,
-        info,
-        state.base,
-        state.ilvl,
-        selected,
-        actions=actions,
-        errors=errors,
-        kind="next",
-    )
-    paste = {
-        "card": _card(parsed, state),
-        "picker": _picker(data, state.base, state.ilvl, selected),
-        "explicit": explicit,
-        "open_slots": open_slots,
-        "text_hash": text_hash(text),
-    }
-    return _page(request, conn, league, data=data, tab="paste", form=echo, paste=paste, plan=plan)
-
-
-# --------------------------------------------------------------------------- prices
-
-
-@router.post("/l/{slug}/craft/prices")
-def craft_prices(
-    request: Request,
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    now = datetime.now(UTC)
-    info = _price_info(conn, int(league["id"]), now)
-    code = "toosoon"
-    league_id = int(league["id"])
-    with _ATTEMPT_LOCK:  # check + record atomically, before fetching: failures count too
-        attempts: dict[int, datetime] | None = getattr(
-            request.app.state, "craft_refresh_attempts", None
-        )
-        if attempts is None:
-            attempts = {}
-            request.app.state.craft_refresh_attempts = attempts
-        last = attempts.get(league_id)
-        allowed = info["can_refresh"] and (last is None or now - last >= REFRESH_COOLDOWN)
-        if allowed:
-            attempts[league_id] = now
-    if allowed:
-        factory = getattr(request.app.state, "http_client_factory", None)
-        client: httpx.Client = factory() if factory is not None else httpx.Client(timeout=20)
-        try:
-            count = prices.refresh_prices(conn, client, dict(league), now)
-        finally:
-            client.close()
-        code = "refreshed" if count else "failed"
-        logger.info("craft page price refresh for %s stored %d", league["slug"], count)
-    return RedirectResponse(f"/l/{league['slug']}/craft?p={code}", status_code=303)
-
-
-# --------------------------------------------------------------------------- crafts
-
-
-def _craft_or_404(conn: sqlite3.Connection, craft_id: int, league: Any) -> crafts.Craft:
-    craft = crafts.get_craft(conn, craft_id)
-    if craft is None or craft.league_id != int(league["id"]):
-        raise HTTPException(status_code=404, detail="Craft not found")
-    return craft
-
-
-def _can_edit(craft: crafts.Craft, user: User) -> bool:
-    return user.is_admin or craft.user_id == user.id
-
-
-@router.post("/l/{slug}/crafts")
-def save_craft(
-    request: Request,
-    form: FormValues = Depends(form_values),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    data = _load()
-    base = None if data.empty else data.base_by_name(_first(form, "base"))
-    echo = {"base": _first(form, "base"), "ilvl": _first(form, "ilvl")}
-
-    def fail(message: str) -> Response:
-        return _page(request, conn, league, data=data, form=echo, error=message, status_code=422)
-
-    if base is None:
-        return fail("Unknown base (is the craft data built?)")
-    selected = _selected_from_form(form)
-    try:
-        ilvl = _parse_ilvl(_first(form, "ilvl"))
-        targets = _targets(selected)
-        if not targets:
-            raise ValueError("Tick at least one modifier you want.")
-        errors = craft_plan.validate_targets(targets, base, ilvl, data)
-        if errors:
-            raise ValueError(" ".join(errors))
-        craft_id = crafts.create_craft(
-            conn,
-            league_id=int(league["id"]),
-            user_id=user.id,
-            title=_first(form, "title") or f"{base.name} craft",
-            base_name=base.name,
-            item_class=base.item_class,
-            ilvl=ilvl,
-            targets=[
-                {"family_type": ft, "side": side, "min_tier": mt}
-                for (side, ft), mt in selected.items()
-            ],
-        )
-    except ValueError as exc:
-        return fail(str(exc))
-    return RedirectResponse(f"/l/{league['slug']}/crafts/{craft_id}", status_code=303)
+            summary["ex"] = total * info["epd"] if info["epd"] else None
+    if len(_SUMMARY_CACHE) >= _SUMMARY_CACHE_MAX:
+        _SUMMARY_CACHE.clear()
+    _SUMMARY_CACHE[key] = summary
+    return summary
 
 
 def _craft_stats(conn: sqlite3.Connection, league_id: int) -> dict[int, tuple[int, float, int]]:
@@ -683,33 +438,515 @@ def _craft_stats(conn: sqlite3.Connection, league_id: int) -> dict[int, tuple[in
     return {int(r["craft_id"]): (int(r["n"]), float(r["spent"]), int(r["unknown"])) for r in rows}
 
 
-@router.get("/l/{slug}/crafts", response_class=HTMLResponse)
-def crafts_page(
+def _craft_or_404(conn: sqlite3.Connection, craft_id: int, league: Any) -> crafts.Craft:
+    craft = crafts.get_craft(conn, craft_id)
+    if craft is None or craft.league_id != int(league["id"]):
+        raise HTTPException(status_code=404, detail="Craft not found")
+    return craft
+
+
+def _can_edit(craft: crafts.Craft, user: User) -> bool:
+    return user.is_admin or craft.user_id == user.id
+
+
+def _craft_url(league: Any, craft_id: int | None = None) -> str:
+    base = f"/l/{league['slug']}/craft"
+    return base if craft_id is None else f"/l/{league['slug']}/crafts/{craft_id}"
+
+
+# --------------------------------------------------------------------------- list page
+
+
+def _cards(
+    conn: sqlite3.Connection,
+    league: Any,
+    data: CraftData,
+    info: dict[str, Any],
+    user: User,
+    *,
+    mine: bool,
+) -> list[dict[str, Any]]:
+    league_id = int(league["id"])
+    stats = _craft_stats(conn, league_id)
+    labels = _Labels(data)
+    out = []
+    for craft in crafts.list_crafts(
+        conn, league_id, limit=CARD_LIMIT, user_id=user.id if mine else None
+    ):
+        n, spent, unknown = stats.get(craft.id, (0, 0.0, 0))
+
+        def load_steps(craft_id: int = craft.id, has_steps: int = n) -> list[crafts.CraftStep]:
+            return crafts.list_steps(conn, craft_id) if has_steps else []
+
+        out.append(
+            {
+                "craft": craft,
+                "targets": labels.chips(craft.base_name, craft.ilvl, _targets_of(craft)),
+                "steps": n,
+                "spent": spent,
+                "spent_ex": spent * info["epd"] if info["epd"] else None,
+                "unknown": unknown,
+                "est": _craft_summary(craft, load_steps, data, info),
+                "mine": craft.user_id == user.id,
+            }
+        )
+    return out
+
+
+def _suggestion_cards(
+    conn: sqlite3.Connection, league: Any, data: CraftData, user: User
+) -> list[dict[str, Any]]:
+    if data.empty:
+        return []
+    labels = _Labels(data)
+    out = []
+    for s in craft_suggest.suggestions(
+        conn, int(league["id"]), data, user_id=user.id, limit=SUGGESTION_LIMIT
+    ):
+        conv = s.conversion
+        out.append(
+            {
+                "s": s,
+                "targets": labels.chips(conv.base_name, conv.ilvl, list(conv.targets)),
+                "unmatched": list(conv.unmatched),
+            }
+        )
+    return out
+
+
+@router.get("/l/{slug}/craft", response_class=HTMLResponse)
+def craft_list(
     request: Request,
+    tab: str = Query("mine", max_length=20),
+    added: int = Query(0, ge=0, le=1),
     user: User = Depends(require_user),
     league: Any = Depends(league_dep),
     conn: sqlite3.Connection = Depends(get_conn),
 ) -> Response:
-    rows = []
-    stats = _craft_stats(conn, int(league["id"]))
-    for craft in crafts.list_crafts(conn, int(league["id"])):
-        n, spent, unknown = stats.get(craft.id, (0, 0.0, 0))
-        rows.append({"craft": craft, "steps": n, "spent": spent, "unknown": unknown})
+    if tab == "paste":  # old bookmark: the paste form lives in the builder now
+        return RedirectResponse(f"/l/{league['slug']}/craft/new?tab=paste", status_code=301)
+    if tab not in ("mine", "group"):
+        tab = "mine"
+    data = _load()
     info = _price_info(conn, int(league["id"]), datetime.now(UTC))
+    cards = _cards(conn, league, data, info, user, mine=tab == "mine")
+    groups = [
+        {"key": key, "title": title, "cards": [c for c in cards if c["craft"].status == key]}
+        for key, title in GROUP_ORDER
+    ]
     return render(
         request,
-        "crafts.html",
-        {"rows": rows, "prices": info, "data": _load()},
+        "craft_list.html",
+        {
+            "tab": tab,
+            "groups": groups,
+            "total": len(cards),
+            "truncated": len(cards) >= CARD_LIMIT,
+            "card_limit": CARD_LIMIT,
+            "suggestions": _suggestion_cards(conn, league, data, user) if tab == "mine" else [],
+            "prices": info,
+            "data": data,
+            "data_empty": data.empty,
+            "added": bool(added),
+        },
         league=league,
     )
 
 
-def _targets_of(craft: crafts.Craft) -> list[Target]:
-    out = []
-    for t in craft.targets:
-        mt = t.get("min_tier")
-        out.append(Target(str(t["family_type"]), str(t["side"]), int(mt) if mt else None))
-    return out
+@router.post("/l/{slug}/craft/suggest")
+def add_suggestion(
+    form: FormValues = Depends(form_values),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """Put a suggested build item on the caller's list (a planned craft, source 'build')."""
+    item_id = _ascii_int(_first(form, "build_item_id"), 1, 10**9)
+    if item_id is None:
+        raise HTTPException(status_code=422, detail="Unknown build item")
+    data = _load()
+    league_id = int(league["id"])
+    row = conn.execute(
+        """SELECT bi.id, bi.build_id, bi.slot, bi.item_name, bi.base_type, bi.mods_json
+             FROM build_items bi JOIN builds b ON b.id = bi.build_id
+            WHERE bi.id = ? AND b.league_id = ? AND bi.kind = 'rare' AND bi.source = 'pob'""",
+        (item_id, league_id),
+    ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Build item not found")
+    on_list = conn.execute(
+        "SELECT 1 FROM crafts WHERE build_item_id = ? AND league_id = ? AND user_id = ?",
+        (item_id, league_id, user.id),
+    ).fetchone()
+    if on_list is None:
+        conv = craft_suggest.pob_item_to_targets(
+            {
+                "item_name": row["item_name"],
+                "base_type": row["base_type"],
+                "mods_json": row["mods_json"],
+            },
+            data,
+        )
+        if conv.error is not None or not conv.targets:
+            raise HTTPException(status_code=422, detail="Nothing on this item can be crafted")
+        crafts.create_craft(
+            conn,
+            league_id=league_id,
+            user_id=user.id,
+            title=(str(row["item_name"]) or conv.base_name)[:MAX_TITLE_FIELD],
+            base_name=conv.base_name,
+            item_class=conv.item_class,
+            ilvl=conv.ilvl,
+            targets=[
+                {"family_type": t.family_type, "side": t.side, "min_tier": t.min_tier}
+                for t in conv.targets
+            ],
+            source="build",
+            build_item_id=item_id,
+            build_id=int(row["build_id"]),
+            build_slot=row["slot"],
+        )
+    return RedirectResponse(f"/l/{league['slug']}/craft?added=1#suggested", status_code=303)
+
+
+@router.get("/l/{slug}/crafts")
+def crafts_redirect(
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+) -> Response:
+    """The old craft table: the list lives at /craft now."""
+    return RedirectResponse(_craft_url(league), status_code=301)
+
+
+# --------------------------------------------------------------------------- builder
+
+
+def _search_bases(data: CraftData, q: str, item_class: str) -> list[Base]:
+    q = q.strip().lower()
+    if data.empty or not (q or item_class):
+        return []
+    found = [
+        b
+        for b in data.base_index.values()
+        if (not item_class or b.item_class == item_class) and (not q or q in b.name.lower())
+    ]
+    found.sort(key=lambda b: (-b.drop_level, b.name))
+    return found[:BASE_RESULT_LIMIT]
+
+
+def _pool_ctx(
+    data: CraftData,
+    league: Any,
+    base: Base,
+    ilvl: int,
+    selected: dict[tuple[str, str], int | None],
+    *,
+    item_text: str = "",
+) -> dict[str, Any]:
+    return {
+        "base": base,
+        "ilvl": ilvl,
+        "picker": _picker(data, base, ilvl, selected),
+        "links": _base_links(league, base),
+        "item_text": item_text,
+        "fixed_ilvl": bool(item_text),
+    }
+
+
+def _query_selection(request: Request) -> dict[tuple[str, str], int | None]:
+    form: FormValues = {}
+    for key, value in request.query_params.multi_items():
+        form.setdefault(key, []).append(value)
+    return _selected_from_form(form)
+
+
+def _builder(
+    request: Request,
+    conn: sqlite3.Connection,
+    league: Any,
+    *,
+    tab: str = "build",
+    status_code: int = 200,
+    error: str | None = None,
+    q: str = "",
+    item_class: str = "",
+    base_name: str = "",
+    ilvl: int = DEFAULT_ILVL,
+    selected: dict[tuple[str, str], int | None] | None = None,
+    title: str = "",
+    paste_text: str = "",
+    paste: dict[str, Any] | None = None,
+) -> HTMLResponse:
+    data = _load()
+    selected = selected or {}
+    base = None if data.empty or not base_name else data.base_by_name(base_name)
+    if base is not None and item_class and base.item_class != item_class:
+        base = None  # the class was changed without JS: the old base is stale
+    pool = None
+    if tab == "build" and base is not None:
+        pool = _pool_ctx(data, league, base, ilvl, selected)
+    if base is not None and not item_class and tab == "build":
+        item_class = base.item_class
+    return render(
+        request,
+        "craft_new.html",
+        {
+            "tab": tab,
+            "data": data,
+            "data_empty": data.empty,
+            "classes": [] if data.empty else data.item_classes(),
+            "q": q,
+            "item_class": item_class,
+            "ilvl": ilvl,
+            "results": _search_bases(data, q, item_class),
+            "pool": pool,
+            "paste": paste,
+            "paste_text": paste_text,
+            "title": title,
+            "error": error,
+            "prices": _price_info(conn, int(league["id"]), datetime.now(UTC)),
+            "searched": bool(q or item_class),
+        },
+        status_code=status_code,
+        league=league,
+    )
+
+
+@router.get("/l/{slug}/craft/new", response_class=HTMLResponse)
+def craft_new(
+    request: Request,
+    tab: str = Query("build", pattern="^(build|paste)$"),
+    q: str = Query("", max_length=60),
+    item_class: str = Query("", max_length=60),
+    base: str = Query("", max_length=120),
+    ilvl: int = Query(DEFAULT_ILVL, ge=1, le=100),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> Response:
+    return _builder(
+        request,
+        conn,
+        league,
+        tab=tab,
+        q=q,
+        item_class=item_class,
+        base_name=base,
+        ilvl=ilvl,
+        selected=_query_selection(request),
+    )
+
+
+@router.get("/l/{slug}/craft/bases", response_class=HTMLResponse)
+def craft_bases(
+    request: Request,
+    q: str = Query("", max_length=60),
+    item_class: str = Query("", max_length=60),
+    ilvl: int = Query(DEFAULT_ILVL, ge=1, le=100),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+) -> Response:
+    """HTMX partial: base type-ahead results."""
+    data = _load()
+    return render(
+        request,
+        "_craft_bases.html",
+        {
+            "results": _search_bases(data, q, item_class),
+            "searched": bool(q.strip() or item_class),
+            "item_class": item_class,
+            "ilvl": ilvl,
+        },
+        league=league,
+    )
+
+
+@router.get("/l/{slug}/craft/pool", response_class=HTMLResponse)
+def craft_pool(
+    request: Request,
+    base: str = Query("", max_length=120),
+    ilvl: int = Query(DEFAULT_ILVL, ge=1, le=100),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+) -> Response:
+    """HTMX partial: the mod picker for a base; ticked mods in the query are kept."""
+    data = _load()
+    chosen = None if data.empty else data.base_by_name(base)
+    pool = (
+        None if chosen is None else _pool_ctx(data, league, chosen, ilvl, _query_selection(request))
+    )
+    return render(
+        request, "_craft_pool.html", {"pool": pool, "data_empty": data.empty}, league=league
+    )
+
+
+@router.post("/l/{slug}/craft/paste", response_class=HTMLResponse)
+def craft_paste(
+    request: Request,
+    form: FormValues = Depends(form_values),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """'Start from my item': read a Ctrl+Alt+C paste and show the builder prefilled from it."""
+    data = _load()
+    text = _normalise_text(_first(form, "text"))
+    echo = text[: craft_item.MAX_ITEM_TEXT]
+
+    def fail(message: str) -> Response:
+        return _builder(
+            request, conn, league, tab="paste", status_code=422, error=message, paste_text=echo
+        )
+
+    if data.empty:
+        return _builder(request, conn, league, tab="paste", paste_text=echo)
+    if len(text) > craft_item.MAX_ITEM_TEXT:
+        return fail(
+            f"Item text is too long ({len(text)} characters, limit {craft_item.MAX_ITEM_TEXT})."
+        )
+    res = _item_state(data, text)
+    if isinstance(res, str):
+        return fail(res)
+    parsed, state = res
+    # what the item already has is ticked (at its current tier) as the starting point
+    selected: dict[tuple[str, str], int | None] = {
+        (m.side, m.family_type): (m.tier if state.tiers_known else None)
+        for m in state.mods
+        if m.side in SIDES and m.family_type and m.kind in EXPLICIT_KINDS
+    }
+    paste = {
+        "card": _card(parsed, state),
+        "pool": _pool_ctx(data, league, state.base, state.ilvl, selected, item_text=text.strip()),
+    }
+    return _builder(request, conn, league, tab="paste", paste_text=echo, paste=paste)
+
+
+@router.post("/l/{slug}/crafts")
+def save_craft(
+    request: Request,
+    form: FormValues = Depends(form_values),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """Save the builder's item to the caller's list (planned); then open its path."""
+    data = _load()
+    selected = _selected_from_form(form)
+    title = _first(form, "title").strip()
+    item_text = _normalise_text(_first(form, "item_text")).strip()
+    tab = "paste" if item_text else "build"
+
+    def fail(message: str) -> Response:
+        return _builder(
+            request,
+            conn,
+            league,
+            tab=tab,
+            status_code=422,
+            error=message,
+            base_name=_first(form, "base"),
+            ilvl=_ascii_int(_first(form, "ilvl"), 1, 100) or DEFAULT_ILVL,
+            selected=selected,
+            title=title,
+            paste_text=item_text,
+        )
+
+    if data.empty:
+        return fail("Craft data not built - run poe2gp craft-data refresh.")
+    state: craft_item.ItemState | None = None
+    if item_text:
+        if len(item_text) > craft_item.MAX_ITEM_TEXT:
+            return fail(f"Item text is too long (limit {craft_item.MAX_ITEM_TEXT} characters).")
+        res = _item_state(data, item_text)
+        if isinstance(res, str):
+            return fail(res)
+        state = res[1]
+        base: Base | None = state.base
+    else:
+        base = data.base_by_name(_first(form, "base"))
+    if base is None:
+        return fail("Pick a base first.")
+    try:
+        ilvl = state.ilvl if state is not None else _parse_ilvl(_first(form, "ilvl"))
+        targets = _targets(selected)
+        if not targets:
+            raise ValueError("Tick at least one modifier you want.")
+        errors = craft_plan.validate_targets(targets, base, ilvl, data)
+        if errors:
+            raise ValueError(" ".join(errors))
+        craft_id = crafts.create_craft(
+            conn,
+            league_id=int(league["id"]),
+            user_id=user.id,
+            title=(title or base.name)[:MAX_TITLE_FIELD],
+            base_name=base.name,
+            item_class=base.item_class,
+            ilvl=ilvl,
+            targets=[
+                {"family_type": ft, "side": side, "min_tier": mt}
+                for (side, ft), mt in selected.items()
+            ],
+        )
+        if state is not None:  # the path starts from the pasted item; the craft stays planned
+            crafts.add_step(
+                conn,
+                craft_id,
+                user_id=user.id,
+                is_admin=False,
+                action="Starting item (pasted)",
+                currencies=[],
+                cost_div=0.0,
+                item_text=item_text,
+            )
+            crafts.set_status(conn, craft_id, "planned", user_id=user.id, is_admin=False)
+    except ValueError as exc:
+        return fail(str(exc))
+    return RedirectResponse(_craft_url(league, craft_id), status_code=303)
+
+
+# --------------------------------------------------------------------------- path page
+
+
+def _timeline(
+    actions: list[Action],
+    info: dict[str, Any],
+    done: dict[int, dict[str, Any]],
+) -> tuple[list[dict[str, Any]], list[Action]]:
+    """Numbered rows for the real steps (+ the info notes). In route mode each row carries the
+    running expected total; an unknown step turns the rest into 'at least'."""
+    rows: list[dict[str, Any]] = []
+    notes: list[Action] = []
+    running = 0.0
+    at_least = False
+    epd = info["epd"]
+    for index, action in enumerate(actions):
+        if action.kind in INFO_KINDS:
+            notes.append(action)
+            continue
+        if action.cost_est_div is None:
+            at_least = True
+        else:
+            running += action.cost_est_div
+        tries = action.tries_est
+        rows.append(
+            {
+                "index": index,
+                "number": len(rows) + 1,
+                "action": action,
+                "est_ex": (
+                    action.cost_est_div * epd if epd and action.cost_est_div is not None else None
+                ),
+                "run_div": running,
+                "run_ex": running * epd if epd else None,
+                "run_at_least": at_least,
+                "default_attempts": min(max(tries or 1, 1), MAX_TIMES),
+                "done": done.get(index),
+            }
+        )
+    return rows, notes
 
 
 def _detail_context(
@@ -726,9 +963,9 @@ def _detail_context(
     steps = crafts.list_steps(conn, craft.id)
     base = None if data.empty else data.base_by_name(craft.base_name)
     targets = _targets_of(craft)
-    rows: list[dict[str, Any]] = []
+    history: list[dict[str, Any]] = []
     prev_state: craft_item.ItemState | None = None
-    latest: craft_item.ItemState | None = None
+    latest: tuple[craft_item.ParsedItem, craft_item.ItemState] | None = None
     for step in steps:
         row: dict[str, Any] = {"step": step, "card": None, "diff": [], "problem": None}
         if step.item_text and not data.empty:
@@ -740,41 +977,67 @@ def _detail_context(
                 row["card"] = _card(parsed, state)
                 row["diff"] = _diff(prev_state, state)
                 row["first"] = prev_state is None
-                prev_state = latest = state
-        rows.append(row)
+                prev_state = state
+                latest = res
+        history.append(row)
     spent, unknown = crafts.total_cost(steps)
     actions: list[Action] = []
-    heading = "Next steps"
-    if base is not None and craft.status == "open":
+    mode = "none"
+    if base is not None and craft.status in OPEN_STATUSES:
         if latest is not None:
-            actions = _result_actions(latest, targets, info, data)
-        elif not steps:
-            heading = "Planned route from a white base"
+            mode = "next"
+            actions = _result_actions(latest[1], targets, info, data)
+        else:
+            mode = "route"
             actions = craft_plan.route(
                 base, craft.ilvl, targets, info["book"], data, exalted_per_divine=info["epd"]
             )
+    done: dict[int, dict[str, Any]] = {}
+    if mode == "route":
+        for s in steps:
+            if s.step_index is not None:
+                d = done.setdefault(s.step_index, {"attempts": 0, "cost": 0.0, "unknown": False})
+                d["attempts"] += s.attempts
+                if s.cost_div is None:
+                    d["unknown"] = True
+                else:
+                    d["cost"] += s.cost_div
+    rows, notes = _timeline(actions, info, done)
+    total, at_least = (
+        craft_estimate.plan_total(_real_actions(actions)) if mode == "route" else (0.0, False)
+    )
+    book = info["book"]
+    path_names = sorted(
+        {c.name for r in rows for c in r["action"].currencies}
+        | {r["action"].omen for r in rows if r["action"].omen}
+    )
+    other_path = [(n, prices.price_by_name(book, n)) for n in path_names]
+    on_path = {n for n, p in other_path if p is not None}
     return {
         "craft": craft,
-        "rows": rows,
+        "history": history,
         "spent": spent,
         "unknown": unknown,
         "spent_ex": spent * info["epd"] if info["epd"] else None,
-        "actions": actions,
-        "actions_heading": heading,
-        "target_labels": [
-            {
-                "label": craft_plan.target_label(t, base, craft.ilvl, data)
-                if base
-                else t.family_type,
-                "side": t.side,
-                "min": t.min_tier,
-            }
-            for t in targets
-        ],
+        "mode": mode,
+        "timeline": rows,
+        "notes": notes,
+        "plan_total": {
+            "div": total,
+            "at_least": at_least,
+            "ex": total * info["epd"] if info["epd"] else None,
+        }
+        if mode == "route" and rows
+        else None,
+        "current": _card(latest[0], latest[1]) if latest is not None else None,
+        "target_chips": _Labels(data).chips(craft.base_name, craft.ilvl, targets),
+        "other_path": [(n, p) for n, p in other_path if p is not None],
+        "other_all": [(n, book[n]) for n in sorted(book, key=str.lower) if n not in on_path],
         "can_edit": _can_edit(craft, user),
         "prices": info,
         "data_empty": data.empty,
         "data": data,
+        "base_known": base is not None,
         "links": _base_links(league, base) if base is not None else None,
         "error": error,
         "form": form or {},
@@ -795,56 +1058,34 @@ def craft_detail(
     )
 
 
-def _step_currencies(
-    form: FormValues, actions: list[Action], book: dict[str, float]
-) -> tuple[str, list[tuple[str, int]], float | None]:
-    """(action text, currencies, cost in divines or None when a price is missing)."""
-    choice = _first(form, "choice")
-    if choice and choice != "free":
-        action = next((a for a in actions if a.kind != "stop" and a.title == choice), None)
-        if action is None:
-            raise ValueError(
-                "That suggestion is no longer current; reload the page and pick again."
-            )
-        times = _ascii_int(_first(form, "times", "1"), 1, MAX_TIMES)
-        if times is None:
-            raise ValueError(f"Attempts must be a whole number between 1 and {MAX_TIMES}")
-        used = [(c.name, c.qty * times) for c in action.currencies]
-        if action.omen:
-            used.append((action.omen, times))
-        text = action.title if times == 1 else f"{action.title} x{times}"
-        return text, used, _cost(used, book)
-    text = _first(form, "free_action").strip()
-    if not text:
-        raise ValueError("Pick a suggested action or describe your own.")
-    used = []
-    lines = [ln for ln in _first(form, "free_currencies").splitlines() if ln.strip()]
-    if len(lines) > MAX_FREE_LINES:
-        raise ValueError(f"At most {MAX_FREE_LINES} currency lines")
-    for line in lines:
-        match = _QTY_LINE.match(line)
-        if match is None:
-            raise ValueError(
-                f"Cannot read currency line {line.strip()[:40]!r}; use '3 x Chaos Orb'"
-            )
-        name = match.group(2)
-        if len(name) > MAX_CURRENCY_NAME:
-            raise ValueError(f"Currency names are limited to {MAX_CURRENCY_NAME} characters")
-        qty = _ascii_int(match.group(1), 1, 100000)
-        if qty is None:
-            raise ValueError(f"Bad quantity in {line.strip()[:40]!r}")
-        used.append((name, qty))
-    return text, used, _cost(used, book)
+def _read_item_text(data: CraftData, form: FormValues) -> str | None:
+    item_text = _normalise_text(_first(form, "item_text")).strip() or None
+    if item_text is not None:
+        if len(item_text) > craft_item.MAX_ITEM_TEXT:
+            raise ValueError(f"Item text is too long (limit {craft_item.MAX_ITEM_TEXT} characters)")
+        res = _item_state(data, item_text)
+        if isinstance(res, str):
+            raise ValueError(f"Item after the step: {res}")
+    return item_text
 
 
-def _cost(used: list[tuple[str, int]], book: dict[str, float]) -> float | None:
-    total = 0.0
-    for name, qty in used:
-        price = prices.price_by_name(book, name)
-        if price is None:
-            return None
-        total += qty * price
-    return total
+def _step_error(
+    request: Request,
+    conn: sqlite3.Connection,
+    league: Any,
+    user: User,
+    craft: crafts.Craft,
+    form: FormValues,
+    message: str,
+) -> Response:
+    echo = {k: _first(form, k) for k in ("currency", "qty", "attempts", "label", "item_text")}
+    return render(
+        request,
+        "craft_detail.html",
+        _detail_context(conn, league, user, craft, error=message, form=echo),
+        status_code=422,
+        league=league,
+    )
 
 
 @router.post("/l/{slug}/crafts/{craft_id}/steps")
@@ -857,47 +1098,90 @@ def log_step(
     conn: sqlite3.Connection = Depends(get_conn),
     _csrf: None = Depends(csrf_protect),
 ) -> Response:
+    """'Done' on a path step: currencies and cost come from the plan and the live prices."""
     craft = _craft_or_404(conn, craft_id, league)
     if not _can_edit(craft, user):
         raise HTTPException(status_code=403, detail="Only the owner or an admin can log steps")
     data = _load()
-    echo = {
-        k: _first(form, k)
-        for k in ("choice", "times", "free_action", "free_currencies", "item_text")
-    }
     try:
         context = _detail_context(conn, league, user, craft)
-        text, used, cost = _step_currencies(form, context["actions"], context["prices"]["book"])
-        item_text = _normalise_text(_first(form, "item_text")).strip() or None
-        if item_text is not None:
-            if len(item_text) > craft_item.MAX_ITEM_TEXT:
-                raise ValueError(
-                    f"Item text is too long (limit {craft_item.MAX_ITEM_TEXT} characters)"
-                )
-            res = _item_state(data, item_text)
-            if isinstance(res, str):
-                raise ValueError(f"Item after the step: {res}")
+        index = _ascii_int(_first(form, "step_index"), 0, 1000)
+        row = next((r for r in context["timeline"] if r["index"] == index), None)
+        if row is None or row["action"].title != _first(form, "title"):
+            raise ValueError("That step is no longer current; reload the page and pick again.")
+        attempts = _ascii_int(_first(form, "attempts", "1"), 1, MAX_TIMES)
+        if attempts is None:
+            raise ValueError(f"Attempts must be a whole number between 1 and {MAX_TIMES}")
+        item_text = _read_item_text(data, form)
+        action: Action = row["action"]
+        used: list[tuple[str, float]] = [(c.name, c.qty) for c in action.currencies]
+        if action.omen:
+            used.append((action.omen, 1))
+        book = context["prices"]["book"]
+        live = {n: p for n, _ in used if (p := prices.price_by_name(book, n)) is not None}
+        crafts.log_path_step(
+            conn,
+            craft.id,
+            user.id,
+            action_title=action.title,
+            currencies=used,
+            attempts=attempts,
+            step_index=int(row["index"]) if context["mode"] == "route" else None,
+            item_text=item_text,
+            prices=live,
+            is_admin=user.is_admin,
+        )
+    except PermissionError as exc:
+        raise HTTPException(status_code=403, detail="Not allowed") from exc
+    except ValueError as exc:
+        return _step_error(request, conn, league, user, craft, form, str(exc))
+    return RedirectResponse(_craft_url(league, craft.id), status_code=303)
+
+
+@router.post("/l/{slug}/crafts/{craft_id}/steps/other")
+def log_other_step(
+    request: Request,
+    craft_id: int,
+    form: FormValues = Depends(form_values),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """A step that is not on the path: one priced currency x qty x attempts (no typed prices)."""
+    craft = _craft_or_404(conn, craft_id, league)
+    if not _can_edit(craft, user):
+        raise HTTPException(status_code=403, detail="Only the owner or an admin can log steps")
+    data = _load()
+    book = prices.price_book(conn, int(league["id"]))
+    try:
+        name = _first(form, "currency").strip()
+        price = prices.price_by_name(book, name) if name else None
+        if price is None:
+            raise ValueError("Pick a currency from the list (it needs a live price).")
+        canonical = next((k for k in book if k.lower() == name.lower()), name)
+        qty = _ascii_int(_first(form, "qty", "1"), 1, crafts.MAX_QTY)
+        attempts = _ascii_int(_first(form, "attempts", "1"), 1, MAX_TIMES)
+        if qty is None or attempts is None:
+            raise ValueError("Quantity and attempts must be whole numbers.")
+        label = _first(form, "label").strip()[: crafts.MAX_ACTION] or f"Other: {canonical}"
+        item_text = _read_item_text(data, form)
         crafts.add_step(
             conn,
             craft.id,
             user_id=user.id,
             is_admin=user.is_admin,
-            action=text,
-            currencies=used,
-            cost_div=0.0 if not used else cost,
+            action=label,
+            currencies=[(canonical, qty)],
+            cost_div=qty * price * attempts,
             item_text=item_text,
+            attempts=attempts,
         )
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Not allowed") from exc
     except ValueError as exc:
-        return render(
-            request,
-            "craft_detail.html",
-            _detail_context(conn, league, user, craft, error=str(exc), form=echo),
-            status_code=422,
-            league=league,
-        )
-    return RedirectResponse(f"/l/{league['slug']}/crafts/{craft.id}", status_code=303)
+        return _step_error(request, conn, league, user, craft, form, str(exc))
+    return RedirectResponse(_craft_url(league, craft.id), status_code=303)
 
 
 @router.post("/l/{slug}/crafts/{craft_id}/status")
@@ -920,7 +1204,7 @@ def craft_status(
         raise HTTPException(status_code=403, detail="Not allowed") from exc
     except ValueError as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
-    return RedirectResponse(f"/l/{league['slug']}/crafts/{craft.id}", status_code=303)
+    return RedirectResponse(_craft_url(league, craft.id), status_code=303)
 
 
 @router.post("/l/{slug}/crafts/{craft_id}/steps/{step_id}/delete")
@@ -941,4 +1225,4 @@ def delete_craft_step(
         crafts.delete_step(conn, step_id, user_id=user.id, is_admin=user.is_admin)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail="Not allowed") from exc
-    return RedirectResponse(f"/l/{league['slug']}/crafts/{craft.id}", status_code=303)
+    return RedirectResponse(_craft_url(league, craft.id), status_code=303)

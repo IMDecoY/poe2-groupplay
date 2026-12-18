@@ -1,4 +1,20 @@
-{#- Shared craft pieces: the pasted-item card and the list of actions (route or next steps). -#}
+{#- Shared craft pieces: money formatting, target lines, the pasted-item card and craft/suggestion cards. -#}
+{% macro div(v) -%}{% if v < 1 %}{{ "%.3f"|format(v) }}{% else %}{{ "%.2f"|format(v) }}{% endif %}{%- endmacro %}
+
+{#- A value in divines with its exalted equivalent. `prefix` is e.g. "~" or "at least ". -#}
+{% macro money(v, epd, prefix="") -%}
+{{ prefix }}<b>{{ div(v) }} div</b>{% if epd %} <span class="muted">/ {% if v * epd >= 100 %}{{ "%.0f"|format(v * epd) }}{% else %}{{ "%.1f"|format(v * epd) }}{% endif %} ex</span>{% endif %}
+{%- endmacro %}
+
+{#- Wanted modifiers as item-card lines: side tag, text, min-tier chip. -#}
+{% macro target_lines(targets) -%}
+{% for t in targets %}
+<span class="ic-mod"><span class="cc-tag cc-{{ t.side }}">{{ t.side }}</span>{{ t.label }}{% if t.min %} <span class="cc-tag cc-tier">T{{ t.min }}+</span>{% endif %}</span>
+{% else %}<span class="ic-note">no wanted modifiers</span>{% endfor %}
+{%- endmacro %}
+
+{% macro status_tag(status) -%}<span class="status-tag status-{{ status }}">{{ status }}</span>{%- endmacro %}
+
 {% macro item_card(card) -%}
 <div class="craft-card">
 <span class="item-card rarity-{{ card.rarity }}">
@@ -19,46 +35,44 @@
 </div>
 {%- endmacro %}
 
-{% macro money(a, epd) -%}
-{%- if a.cost_div is not none -%}
-<b>{{ "%.2f"|format(a.cost_div) }} div</b>{% if a.cost_ex is not none %} / {{ "%.1f"|format(a.cost_ex) }} ex{% endif %} per attempt
-{%- elif a.currencies -%}
-<span class="muted">cost unknown</span>{% if a.missing_prices %} - no price for: {{ a.missing_prices|join(", ") }}{% endif %}
-{%- endif -%}
+{#- One craft on the list: the whole card links to its path. -#}
+{% macro craft_card(c, league, epd, show_owner) -%}
+{% set craft = c.craft %}
+<a class="cl-card" href="/l/{{ league.slug }}/crafts/{{ craft.id }}">
+<span class="item-card rarity-rare craft-itemcard">
+  <span class="ic-head"><span class="ic-name">{{ craft.title }}</span>{% if craft.title != craft.base_name %}<span class="ic-base">{{ craft.base_name }}</span>{% endif %}</span>
+  <span class="ic-req">item level {{ craft.ilvl }}{% if show_owner %} &middot; {{ craft.owner_name }}{% endif %}{% if craft.source == "build" %} &middot; from a build{% endif %}</span>
+  <span class="ic-block ic-explicits">{{ target_lines(c.targets) }}</span>
+  <span class="ic-block cl-meta">
+    {{ status_tag(craft.status) }}
+    {% if c.est %}<span class="cl-est" data-testid="card-estimate">{% if c.est.mode == "next" %}next step {% endif %}{% if c.est.unknown %}<span class="muted">unknown so far</span>{% else %}{{ money(c.est.div, epd, "at least " if c.est.at_least else "~") }}{% endif %} <span class="est">estimate, equal mod odds</span></span>
+    {% elif craft.status in ("planned", "crafting") %}<span class="muted">no estimate</span>{% endif %}
+    {% if c.steps %}<span class="muted">{{ c.steps }} step{{ "s" if c.steps != 1 }}, spent {{ money(c.spent, epd) }}{% if c.unknown %} (+{{ c.unknown }} unpriced){% endif %}</span>{% endif %}
+  </span>
+</span>
+</a>
 {%- endmacro %}
 
-{% macro actions_list(actions, epd) -%}
-<ol class="craft-actions">
-{% for a in actions if a.kind != "stop" %}
-  <li class="craft-action kind-{{ a.kind }}">
-    <div class="ca-head">
-      <strong>{{ a.title }}</strong>
-      <span class="cert cert-{{ a.certainty }}">{{ a.certainty }}</span>
-    </div>
-    {% if a.currencies or a.omen %}
-    <div class="ca-uses">
-      {% for c in a.currencies %}<span class="chip">{{ c.qty }} &times; {{ c.name }}{% if c.price_div is not none %} <span class="muted">({{ "%.3f"|format(c.price_div) }} div)</span>{% endif %}</span>{% endfor %}
-      {% if a.omen %}<span class="chip chip-omen">{{ a.omen }}{% if a.omen_price_div is not none %} <span class="muted">({{ "%.3f"|format(a.omen_price_div) }} div)</span>{% endif %}</span>{% endif %}
-    </div>
-    {% endif %}
-    {% if a.omen_reason %}<p class="ca-omen muted">Omen: {{ a.omen_reason }}</p>{% endif %}
-    {% if a.explanation %}<p>{{ a.explanation }}</p>{% endif %}
-    {% if a.removal_target %}<p class="muted">Removes: {{ a.removal_target }}</p>{% endif %}
-    {% if a.pool_count %}<p class="muted">{{ a.pool_count }}</p>{% endif %}
-    {% set cost = money(a, epd) %}
-    {% if cost|trim %}<p class="ca-cost">{{ cost }}</p>{% endif %}
-    {% if a.notes %}
-    <ul class="ca-notes">
-      {% for n in a.notes %}<li>{{ n.text }} <span class="basis basis-{{ n.basis|replace(' ', '-') }}">{{ n.basis }}</span></li>{% endfor %}
-    </ul>
-    {% endif %}
-  </li>
-{% endfor %}
-</ol>
-{% for a in actions if a.kind == "stop" %}
-<div class="craft-stop" role="note">
-  <strong>{{ a.title }}</strong>
-  <p>{{ a.explanation }}</p>
+{#- A build item the site suggests: matched targets, unmatched lines muted, Add / On list. -#}
+{% macro suggestion_card(sc, league, csrf_token) -%}
+{% set s = sc.s %}
+<div class="cl-card cl-suggestion">
+<span class="item-card rarity-rare craft-itemcard">
+  <span class="ic-head"><span class="ic-name">{{ s.item_name }}</span>{% if s.base_name != s.item_name %}<span class="ic-base">{{ s.base_name }}</span>{% endif %}</span>
+  <span class="ic-req">{{ s.build_name }}{% if s.slot %} &middot; {{ s.slot }}{% endif %}</span>
+  <span class="ic-block ic-explicits">{{ target_lines(sc.targets) }}
+    {% for u in sc.unmatched %}<span class="ic-note cc-unmatched" title="not craftable as a normal mod">{{ u }}</span>{% endfor %}
+  </span>
+  <span class="ic-block cl-meta">
+  {% if s.on_list %}<span class="badge-onlist">On list</span>
+  {% elif sc.targets %}
+    <form method="post" action="/l/{{ league.slug }}/craft/suggest" class="inline-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="build_item_id" value="{{ s.build_item_id }}">
+      <button type="submit">Add to list</button>
+    </form>
+  {% else %}<span class="muted">nothing craftable on this item</span>{% endif %}
+  </span>
+</span>
 </div>
-{% endfor %}
 {%- endmacro %}

@@ -20,6 +20,8 @@ router = APIRouter()
 ROLES = ("carry", "aurabot", "culler", "curse", "banner", "support", "flex", "solo")
 STATUSES = ("active", "outdated", "carried-over", "rejected")
 FACT_STATUSES = ("verified", "unverified", "contradicted")
+#: participation select: "" = unset (NULL, treated as party), then the two real values.
+PARTICIPATIONS = ("", "party", "service")
 KINDS = ("builds", "methods", "mechanics")
 
 
@@ -50,6 +52,7 @@ FIELD_SPECS: dict[str, tuple[Field, ...]] = {
         Field("party_size_min", "Party size min", "int"),
         Field("party_size_max", "Party size max", "int"),
         Field("status", "Status", "select", STATUSES, required=True),
+        Field("participation", "Participation", "select", PARTICIPATIONS),
     ),
     "mechanics": (
         Field("topic", "Topic", "text", required=True),
@@ -176,6 +179,7 @@ def _form(
     profit_claim: str = Form(""),
     party_size_min: str = Form(""),
     party_size_max: str = Form(""),
+    participation: str = Form(""),
     topic: str = Form(""),
     statement: str = Form(""),
 ) -> dict[str, str]:
@@ -192,6 +196,7 @@ def _form(
         "profit_claim": profit_claim,
         "party_size_min": party_size_min,
         "party_size_max": party_size_max,
+        "participation": participation,
         "topic": topic,
         "statement": statement,
     }

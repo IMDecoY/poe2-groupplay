@@ -140,7 +140,8 @@ def test_overview_sections_with_data(member_client: TestClient, league: int) -> 
     assert "Farm 6" not in farms and "Gone" not in farms  # outdated hidden
     assert farms.index("Farm 0") < farms.index("Farm 1")
     assert "3.5 div/h" in farms and "1–6" not in farms and "2–6" in farms
-    assert 'class="conf"' in farms and "see all" in farms
+    assert 'class="conf"' in farms
+    assert "All methods" in farms and 'href="/l/ov/methods"' in farms
     builds = _section(html, "Top builds by role")
     assert "C1" in builds and "C2" in builds and "C3" not in builds  # top 2 per role
     for role in ("carry", "aurabot", "support", "banner"):
@@ -149,6 +150,31 @@ def test_overview_sections_with_data(member_client: TestClient, league: int) -> 
     assert "4 PoBs" in builds and "see all" in builds
     main = html.split("<main")[1]
     assert "Sources" not in main and "Research" not in main  # no sources/research blocks
+
+
+def test_overview_farms_skip_solo_method(member_client: TestClient, league: int) -> None:
+    """Spec D5: the overview's top methods only consider group-play methods, even
+    when a solo method has higher confidence."""
+    _seed(member_client, league)
+    conn = _conn(member_client)
+    try:
+        kb.create_method(
+            conn,
+            league,
+            name="Solo Farm",
+            party_size_min=1,
+            party_size_max=1,
+            group_score=0.1,
+            confidence=0.99,
+            status="active",
+        )
+        conn.commit()
+    finally:
+        conn.close()
+    farms = _section(member_client.get(HOME).text, "Best group farms right now")
+    assert "Solo Farm" not in farms
+    assert "Farm 0" in farms
+    assert "All methods" in farms
 
 
 def test_overview_empty_states(member_client: TestClient, league: int) -> None:

@@ -1,0 +1,57 @@
+{% extends "base.html" %}
+{% from "_craft_actions.html" import craft_card, suggestion_card %}
+{% block title %}Craft list - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/craft.css">{% endblock %}
+{% block content %}
+<h1>Craft list <span class="muted">- {{ league.name }}</span></h1>
+
+{% if data_empty %}
+<p class="error" role="alert">Craft data not built - run <code>poe2gp craft-data refresh</code>.</p>
+{% endif %}
+{% if added %}<p class="notice" role="status">Added to your list.</p>{% endif %}
+
+<div class="craft-bar">
+  <div class="craft-tabs" role="navigation" aria-label="Craft list">
+    <a href="/l/{{ league.slug }}/craft"{% if tab == "mine" %} class="active" aria-current="page"{% endif %}>My list</a>
+    <a href="/l/{{ league.slug }}/craft?tab=group"{% if tab == "group" %} class="active" aria-current="page"{% endif %}>Group</a>
+  </div>
+  <a class="craft-btn" href="/l/{{ league.slug }}/craft/new">New item</a>
+</div>
+
+{% if total == 0 %}
+<section class="panel craft-empty">
+  {% if tab == "mine" %}
+  <h2>Nothing on your list yet</h2>
+  <p class="muted">Add an item you want to craft: pick a base and its modifiers, or paste an item you already have.{% if suggestions %} Or take one of the suggestions below.{% endif %}</p>
+  <p><a class="craft-btn" href="/l/{{ league.slug }}/craft/new">New item</a></p>
+  {% else %}
+  <h2>Nobody has added an item yet</h2>
+  <p class="muted">Items the group adds show up here with their owner.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+{% for g in groups if g.cards %}
+{% if g.key == "abandoned" %}<details class="cl-group cl-abandoned"><summary><h2>{{ g.title }} <span class="cl-count">{{ g.cards|length }}</span></h2></summary>
+{% else %}<section class="cl-group cl-{{ g.key }}"><h2>{{ g.title }} <span class="cl-count">{{ g.cards|length }}</span></h2>{% endif %}
+  <div class="cl-grid">
+    {% for c in g.cards %}{{ craft_card(c, league, prices.epd, tab == "group") }}{% endfor %}
+  </div>
+{% if g.key == "abandoned" %}</details>{% else %}</section>{% endif %}
+{% endfor %}
+
+{% if tab == "mine" and suggestions %}
+<section class="cl-group cl-suggested" id="suggested">
+  <h2>Suggested from our builds <span class="cl-count">{{ suggestions|length }}</span></h2>
+  <p class="muted">Rare items from the PoBs of the builds the group plays. The modifiers we could match are the targets; lines that are not a normal craftable mod are greyed.</p>
+  <div class="cl-grid">
+    {% for sc in suggestions %}{{ suggestion_card(sc, league, csrf_token) }}{% endfor %}
+  </div>
+</section>
+{% endif %}
+
+{% if truncated %}<p class="muted craft-note" data-testid="list-truncated">Showing the {{ card_limit }} most recent crafts.</p>{% endif %}
+<p class="muted craft-note">Totals are estimates with equal mod odds (real weights are not in the game data); a step with unknown odds makes the total "at least".</p>
+{% include "_craft_prices.html" %}
+{% include "_craft_foot.html" %}
+{% endblock %}

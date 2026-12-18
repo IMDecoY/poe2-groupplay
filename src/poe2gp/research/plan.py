@@ -5,7 +5,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, Protocol
 
@@ -54,13 +54,12 @@ MECHANICS: tuple[str, ...] = (
     "essence",
     "simulacrum",
     "vaal temple",
-    "pinnacle boss carry",
+    "pinnacle boss party",
 )
 SITES: tuple[str, ...] = (
     "pathofexile.com/forum",
     "maxroll.gg",
     "mobalytics.gg",
-    "boostmatch.gg",
     "poe2db.tw",
 )
 SITE_TOPICS: tuple[str, ...] = ("party farm", "group play")
@@ -72,7 +71,7 @@ FORUM_TARGETS: tuple[tuple[str, str], ...] = (
     ("pathofexile.com/forum/view-thread", "party farming guide"),
     ("pathofexile.com/forum/view-thread", "aurabot culler build"),
     ("pathofexile.com/forum/view-thread", "curse bot Blasphemy build"),
-    ("pathofexile.com/forum/view-thread", "6 man party carry"),
+    ("pathofexile.com/forum/view-thread", "6 man party aurabot"),
     ("pathofexile.com/forum/view-thread", "group play loot rarity"),
 )
 VIDEO_TOPICS: tuple[str, ...] = (
@@ -97,6 +96,21 @@ PATCH_TOPICS: tuple[str, ...] = (
     "aura stacker",
     "rarity culler",
     "duo farm",
+)
+# General (solo or party) farm-strategy topics: the A4 planner family, on top of group play (D3).
+FARM_TOPICS: tuple[str, ...] = (
+    "best farming strategy",
+    "currency farming strategy",
+    "atlas strategy",
+    "profit per hour farm",
+    "endgame farming guide",
+    "league start farming",
+)
+FARM_VIDEO_TOPICS: tuple[str, ...] = ("farming strategy", "atlas strategy")
+FARM_CN_TOPICS: tuple[str, ...] = (
+    "流放之路2 搬砖 攻略",
+    "流放之路2 刷图 策略",
+    "流亡黯道2 搬磚 攻略",
 )
 REDDIT_TERMS: tuple[str, ...] = (
     "party",
@@ -164,6 +178,13 @@ def _cn_ordered() -> list[tuple[str, str | None]]:
 RECHECK_TOP = 5
 LLM_EXPAND_MAX = 10
 _MAX_QUERY_LEN = 140
+# Method names from the KB snapshot can bring service words back into recheck queries (C5).
+SERVICE_WORDS: tuple[str, ...] = ("leech", "boost", "boostmatch", "carry service")
+
+
+def _is_service_query(text: str) -> bool:
+    low = text.casefold()
+    return any(word in low for word in SERVICE_WORDS)
 
 
 @dataclass(frozen=True)
@@ -214,6 +235,41 @@ def _interleave[T](lists: Sequence[Sequence[T]]) -> list[T]:
     return out
 
 
+def _query_text_fn(
+    league: Any, mode: str
+) -> tuple[Callable[[str, str | None], str], str | None, bool]:
+    """(q, patch, legacy) shared by plan_queries and plan_general_queries.
+
+    q(topic, lead=None) -> "poe2 <lead or league name> <topic>"; legacy leagues and backtest
+    runs append the league's start year as a date window hint.
+    """
+    name = str(_get(league, "name") or "").strip()
+    patch = patch_short(_get(league, "patch"))
+    legacy = _get(league, "status") == "legacy" or mode == "backtest"
+    start = parse_ts(_get(league, "start_at"))
+    year = f" {start.year}" if legacy and start is not None else ""
+
+    def q(topic: str, lead: str | None = None) -> str:
+        return f"poe2 {lead if lead is not None else name} {topic}{year}".replace("  ", " ").strip()
+
+    return q, patch, legacy
+
+
+def _deduped(families: Sequence[Sequence[PlannedQuery]], max_queries: int) -> list[PlannedQuery]:
+    """Interleave families, dedupe per (source, casefolded text), skip service queries, cap."""
+    seen: set[tuple[str, str]] = set()
+    out: list[PlannedQuery] = []
+    for pq in _interleave(families):
+        if len(out) >= max_queries:
+            break
+        key = (pq.source, pq.text.casefold())
+        if key in seen or not pq.text or _is_service_query(pq.text):
+            continue
+        seen.add(key)
+        out.append(pq)
+    return out
+
+
 def plan_queries(
     league: Any,
     kb_snapshot: Mapping[str, Sequence[str]] | None,
@@ -228,16 +284,10 @@ def plan_queries(
     `league` needs name/patch/start_at/status (sqlite Row or mapping). Legacy leagues and
     backtest runs add the league's start year to every query as a date window hint.
     """
-    name = str(_get(league, "name") or "").strip()
-    patch = patch_short(_get(league, "patch"))
-    legacy = _get(league, "status") == "legacy" or mode == "backtest"
-    start = parse_ts(_get(league, "start_at"))
-    year = f" {start.year}" if legacy and start is not None else ""
+    q, patch, legacy = _query_text_fn(league, mode)
+    name = str(_get(league, "name") or "").strip()  # reddit family drops the "poe2" lead-in
     reddit_range = "year" if legacy else "month"
     snap = kb_snapshot or {}
-
-    def q(topic: str, lead: str | None = None) -> str:
-        return f"poe2 {lead if lead is not None else name} {topic}{year}".replace("  ", " ").strip()
 
     families: list[list[PlannedQuery]] = []
 
@@ -287,17 +337,35 @@ def plan_queries(
     family(recheck)
     family(list(extra))
 
-    seen: set[tuple[str, str]] = set()
-    out: list[PlannedQuery] = []
-    for pq in _interleave(families):
-        if len(out) >= max_queries:
-            break
-        key = (pq.source, pq.text.casefold())
-        if key in seen or not pq.text:
-            continue
-        seen.add(key)
-        out.append(pq)
-    return out
+    return _deduped(families, max_queries)
+
+
+def plan_general_queries(
+    league: Any,
+    max_queries: int,
+    *,
+    mode: str = "normal",
+    chinese: bool = True,
+) -> list[PlannedQuery]:
+    """Deduped general-farming queries (<= max_queries), category "farm", on top of plan_queries.
+
+    Same league context and query text as plan_queries (spec D3): atlas/mechanic/currency/
+    profit strategies for solo or party, YouTube variants, and Chinese titles (with the patch
+    when known, no year hint, like the group-play chinese family).
+    """
+    if max_queries <= 0:
+        return []
+    q, patch, _legacy = _query_text_fn(league, mode)
+
+    families: list[list[PlannedQuery]] = [
+        [PlannedQuery(q(t), GENERAL, "farm") for t in FARM_TOPICS],
+        [PlannedQuery(q(f"{m} farming strategy"), GENERAL, "farm") for m in MECHANICS],
+        [PlannedQuery(q(t), YOUTUBE, "farm") for t in FARM_VIDEO_TOPICS],
+    ]
+    if chinese:  # skipped when no Chinese searcher is configured, so no slots are wasted
+        cn_patch = f" {patch}" if patch else ""
+        families.append([PlannedQuery(f"{t}{cn_patch}", CHINESE, "farm") for t in FARM_CN_TOPICS])
+    return _deduped(families, max_queries)
 
 
 # --- date-targeted queries for historical (backtest) research -----------------------------

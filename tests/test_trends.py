@@ -221,10 +221,39 @@ def test_watch_ignores_undated_claims(tmp_path: Path) -> None:
     assert trends.watch_entities(conn, 1, NOW, min_trend=1.5) == []
 
 
+def test_solo_method_does_not_trend(tmp_path: Path) -> None:
+    """Only group-play methods trend (spec D5): solo methods are ignored by emerging
+    and watch even with the same trend, verified sources and recency."""
+    conn = _make_db(tmp_path)
+    conn.execute(
+        "INSERT INTO farm_methods (id, league_id, slug, name, trend_score,"
+        " group_score, party_size_min, party_size_max)"
+        " VALUES (10, 1, 'solo-farm', 'Solo Farm', 4.0, 0.1, 1, 1),"
+        " (11, 1, 'party-farm', 'Party Farm', 4.0, 0.8, 2, 6),"
+        " (12, 1, 'solo-watch', 'Solo Watch', 4.0, 0.1, 1, 1),"
+        " (13, 1, 'party-watch', 'Party Watch', 4.0, 0.8, 2, 6)"
+    )
+    recent = trends._iso_z(NOW - timedelta(hours=10))
+    old = trends._iso_z(NOW - timedelta(days=4))
+    conn.execute("INSERT INTO sources (id, url, kind) VALUES (1, 'http://a', 'other')")
+    conn.execute("INSERT INTO sources (id, url, kind) VALUES (2, 'http://b', 'other')")
+    for entity_id, published in ((10, recent), (11, recent), (12, old), (13, old)):
+        for source_id in (1, 2):
+            conn.execute(
+                "INSERT INTO claims (source_id, league_id, entity_type, entity_id,"
+                " quote_verified, published_at) VALUES (?, 1, 'method', ?, 1.0, ?)",
+                (source_id, entity_id, published),
+            )
+    assert [e["name"] for e in trends.emerging_entities(conn, 1, NOW)] == ["Party Farm"]
+    assert [e["name"] for e in trends.watch_entities(conn, 1, NOW, min_trend=4.0)] == [
+        "Party Watch"
+    ]
+
+
 def _seed_emerging(conn: sqlite3.Connection) -> None:
     conn.execute(
-        "INSERT INTO farm_methods (id, league_id, slug, name, trend_score)"
-        " VALUES (3, 1, 'delirium', 'Delirium Farms', 4.0)"
+        "INSERT INTO farm_methods (id, league_id, slug, name, trend_score, group_score)"
+        " VALUES (3, 1, 'delirium', 'Delirium Farms', 4.0, 0.8)"
     )
     recent = trends._iso_z(NOW - timedelta(hours=10))
     for source_id in (1, 2):

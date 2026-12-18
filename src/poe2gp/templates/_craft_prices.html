@@ -1,12 +1,4 @@
 <p class="craft-prices" data-testid="price-age">
   {% if prices.fetched_at %}Prices from poe.ninja, {{ prices.age_text or "unknown age" }} old.{% else %}No prices cached for this league yet.{% endif %}
   {% if prices.stale %}<span class="badge-unverified">stale</span>{% endif %}
-  {% if prices.stale or not prices.fetched_at %}
-    {% if prices.can_refresh %}
-    <form class="inline-form" method="post" action="/l/{{ league.slug }}/craft/prices">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <button type="submit">Refresh prices</button>
-    </form>
-    {% else %}<span class="muted">Refreshed less than 10 minutes ago.</span>{% endif %}
-  {% endif %}
 </p>

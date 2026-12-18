@@ -278,11 +278,23 @@ class _Run:
                 "claude_sessions",
             )
         }
+        self.stats["fetched_general"] = 0
         self.stats["cost_usd"] = 0.0
         if self.mode == "backtest":
             self._init_windows()
-        self.max_llm_calls = LLM_CALLS_PER_FETCH * self.settings.research_max_fetches
+        self.refresh_llm_budget()
         self.cost_start = float(getattr(self.deps.runner, "total_cost_usd", 0.0) or 0.0)
+
+    def refresh_llm_budget(self) -> None:
+        """LLM call budget = calls per fetch x fetch budget. The general-farming fetches only
+        count when this run can plan them: local backend, ordinary mode, no restricted-source
+        pass (the agent prompt and the YouTube pass keep the old, group-only budget)."""
+        general = (
+            self.settings.research_general_fetches
+            if (self.backend == "local" and self.mode != "backtest" and not self.only_sources)
+            else 0
+        )
+        self.max_llm_calls = LLM_CALLS_PER_FETCH * (self.settings.research_max_fetches + general)
 
     # -- backtest windows --
     def _init_windows(self) -> None:
@@ -464,6 +476,7 @@ def execute_run(
         if sources_only:
             run.only_sources = frozenset(sources_only)
             run.stats["sources_only"] = sorted(sources_only)
+            run.refresh_llm_budget()  # only_sources is set after __post_init__
         run.others = rank_mod.other_league_names(conn, run.league_id)
         run.check_cancel()
         if run.backend == "local":
@@ -636,12 +649,29 @@ def _plan(run: _Run) -> list[PlannedQuery]:
         chinese=plan_mod.CHINESE in run.deps.search,
     )
     queries = _restrict(run, queries, cap)
+    general: list[PlannedQuery] = []
+    if run.backend == "local" and not run.only_sources and run.mode != "backtest":
+        # general-farming queries (spec D3) on top of the group-play queries; same text+source
+        # as a group query is not duplicated. Agent backends keep their sessions and budget for
+        # the group topics (their prompt already asks them to search general farming too).
+        seen = {(q.source, q.text.casefold()) for q in queries}
+        general = [
+            q
+            for q in plan_mod.plan_general_queries(
+                run.league,
+                run.settings.research_general_queries,
+                mode=run.mode,
+                chinese=plan_mod.CHINESE in run.deps.search,
+            )
+            if (q.source, q.text.casefold()) not in seen
+        ]
+        queries = queries + general
     by_source = Counter(q.source for q in queries)
     run.stats["queries"] = len(queries)
     run.stage_done(
         "plan",
         f"{len(queries)} queries ({', '.join(f'{s}: {n}' for s, n in by_source.items())}); "
-        f"{len(extra)} LLM-suggested",
+        f"{len(extra)} LLM-suggested; {len(general)} general farming",
     )
     return queries
 
@@ -725,6 +755,10 @@ def _search(run: _Run, queries: Sequence[PlannedQuery]) -> list[SearchResult]:
         per_source[q.source] += len(hits)
         if window is not None:
             hits = _window_candidates(run, window, hits)
+        if q.category == "farm":
+            # tag the family (on copies: searchers may return shared objects, and a URL also
+            # found by a group query must stay a group hit) so the fetch budget can tell them
+            hits = [replace(hit, extra={**hit.extra, "family": "farm"}) for hit in hits]
         found.extend(hits)
     run.stats["queries"] = ran
     run.stats["results"] = len(found)
@@ -873,8 +907,12 @@ def _merger(run: _Run) -> Merger:
 
 def _process_documents(run: _Run, ranked: Sequence[rank_mod.RankedResult]) -> None:
     max_fetches = run.settings.research_max_fetches
+    max_general = run.settings.research_general_fetches
     max_videos = run.settings.research_max_videos
     videos_skipped = 0
+    group_budget_logged = False
+    general_budget_logged = False
+    group_budget_hit = False
     queue = deque(ranked)
     queued = {canonical_url(rr.result.url) for rr in ranked}
     while queue:
@@ -891,15 +929,29 @@ def _process_documents(run: _Run, ranked: Sequence[rank_mod.RankedResult]) -> No
         if is_video and run.stats["videos"] >= max_videos:
             videos_skipped += 1
             continue
-        if run.stats["fetched"] >= max_fetches:
-            run.event("fetch", f"fetch budget reached ({max_fetches}); more candidates remain")
-            raise _Stop("budget_exhausted")
+        is_general = hit.extra.get("family") == "farm"
+        if is_general and run.stats["fetched_general"] >= max_general:
+            if not general_budget_logged:
+                general_budget_logged = True
+                run.event("fetch", f"general farming fetch budget reached ({max_general})")
+            continue
+        if run.stats["fetched"] - run.stats["fetched_general"] >= max_fetches:
+            if not is_general:
+                if not group_budget_logged:
+                    group_budget_logged = True
+                    run.event(
+                        "fetch", f"fetch budget reached ({max_fetches}); more candidates remain"
+                    )
+                group_budget_hit = True
+                continue  # group hits stop, general hits still get their own budget
         if not run.llm_allowed():
             run.event("extract", f"LLM call budget reached ({run.max_llm_calls})")
             raise _Stop("budget_exhausted")
         if is_video:
             run.stats["videos"] += 1
         doc = _fetch(run, hit.url, hit.snippet)
+        if is_general:
+            run.stats["fetched_general"] += 1
         if window is not None:
             run.wstat(window)["fetched"] += 1
         if doc is None:
@@ -920,6 +972,8 @@ def _process_documents(run: _Run, ranked: Sequence[rank_mod.RankedResult]) -> No
         run.save_stats()
     if videos_skipped:
         run.event("fetch", f"{videos_skipped} videos skipped (video budget {max_videos})")
+    if group_budget_hit:
+        raise _Stop("budget_exhausted")
 
 
 def _enqueue_board_links(
@@ -1057,20 +1111,22 @@ Research these topics (cover each, then follow promising leads):
 
 Be THOROUGH: run at least 12 different searches (vary party/group/duo/6-man/carry/aurabot/
 rarity bot/culler/support wording, class and ascendancy names, league mechanics, patch
-number) and open at least 10 candidate pages. Skip pages that answer 401/403/429 or block
-you; never retry or route around them.
+number) and open at least 10 candidate pages. Also search general farming strategies
+(atlas strategy, per-mechanic farming, profit per hour), not only party content. Skip
+pages that answer 401/403/429 or block you; never retry or route around them.
 
 Party roles: carry, aurabot, culler, curse, banner, support, flex, solo.
 Return JSON matching the schema, one item per source page you actually read:
 - source_url: the exact URL of that page; source_title; published_at (ISO date if known)
-- relevant=false (empty lists) for pages without concrete PoE2 group-play content
+- relevant=false (empty lists) for pages without concrete PoE2 farming or group-play content
 - league_or_patch: the league/patch the page says it applies to, else null
-- methods (party farm strategies with roles/party size/atlas setup/profit, plus tablets,
-  map_types and waystone_mods as exact in-game names), builds (party archetypes: role,
+- methods (ANY farm strategy, solo or party, with roles/party size/atlas setup/profit, plus
+  tablets, map_types and waystone_mods as exact in-game names), builds (party archetypes: role,
   class/ascendancy, key skills and unique items, plus playstyle, budget_tier low|mid|high,
   party_size_min/max and pob_url = the Path of Building link exactly as written on the page),
-  mechanics (party scaling, loot/rarity/quantity rules, aura/presence sharing: topic +
-  statement). Leave the setup fields null/empty when the page does not state them.
+  mechanics (party-only: party scaling, party loot/rarity/quantity, aura/presence sharing:
+  topic + statement; skip solo-only facts). Leave the setup fields null/empty when the page
+  does not state them.
 - main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse,
   banner, culler, support) the defining aura/curse/banner/culling skill if the page names
   one, else null - never a damage skill or a generic buff.
@@ -1080,6 +1136,10 @@ Return JSON matching the schema, one item per source page you actually read:
   gone), "outdated" (the text itself says it is outdated, replaced or no longer applies;
   a guide written for an earlier patch without such a statement is judged by what it
   says, usually "recommends"), "neutral" (otherwise).
+- participation (methods): count ACTIVE players. Exactly one active player with everyone
+  else passive/AFK/leeching/paying -> "service"; two or more active players (carry +
+  culler, carry + aurabot, ...) -> "party" even if the remaining slots are leechers;
+  unclear -> "party". "Carry" or leechers alone do not make a service.
 - method mechanics: only short canonical mechanic names (Ritual, Breach, Delirium, Expedition,
   Abyss, Trial of Chaos, ...), never sentences or numbers; facts go in key_facts (max 8
   short sentences, each <= 200 chars).
@@ -1124,8 +1184,9 @@ Return JSON matching the schema, one item per source page you actually read:
   map_types and waystone_mods as exact in-game names), builds (party archetypes: role,
   class/ascendancy, key skills and unique items, plus playstyle, budget_tier low|mid|high,
   party_size_min/max and pob_url = the Path of Building link exactly as written on the page),
-  mechanics (party scaling, loot/rarity/quantity rules, aura/presence sharing: topic +
-  statement). Leave the setup fields null/empty when the page does not state them.
+  mechanics (party-only: party scaling, party loot/rarity/quantity, aura/presence sharing:
+  topic + statement; skip solo-only facts). Leave the setup fields null/empty when the page
+  does not state them.
 - main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse,
   banner, culler, support) the defining aura/curse/banner/culling skill if the page names
   one, else null - never a damage skill or a generic buff.
@@ -1135,6 +1196,10 @@ Return JSON matching the schema, one item per source page you actually read:
   gone), "outdated" (the text itself says it is outdated, replaced or no longer applies;
   a guide written for an earlier patch without such a statement is judged by what it
   says, usually "recommends"), "neutral" (otherwise).
+- participation (methods): count ACTIVE players. Exactly one active player with everyone
+  else passive/AFK/leeching/paying -> "service"; two or more active players (carry +
+  culler, carry + aurabot, ...) -> "party" even if the remaining slots are leechers;
+  unclear -> "party". "Carry" or leechers alone do not make a service.
 - method mechanics: only short canonical mechanic names (Ritual, Breach, Delirium, Expedition,
   Abyss, Trial of Chaos, ...), never sentences or numbers; facts go in key_facts (max 8
   short sentences, each <= 200 chars).
@@ -1188,7 +1253,7 @@ def _youtube_pass(run: _Run) -> None:
         replace(
             run.deps, search={plan_mod.YOUTUBE: youtube}, runner=None, expand_queries=False
         ),
-        replace(run.settings, research_max_fetches=fetches),
+        replace(run.settings, research_max_fetches=fetches, research_general_fetches=0),
         run.league, run.mode, "local",
         others=run.others, new_ids=run.new_ids, updated_ids=run.updated_ids,
         blocked_hosts=run.blocked_hosts, errors=run.errors,

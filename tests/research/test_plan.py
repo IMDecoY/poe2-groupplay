@@ -3,6 +3,7 @@ from __future__ import annotations
 import sqlite3
 
 from poe2gp import kb
+from poe2gp.config import load_settings
 from poe2gp.research import plan as plan_mod
 from poe2gp.research.errors import ExtractionError
 from poe2gp.research.plan import (
@@ -11,13 +12,16 @@ from poe2gp.research.plan import (
     CN_TOPICS,
     CN_TW_SITES,
     CN_TW_TOPICS,
+    FARM_TOPICS,
     GENERAL,
+    MECHANICS,
     REDDIT,
     VIDEOS,
     YOUTUBE,
     PlannedQuery,
     expand_queries,
     kb_snapshot,
+    plan_general_queries,
     plan_queries,
     plan_window_queries,
 )
@@ -66,14 +70,13 @@ def test_plan() -> None:
         "essence",
         "simulacrum",
         "vaal temple",
-        "pinnacle boss carry",
+        "pinnacle boss party",
     ):
         assert any(mech in t and "party farm" in t for t in texts), mech
     for site in (
         "pathofexile.com/forum",
         "maxroll.gg",
         "mobalytics.gg",
-        "boostmatch.gg",
         "poe2db.tw",
     ):
         assert any(t.startswith(f"site:{site}") for t in texts), site
@@ -193,6 +196,26 @@ def test_chinese_family_has_unique_site_queries() -> None:
     assert "site:" not in "".join(cn[:plain]) and "site:" in cn[plain]
 
 
+def test_plan_no_service_queries() -> None:
+    """C5: no query may mention leeching, boosting or a 'carry service'."""
+    queries = plan_queries(CURRENT, SNAP, 300, mode="normal")
+    assert queries
+    bad = ("leech", "boost", "boostmatch", "carry service")
+    texts = [q.text.casefold() for q in queries]
+    for word in bad:
+        assert not any(word in t for t in texts), word
+    # review R1: KB snapshot method names can bring service words into the recheck queries
+    snap = {
+        "methods": ["XP leech train", "Carry Service Rush", "Boosted Maps", *SNAP["methods"]],
+        "builds": list(SNAP["builds"]),
+        "unverified_topics": list(SNAP["unverified_topics"]),
+    }
+    texts = [q.text.casefold() for q in plan_queries(CURRENT, snap, 300, mode="normal")]
+    assert texts
+    for word in bad:
+        assert not any(word in t for t in texts), word
+
+
 CURSE_TERMS = ("curse bot", "cursebot", "curse support blasphemy", "whispers of doom curse")
 
 
@@ -237,3 +260,74 @@ def test_capped_run_keeps_curse_and_traditional_queries() -> None:
     assert any("流亡黯道2 詛咒輔助 褻瀆 組隊" in t for t in cn)  # Traditional curse query
     for src in (GENERAL, VIDEOS, YOUTUBE):
         assert any("curse bot" in q.text.casefold() for q in queries if q.source == src), src
+
+
+# --- general (solo or party) farm-strategy queries (spec D3, A4) ---------------------------
+
+LEGACY = {
+    "name": "Runes of Aldur",
+    "patch": "0.4.0",
+    "start_at": "2026-01-10",
+    "status": "legacy",
+}
+
+
+def test_plan_general_queries() -> None:
+    queries = plan_general_queries(CURRENT, 300)
+    assert queries
+    assert all(q.category == "farm" for q in queries)
+    texts = [q.text for q in queries]
+    # same query text as plan_queries: "poe2 <league> <topic>"
+    assert "poe2 Forbidden Rites atlas strategy" in texts
+    assert all(f"poe2 Forbidden Rites {t}" in texts for t in FARM_TOPICS)
+    # one query per mechanic
+    assert all(
+        any(f"poe2 Forbidden Rites {m} farming strategy" == t for t in texts) for m in MECHANICS
+    )
+    # youtube family
+    assert any(q.source == YOUTUBE and q.text.endswith("farming strategy") for q in queries)
+    # chinese family carries the patch short, like plan_queries' chinese queries
+    assert "流放之路2 搬砖 攻略 0.5" in texts
+    keys = [(q.source, q.text.casefold()) for q in queries]
+    assert len(keys) == len(set(keys))
+
+
+def test_plan_general_queries_capped() -> None:
+    assert plan_general_queries(CURRENT, 0) == []
+    assert plan_general_queries(CURRENT, -3) == []
+    capped = plan_general_queries(CURRENT, 5)
+    assert len(capped) == 5
+    assert all(q.category == "farm" for q in capped)
+
+
+def test_plan_general_queries_no_chinese_when_disabled() -> None:
+    off = plan_general_queries(CURRENT, 300, chinese=False)
+    assert off
+    assert all(q.source != CHINESE for q in off)
+    assert not any("流放之路2" in q.text or "流亡黯道2" in q.text for q in off)
+    assert any(q.source == CHINESE for q in plan_general_queries(CURRENT, 300))
+
+
+def test_plan_general_queries_legacy_adds_year() -> None:
+    queries = plan_general_queries(LEGACY, 300)
+    # every query carries the league start year except the chinese ones (patch, no year)
+    assert all("2026" in q.text for q in queries if q.source != CHINESE)
+    assert "poe2 Runes of Aldur atlas strategy 2026" in [q.text for q in queries]
+    assert not any("2026" in q.text for q in queries if q.source == CHINESE)
+    assert any(q.text.endswith(" 0.4") for q in queries if q.source == CHINESE)
+
+
+def test_plan_general_queries_no_service_words() -> None:
+    queries = plan_general_queries(CURRENT, 300)
+    bad = ("leech", "boost", "boostmatch", "carry service")
+    assert all(not any(w in q.text.casefold() for w in bad) for q in queries)
+
+
+def test_general_research_settings() -> None:
+    env = {"POE2GP_SECRET_KEY": "k" * 32}
+    s = load_settings(env)
+    assert (s.research_general_queries, s.research_general_fetches) == (12, 24)
+    s2 = load_settings(
+        {**env, "POE2GP_RESEARCH_GENERAL_QUERIES": "5", "POE2GP_RESEARCH_GENERAL_FETCHES": "7"}
+    )
+    assert (s2.research_general_queries, s2.research_general_fetches) == (5, 7)

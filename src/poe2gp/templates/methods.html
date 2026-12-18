@@ -3,7 +3,7 @@
 {% block content %}
 <div class="page-head">
   <h1>Farming methods</h1>
-  <p class="muted">Group-friendly ways to farm in {{ league.name }}, best confidence first.</p>
+  <p class="muted">Ways to farm in {{ league.name }}, solo or group, best confidence first.</p>
 </div>
 
 <form class="list-filters" method="get" action="/l/{{ league.slug }}/methods" aria-label="Filter methods"
@@ -11,6 +11,7 @@
       hx-trigger="change, input delay:300ms from:find input[type=search]">
   <input type="hidden" id="f-sort" name="sort" value="{{ sort }}">
   <input type="hidden" id="f-dir" name="dir" value="{{ dir }}">
+  {% if show_services %}<input type="hidden" name="services" value="1">{% endif %}
   <label class="grow">Search
     <input type="search" name="q" value="{{ q }}" placeholder="Name or alias">
   </label>
@@ -30,6 +31,7 @@
       {% endfor %}
     </select>
   </label>
+  <label class="check"><input type="checkbox" name="group" value="1"{% if group_only %} checked{% endif %}> Group play</label>
   <label class="check"><input type="checkbox" name="outdated" value="1"{% if outdated %} checked{% endif %}> Include outdated</label>
   <noscript><button type="submit">Apply</button></noscript>
 </form>

@@ -39,6 +39,9 @@ class Settings:
     research_agent_fallback_hours: int = 6
     research_max_queries: int = 40
     research_max_fetches: int = 80
+    # General (solo or party) farm-strategy queries/fetches, on top of the group-play budget (D3)
+    research_general_queries: int = 12
+    research_general_fetches: int = 24
     research_max_videos: int = 25
     research_max_claude_sessions: int = 6
     research_agent_youtube_fetches: int = 15
@@ -53,6 +56,9 @@ class Settings:
     research_chinese: bool = True
     searxng_fallback_engines: tuple[str, ...] = ("bing", "yahoo", "yandex")
     schedule: str = "off"
+    # Hourly poe.ninja price refresh, independent of the research schedule. Off for settings
+    # built in code (tests); from_env turns it on unless POE2GP_PRICE_REFRESH=false.
+    price_refresh: bool = False
     worker_token: str | None = field(default=None, repr=False)
     site_url: str | None = None
     ntfy_url: str | None = None
@@ -139,6 +145,8 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         research_backend=get_choice("RESEARCH_BACKEND", "local", _RESEARCH_BACKENDS),
         research_max_queries=get_int("RESEARCH_MAX_QUERIES", 40),
         research_max_fetches=get_int("RESEARCH_MAX_FETCHES", 80),
+        research_general_queries=get_int("RESEARCH_GENERAL_QUERIES", 12),
+        research_general_fetches=get_int("RESEARCH_GENERAL_FETCHES", 24),
         research_agent_fallback_hours=get_int("RESEARCH_AGENT_FALLBACK_HOURS", 6),
         research_max_videos=get_int("RESEARCH_MAX_VIDEOS", 25),
         research_agent_youtube_fetches=get_int("RESEARCH_AGENT_YOUTUBE_FETCHES", 15),
@@ -154,6 +162,7 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         ),
         research_max_claude_sessions=get_int("RESEARCH_MAX_CLAUDE_SESSIONS", 6),
         schedule=get_choice("SCHEDULE", "off", _SCHEDULES),
+        price_refresh=get_bool("PRICE_REFRESH", True),
         worker_token=e.get("POE2GP_WORKER_TOKEN") or None,
         site_url=e.get("POE2GP_SITE_URL") or None,
         ntfy_url=e.get("POE2GP_NTFY_URL") or None,

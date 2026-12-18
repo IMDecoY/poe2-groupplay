@@ -2,15 +2,22 @@ from __future__ import annotations
 
 import json
 import sqlite3
+from dataclasses import replace
 from typing import Any
 
 import pytest
 
 from poe2gp import kb
+from poe2gp.config import Settings
+from poe2gp.research import plan as plan_mod
 from poe2gp.research.errors import LlmError
 from poe2gp.research.pipeline import (
+    LLM_CALLS_PER_FETCH,
+    Deps,
     LeagueNotFound,
     RunInProgress,
+    _plan,
+    _Run,
     execute_run,
     start_run,
     sweep_interrupted_runs,
@@ -18,9 +25,11 @@ from poe2gp.research.pipeline import (
 )
 from poe2gp.research.plan import ExpandedQueries
 from poe2gp.research.schemas import DocExtraction
+from poe2gp.research.types import SearchResult
 from poe2gp.research.usage_guard import UsageLimitError
 
 from .helpers import (
+    LEAGUE,
     FakeFetcher,
     FakeLlm,
     FakeSearch,
@@ -267,9 +276,280 @@ def test_llm_call_budget_stop(conn: sqlite3.Connection) -> None:
     _, status = _run(
         conn,
         make_deps(search, fetcher, llm, expand_queries=False),
-        settings(research_max_fetches=1),
+        settings(research_max_fetches=1, research_general_fetches=0),  # LLM budget stays at 3
     )
     assert status == "budget_exhausted" and llm.count("DocExtraction") == 3
+
+
+# --- general-farming query family + separate fetch budget (spec D3, A4/A5) ----------------
+
+P1_URL = "https://www.reddit.com/r/PathOfExile2/comments/g1/forbiddenrites_party_duo/"
+P2_URL = "https://www.reddit.com/r/PathOfExile2/comments/g2/party_carry_guide/"
+P3_URL = "https://www.reddit.com/r/PathOfExile2/comments/g3/aurabot_duo_party/"
+GEN_URL = "https://example.org/forbiddenrites-group-play-guide"
+F1_URL = "https://example.org/atlas-farming-strategy"
+F2_URL = "https://example.org/currency-per-hour-farm"
+F3_URL = "https://www.youtube.com/watch?v=BBBBBBBBBBB"
+
+# group hits score above every farm hit (league-name bonus + keywords), farm hits score 0.0,
+# so ranking puts all group hits first and the farm hits keep search order among themselves
+GROUP_HITS = [
+    make_result(
+        P1_URL, "Forbidden Rites party duo aurabot carry", "group play duo farming", kind="reddit"
+    ),
+    make_result(P2_URL, "Forbidden Rites party carry guide", "group play", kind="reddit"),
+    make_result(P3_URL, "Forbidden Rites duo aurabot", "party carry", kind="reddit"),
+    make_result(GEN_URL, "Forbidden Rites group play guide", "party duo", kind="other"),
+    make_result(Y_URL, "Forbidden Rites aurabot duo", "party carry", kind="youtube"),
+]
+FARM_HITS = [
+    make_result(F1_URL, "Atlas farming strategy", "atlas tree tips", kind="other"),
+    make_result(F2_URL, "Currency per hour farm", "profit per hour", kind="other"),
+    make_result(F3_URL, "Farming strategy video", "atlas tree", kind="youtube"),
+]
+GROUP_URLS = {r.url for r in GROUP_HITS}
+FARM_URLS = {r.url for r in FARM_HITS}
+
+
+class _SplitSearch(FakeSearch):
+    """Group queries get the group results; general-farming queries get the farm results."""
+
+    def __init__(
+        self, group: list[SearchResult], farm: list[SearchResult], farm_texts: set[str]
+    ) -> None:
+        super().__init__(group)
+        self.farm = farm
+        self.farm_texts = farm_texts
+
+    def search(
+        self, query: str, *, limit: int = 10, time_range: str | None = None, **dates: str
+    ) -> list[SearchResult]:
+        if query in self.farm_texts:
+            self.queries.append(query)
+            return list(self.farm[:limit])
+        return super().search(query, limit=limit, time_range=time_range)
+
+
+def _budget_docs() -> dict[str, Any]:
+    return {
+        r.url: make_doc(r.url, "Forbidden Rites party duo farming text.", title="doc")
+        for r in GROUP_HITS + FARM_HITS
+    }
+
+
+def _budget_world(
+    conn: sqlite3.Connection, fetcher: FakeFetcher | None = None
+) -> tuple[Deps, FakeFetcher]:
+    league = conn.execute("SELECT * FROM leagues WHERE slug = ?", (LEAGUE,)).fetchone()
+    farm_texts = {
+        q.text for q in plan_mod.plan_general_queries(league, 50, mode="normal", chinese=False)
+    }
+    search = {
+        "reddit": FakeSearch(GROUP_HITS[:3]),
+        "searxng-general": _SplitSearch(GROUP_HITS[3:4], FARM_HITS[:2], farm_texts),
+        "searxng-videos": FakeSearch(),
+        "youtube": _SplitSearch(GROUP_HITS[4:], FARM_HITS[2:], farm_texts),
+    }
+    fetcher = fetcher if fetcher is not None else FakeFetcher(_budget_docs())
+    deps = make_deps(
+        search,
+        fetcher,
+        FakeLlm(lambda cls, user: _ex(relevant=False)),
+        expand_queries=False,
+    )
+    return deps, fetcher
+
+
+def test_general_family_has_its_own_fetch_budget(conn: sqlite3.Connection) -> None:
+    deps, fetcher = _budget_world(conn)
+    cfg = replace(settings(research_max_fetches=2), research_general_fetches=1)
+    run_id, status = _run(conn, deps, cfg)
+    assert status == "budget_exhausted"
+    group_fetched = [u for u in fetcher.fetched if u in GROUP_URLS]
+    farm_fetched = [u for u in fetcher.fetched if u in FARM_URLS]
+    assert len(group_fetched) == 2 and len(farm_fetched) == 1
+    # the single farm hit is ranked after the group budget ran out, yet still gets fetched
+    assert fetcher.fetched[:2] == group_fetched and fetcher.fetched[2] == F1_URL
+    stats = json.loads(
+        conn.execute("SELECT stats_json FROM research_runs WHERE id = ?", (run_id,)).fetchone()[
+            "stats_json"
+        ]
+    )
+    assert stats["fetched"] == 3 and stats["fetched_general"] == 1
+    msgs = [e["message"] for e in _events(conn, run_id)]
+    assert sum("fetch budget reached (2)" in m for m in msgs) == 1
+    assert sum("general farming fetch budget reached (1)" in m for m in msgs) == 1
+
+
+def test_general_fetches_zero_farms_nothing(conn: sqlite3.Connection) -> None:
+    deps, fetcher = _budget_world(conn)
+    cfg = replace(settings(research_max_fetches=2), research_general_fetches=0)
+    run_id, status = _run(conn, deps, cfg)
+    assert status == "budget_exhausted"
+    assert len(fetcher.fetched) == 2 and set(fetcher.fetched) <= GROUP_URLS
+    stats = json.loads(
+        conn.execute("SELECT stats_json FROM research_runs WHERE id = ?", (run_id,)).fetchone()[
+            "stats_json"
+        ]
+    )
+    assert stats["fetched_general"] == 0
+    msgs = [e["message"] for e in _events(conn, run_id)]
+    assert any("general farming fetch budget reached (0)" in m for m in msgs)
+
+
+def _plan_run(
+    conn: sqlite3.Connection,
+    deps: Deps,
+    cfg: Settings,
+    *,
+    only_sources: frozenset[str] | None = None,
+    backend: str = "local",
+    mode: str = "normal",
+) -> _Run:
+    run_id = start_run(conn, LEAGUE)
+    league = conn.execute("SELECT * FROM leagues WHERE slug = ?", (LEAGUE,)).fetchone()
+    return _Run(conn, run_id, deps, cfg, league, mode, backend, only_sources=only_sources)
+
+
+def test_plan_appends_general_farm_queries(conn: sqlite3.Connection) -> None:
+    search, fetcher = _world()
+    deps = make_deps(search, fetcher, FakeLlm(_handler()), expand_queries=False)
+    cfg = settings(research_general_queries=5)
+    run = _plan_run(conn, deps, cfg)
+    queries = _plan(run)
+    farm = [q for q in queries if q.category == "farm"]
+    group = [q for q in queries if q.category != "farm"]
+    assert 0 < len(farm) <= cfg.research_general_queries
+    # the group-play query list and its cap are unchanged
+    base = plan_mod.plan_queries(
+        run.league,
+        plan_mod.kb_snapshot(conn, run.league_id),
+        cfg.research_max_queries,
+        mode="normal",
+        chinese=False,
+    )
+    assert group == base
+    assert all(q.source != plan_mod.CHINESE for q in farm)
+    assert not any(w in q.text.casefold() for q in farm for w in plan_mod.SERVICE_WORDS)
+    assert any("general farming" in e["message"] for e in _events(conn, run.run_id))
+
+
+def test_youtube_pass_plan_adds_no_farm_queries(conn: sqlite3.Connection) -> None:
+    search, fetcher = _world()
+    deps = make_deps(search, fetcher, FakeLlm(_handler()), expand_queries=False)
+    run = _plan_run(conn, deps, settings(), only_sources=frozenset({plan_mod.YOUTUBE}))
+    queries = _plan(run)
+    assert queries and all(q.source == plan_mod.YOUTUBE and q.category != "farm" for q in queries)
+
+
+def test_agent_plan_has_no_farm_queries(conn: sqlite3.Connection) -> None:
+    deps = make_deps({}, FakeFetcher(), None, FakeRunner([[]]))
+    run = _plan_run(conn, deps, settings(), backend="claude-code")
+    queries = _plan(run)
+    assert queries and all(q.category != "farm" for q in queries)
+
+
+def test_backtest_plan_has_no_farm_queries(conn: sqlite3.Connection) -> None:
+    search, fetcher = _world()
+    deps = make_deps(search, fetcher, FakeLlm(_handler()), expand_queries=False)
+    run = _plan_run(conn, deps, settings(), mode="backtest")
+    queries = _plan(run)
+    assert queries and all(q.category != "farm" for q in queries)
+
+
+def test_llm_call_budget_counts_general_fetches_only_when_planned(
+    conn: sqlite3.Connection,
+) -> None:
+    search, fetcher = _world()
+    deps = make_deps(search, fetcher, FakeLlm(_handler()), expand_queries=False)
+    cfg = settings(research_max_fetches=2, research_general_fetches=5)
+    run_id = start_run(conn, LEAGUE)  # one run row; the four _Run objects below only compute
+    league = conn.execute("SELECT * FROM leagues WHERE slug = ?", (LEAGUE,)).fetchone()
+
+    def mk(
+        mode: str = "normal", backend: str = "local", only_sources: frozenset[str] | None = None
+    ) -> _Run:
+        return _Run(conn, run_id, deps, cfg, league, mode, backend, only_sources=only_sources)
+
+    group_only = LLM_CALLS_PER_FETCH * 2
+    assert mk().max_llm_calls == group_only + LLM_CALLS_PER_FETCH * 5
+    # agent backend, restricted-source pass and backtest runs cannot plan general queries
+    assert mk(backend="claude-code").max_llm_calls == group_only
+    assert mk(only_sources=frozenset({plan_mod.YOUTUBE})).max_llm_calls == group_only
+    assert mk(mode="backtest").max_llm_calls == group_only
+
+
+def test_url_found_by_group_and_farm_query_counts_as_group(conn: sqlite3.Connection) -> None:
+    # _world's farm queries return the same URLs as group queries (G/O/Y); only the group copy
+    # may survive ranking, so nothing counts as a general fetch and each URL is fetched once
+    search, fetcher = _world()
+    deps = make_deps(search, fetcher, FakeLlm(_handler()), expand_queries=False)
+    cfg = replace(settings(research_max_fetches=2), research_general_fetches=5)
+    run_id, status = _run(conn, deps, cfg)
+    assert status == "budget_exhausted"
+    assert len(fetcher.fetched) == 2 == len(set(fetcher.fetched))
+    stats = json.loads(
+        conn.execute("SELECT stats_json FROM research_runs WHERE id = ?", (run_id,)).fetchone()[
+            "stats_json"
+        ]
+    )
+    assert stats["fetched"] == 2 and stats["fetched_general"] == 0
+
+
+class _FlakyFetcher(FakeFetcher):
+    """Records every attempt; F1_URL's fetch raises like a dead fetcher would."""
+
+    def fetch(self, url: str, snippet: str | None = None) -> Any:
+        self.fetched.append(url)
+        if url == F1_URL:
+            raise RuntimeError("boom")
+        doc = self.docs.get(url)
+        return doc if doc is not None else make_doc(url, "", status="blocked", error="HTTP 403")
+
+
+def test_raised_general_fetch_counts_as_general_not_group(conn: sqlite3.Connection) -> None:
+    deps, fetcher = _budget_world(conn, _FlakyFetcher(_budget_docs()))
+    cfg = replace(settings(research_max_fetches=1), research_general_fetches=1)
+    run_id, status = _run(conn, deps, cfg)
+    assert status == "budget_exhausted"
+    assert len(fetcher.fetched) == 2 and fetcher.fetched[0] in GROUP_URLS
+    assert fetcher.fetched[1] == F1_URL
+    stats = json.loads(
+        conn.execute("SELECT stats_json FROM research_runs WHERE id = ?", (run_id,)).fetchone()[
+            "stats_json"
+        ]
+    )
+    # the failed general fetch spent the general budget, not the (already exhausted) group one
+    assert stats["fetched"] == 2 and stats["fetched_general"] == 1
+    msgs = [e["message"] for e in _events(conn, run_id)]
+    assert sum("fetch budget reached (1); more candidates remain" in m for m in msgs) == 1
+    assert any("general farming fetch budget reached (1)" in m for m in msgs)
+
+
+BOARD_URL = "https://caimogu.cc/post/77"
+
+
+def test_board_links_from_general_page_keep_farm_family(conn: sqlite3.Connection) -> None:
+    docs = _budget_docs()
+    doc = make_doc(F1_URL, "Atlas farming strategy text.", title="farm")
+    doc.links = [BOARD_URL]
+    docs[F1_URL] = doc
+    deps, fetcher = _budget_world(conn, FakeFetcher(docs))
+    # the board post is queued behind F1..F3, so the general budget must cover all four
+    cfg = replace(settings(research_max_fetches=1), research_general_fetches=4)
+    run_id, status = _run(conn, deps, cfg)
+    assert status == "budget_exhausted"
+    assert BOARD_URL in fetcher.fetched
+    assert fetcher.fetched.index(BOARD_URL) > fetcher.fetched.index(F1_URL)
+    stats = json.loads(
+        conn.execute("SELECT stats_json FROM research_runs WHERE id = ?", (run_id,)).fetchone()[
+            "stats_json"
+        ]
+    )
+    # the board post of a general page spent the general budget, not the group one
+    assert stats["fetched"] == 5 and stats["fetched_general"] == 4
+    msgs = [e["message"] for e in _events(conn, run_id)]
+    assert any("queued 1 new post links" in m for m in msgs)
 
 
 def test_single_run_lock(conn: sqlite3.Connection) -> None:

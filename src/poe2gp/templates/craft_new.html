@@ -1,0 +1,85 @@
+{% extends "base.html" %}
+{% from "_craft_actions.html" import item_card %}
+{% block title %}New craft item - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/craft.css"><script src="/static/craft.js" defer></script>{% endblock %}
+{% block content %}
+<h1>New craft item <span class="muted">- {{ league.name }}</span></h1>
+<p><a href="/l/{{ league.slug }}/craft">&larr; Craft list</a></p>
+
+{% if data_empty %}
+<p class="error" role="alert">Craft data not built - run <code>poe2gp craft-data refresh</code>.</p>
+{% endif %}
+{% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
+
+<div class="craft-tabs" role="navigation" aria-label="How to start">
+  <a href="/l/{{ league.slug }}/craft/new"{% if tab == "build" %} class="active" aria-current="page"{% endif %}>From a base</a>
+  <a href="/l/{{ league.slug }}/craft/new?tab=paste"{% if tab == "paste" %} class="active" aria-current="page"{% endif %}>Start from my item</a>
+</div>
+
+{% macro save_row() %}
+<div class="bld-save">
+  <label>Title <span class="muted">(optional, defaults to the base name)</span>
+    <input type="text" name="title" maxlength="120" value="{{ title }}" placeholder="e.g. Entropy sceptre">
+  </label>
+  <button type="submit">Save to my list</button>
+</div>
+{% endmacro %}
+
+{% if tab == "build" %}
+<section class="panel bld" id="builder">
+  <h2><span class="bld-n">1</span> Pick a base</h2>
+  <form id="base-form" method="get" action="/l/{{ league.slug }}/craft/new" class="bld-search">
+    {% if pool %}<input type="hidden" name="base" value="{{ pool.base.name }}">{% endif %}
+    <label class="bld-q">Search
+      <input type="search" name="q" value="{{ q }}" placeholder="e.g. Clasped Sceptre" autocomplete="off" maxlength="60"
+             hx-get="/l/{{ league.slug }}/craft/bases" hx-trigger="input changed delay:200ms, search" hx-target="#base-results" hx-include="#item-class, #ilvl">
+    </label>
+    <label>Item class
+      <select name="item_class" id="item-class" hx-get="/l/{{ league.slug }}/craft/bases" hx-trigger="change" hx-target="#base-results" hx-include="[name=q], #ilvl">
+        <option value="">Any</option>
+        {% for c in classes %}<option value="{{ c }}"{% if item_class == c %} selected{% endif %}>{{ c }}</option>{% endfor %}
+      </select>
+    </label>
+    <label>Item level
+      <input type="number" name="ilvl" id="ilvl" min="1" max="100" value="{{ ilvl }}"
+             hx-get="/l/{{ league.slug }}/craft/pool" hx-trigger="change" hx-target="#pool" hx-include="#pool [name=base], #pool [name=target]:checked, #pool .fam-min-select">
+    </label>
+    <button type="submit" class="bld-go">Search</button>
+  </form>
+  <div id="base-results">{% include "_craft_bases.html" %}</div>
+</section>
+
+<form method="post" action="/l/{{ league.slug }}/crafts" class="panel bld bld-form" id="save-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2><span class="bld-n">2</span> Choose the modifiers you want</h2>
+  <div id="pool">{% include "_craft_pool.html" %}</div>
+  {{ save_row() }}
+</form>
+
+{% else %}
+<section class="panel bld">
+  <h2><span class="bld-n">1</span> Paste your item</h2>
+  <p class="muted">Hover the item in game and press <kbd>Ctrl</kbd>+<kbd>Alt</kbd>+<kbd>C</kbd> to copy it with modifier tiers. Plain <kbd>Ctrl</kbd>+<kbd>C</kbd> works too, but tiers are then unknown.</p>
+  <form method="post" action="/l/{{ league.slug }}/craft/paste" class="stack">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Item text
+      <textarea name="text" rows="{{ 5 if paste else 10 }}" maxlength="8192" class="import-box" required>{{ paste_text }}</textarea>
+    </label>
+    <div><button type="submit">Read item</button></div>
+  </form>
+</section>
+{% if paste %}
+<form method="post" action="/l/{{ league.slug }}/crafts" class="panel bld bld-form" id="save-form">
+  <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+  <h2><span class="bld-n">2</span> Choose the modifiers you want</h2>
+  <p class="muted">The modifiers already on the item are ticked at their current tier. Add the ones you still want; the path starts from this item.</p>
+  <div class="bld-item">{{ item_card(paste.card) }}</div>
+  <div id="pool">{% with pool = paste.pool %}{% include "_craft_pool.html" %}{% endwith %}</div>
+  {{ save_row() }}
+</form>
+{% endif %}
+{% endif %}
+
+{% include "_craft_prices.html" %}
+{% include "_craft_foot.html" %}
+{% endblock %}

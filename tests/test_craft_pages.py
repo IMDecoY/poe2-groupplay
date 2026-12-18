@@ -1,7 +1,8 @@
-"""T6: craft planner pages (plan/paste tabs, craft log, permissions, escaping)."""
+"""Craft pages: list, builder paste flow, path logging, permissions, escaping, limits."""
 
 from __future__ import annotations
 
+import html
 import re
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
@@ -11,7 +12,6 @@ from fastapi.testclient import TestClient
 
 from poe2gp import crafts, db
 from poe2gp.craft_data import CraftData, load_craft_data
-from poe2gp.web import craft_routes
 
 SLUG = "craftleague"
 ITEMS = Path(__file__).parent / "fixtures" / "craft" / "items"
@@ -29,6 +29,13 @@ PRICES = {
     "Omen of Sinistral Crystallisation": 0.5,
     "Chaos Orb": 0.1,
 }
+
+
+@pytest.fixture(autouse=True)
+def _fresh_card_cache() -> None:
+    from poe2gp.web import craft_routes
+
+    craft_routes._SUMMARY_CACHE.clear()
 
 
 @pytest.fixture(scope="module")
@@ -78,11 +85,16 @@ def _post(client: TestClient, path: str, data: object, *, csrf: bool = True):  #
     return client.post(path, data=fields, follow_redirects=False)
 
 
-def _paste(client: TestClient, text: str, extra: list[tuple[str, str]] | None = None):  # type: ignore[no-untyped-def]
-    payload = [("text", text), *(extra or [])]
-    if ("plan", "1") in payload:
-        payload.append(("text_hash", craft_routes.text_hash(text)))
-    return _post(client, f"/l/{SLUG}/craft/paste", payload)
+def _paste(client: TestClient, text: str):  # type: ignore[no-untyped-def]
+    return _post(client, f"/l/{SLUG}/craft/paste", [("text", text)])
+
+
+def _steps_of(client: TestClient, craft_id: int):  # type: ignore[no-untyped-def]
+    conn = _conn(client)
+    try:
+        return crafts.list_steps(conn, craft_id)
+    finally:
+        conn.close()
 
 
 def _save(client: TestClient, title: str = "Entropy") -> int:
@@ -97,8 +109,26 @@ def _save(client: TestClient, title: str = "Entropy") -> int:
     return int(match.group(1))
 
 
-def _log(client: TestClient, craft_id: int, **fields: str):  # type: ignore[no-untyped-def]
-    return _post(client, f"/l/{SLUG}/crafts/{craft_id}/steps", fields)
+def _path_titles(page: str) -> dict[str, int]:
+    """Title -> step_index of every 'Done' form on a path page."""
+    found = re.findall(
+        r'name="step_index" value="(\d+)">\s*<input type="hidden" name="title" value="([^"]*)"',
+        page,
+    )
+    return {html.unescape(title): int(index) for index, title in found}
+
+
+def _log(client: TestClient, craft_id: int, title_part: str, **fields: str):  # type: ignore[no-untyped-def]
+    """Log the path step whose title contains ``title_part`` (read off the page)."""
+    page = client.get(f"/l/{SLUG}/crafts/{craft_id}").text
+    titles = _path_titles(page)
+    title = next(t for t in titles if title_part in t)
+    payload = {"step_index": str(titles[title]), "title": title, "attempts": "1", **fields}
+    return _post(client, f"/l/{SLUG}/crafts/{craft_id}/steps", payload)
+
+
+def _other(client: TestClient, craft_id: int, **fields: str):  # type: ignore[no-untyped-def]
+    return _post(client, f"/l/{SLUG}/crafts/{craft_id}/steps/other", fields)
 
 
 def test_craft_page_auth(client: TestClient, member_client: TestClient, seed: CraftData) -> None:
@@ -108,10 +138,10 @@ def test_craft_page_auth(client: TestClient, member_client: TestClient, seed: Cr
     assert "/login" in guest.headers["location"]
     resp = member_client.get(f"/l/{SLUG}/craft")
     assert resp.status_code == 200
-    assert "Plan</a>" in resp.text and "Paste item</a>" in resp.text
+    assert ">My list</a>" in resp.text and ">Group</a>" in resp.text
     assert f'href="/l/{SLUG}/craft"' in resp.text  # nav tab
-    assert "Paste item" in member_client.get(f"/l/{SLUG}/craft?tab=paste").text
-    assert "<textarea" in member_client.get(f"/l/{SLUG}/craft?tab=paste").text
+    paste = member_client.get(f"/l/{SLUG}/craft/new?tab=paste")
+    assert "Start from my item" in paste.text and "<textarea" in paste.text
 
 
 def test_bases_and_pool(member_client: TestClient, seed: CraftData) -> None:
@@ -119,62 +149,34 @@ def test_bases_and_pool(member_client: TestClient, seed: CraftData) -> None:
     bases = member_client.get(f"/l/{SLUG}/craft/bases?item_class=Sceptre")
     assert bases.status_code == 200 and "Clasped Sceptre" in bases.text
     low = member_client.get(f"/l/{SLUG}/craft/pool?base=Clasped+Sceptre&ilvl=76").text
-    assert "Prefixes (9)" in low
-    assert "Suffixes (13)" in low
+    # family rows plus the essence-only mods of each side
+    assert int(re.search(r"Prefixes <span[^>]*>\((\d+)\)", low).group(1)) >= 9
+    assert int(re.search(r"Suffixes <span[^>]*>\((\d+)\)", low).group(1)) >= 13
     assert "needs ilvl 82" in low
-    assert 'class="tier-locked"' in low
+    assert "tier-locked" in low
     high = member_client.get(f"/l/{SLUG}/craft/pool?base=Clasped+Sceptre&ilvl=82").text
     assert "needs ilvl 82" not in high
-    assert "only via" in high  # essence-only mods listed separately
+    assert "essence only" in high and "via " in high  # essence-only mods have their own badge
     assert 'name="target"' in high and "min tier" in high
 
 
-def test_plan_route_and_validation(member_client: TestClient, seed: CraftData) -> None:
+def test_plan_form_is_gone(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
-    form = [("base", "Clasped Sceptre"), ("ilvl", "76"), *TARGETS]
-    resp = _post(member_client, f"/l/{SLUG}/craft/plan", form)
-    assert resp.status_code == 200
-    assert "Route from a white Clasped Sceptre" in resp.text
-    assert "certain" in resp.text or "choice" in resp.text or "random" in resp.text
-    assert "Save as craft" in resp.text
-    bad = _post(
-        member_client, f"/l/{SLUG}/craft/plan", [("base", "Clasped Sceptre"), ("ilvl", "76")]
-    )
-    assert "Tick at least one" in bad.text
-    nocsrf = _post(member_client, f"/l/{SLUG}/craft/plan", form, csrf=False)
-    assert nocsrf.status_code == 403
+    resp = _post(member_client, f"/l/{SLUG}/craft/plan", [("base", "Clasped Sceptre"), *TARGETS])
+    assert resp.status_code in (404, 405)
 
 
 def test_paste_flow(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
     first = _paste(member_client, _item("entropy_1_start.txt"))
     assert first.status_code == 200
-    assert first.text.count('class="ic-mod"') == 3
+    assert first.text.count('class="ic-mod"') >= 3
     assert 'value="prefix|' in first.text and "checked" in first.text
-    resp = _paste(member_client, _item("entropy_1_start.txt"), [*TARGETS, ("plan", "1")])
-    assert resp.status_code == 200
-    assert "Perfect Essence of Command" in resp.text
-    assert "Omen of Sinistral Crystallisation" in resp.text
-    assert "div</b>" in resp.text  # cost with prices
-    assert "Ctrl</kbd>+<kbd>Alt" in resp.text
-
-
-def test_paste_first_look_hint_actions_and_button(
-    member_client: TestClient, seed: CraftData
-) -> None:
-    _setup(member_client)
-    first = _paste(member_client, _item("entropy_1_start.txt"))
-    assert first.status_code == 200
-    assert "Tick the mods you want to end up with, then Show next steps." in first.text
-    assert first.text.index('data-testid="paste-hint"') > first.text.index("craft-sides")
-    assert "Show next steps</button>" in first.text and "Plan next step" not in first.text
-    assert "Pick more targets to get a plan for the open slots." in first.text
-    assert (
-        'class="craft-actions"' in first.text
-    )  # actions for the current families, server-rendered
-    full = _paste(member_client, _item("entropy_4_final.txt"))
-    assert "Pick more targets to get a plan for the open slots." not in full.text
-    assert "Tick the mods you want to end up with" in full.text
+    assert "Ctrl</kbd>+<kbd>Alt" in first.text
+    assert "already on the item are ticked" in first.text
+    assert "Save to my list" in first.text
+    # the item's own mods are ticked at their current tier
+    assert re.search(r'<option value="\d+" selected>T\d+ or better', first.text)
 
 
 STOP_TARGETS = [
@@ -189,10 +191,6 @@ STOP_TARGETS = [
 
 def test_stop_action_is_an_info_box(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
-    resp = _paste(member_client, _item("entropy_4_final.txt"), [*STOP_TARGETS, ("plan", "1")])
-    assert resp.status_code == 200
-    assert 'class="craft-stop"' in resp.text and "Stop here" in resp.text
-    assert not re.search(r'<li class="craft-action kind-stop', resp.text)
     created = _post(
         member_client,
         f"/l/{SLUG}/crafts",
@@ -200,27 +198,29 @@ def test_stop_action_is_an_info_box(member_client: TestClient, seed: CraftData) 
     )
     assert created.status_code == 303
     craft_id = int(created.headers["location"].rsplit("/", 1)[1])
-    _log(
-        member_client,
-        craft_id,
-        choice="free",
-        free_action="Done",
-        item_text=_item("entropy_4_final.txt"),
+    first = _log(
+        member_client, craft_id, "Orb of Transmutation", item_text=_item("entropy_4_final.txt")
     )
+    assert first.status_code == 303
     page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
-    assert 'class="craft-stop"' in page
-    assert '<option value="Stop here"' not in page
-    refused = _log(member_client, craft_id, choice="Stop here")
+    assert 'class="craft-stop"' in page and "Stop here" in page
+    assert not re.search(r'<li class="tl-step[^>]*>(?:(?!</li>).)*Stop here', page, re.S)
+    assert "Stop here" not in _path_titles(page)
+    refused = _post(
+        member_client,
+        f"/l/{SLUG}/crafts/{craft_id}/steps",
+        {"step_index": "0", "title": "Stop here", "attempts": "1"},
+    )
     assert refused.status_code == 422 and "no longer current" in refused.text
 
 
-def test_paste_without_prices_names_missing(member_client: TestClient, seed: CraftData) -> None:
+def test_path_without_prices_names_missing(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client, priced=False)
-    resp = _paste(member_client, _item("entropy_1_start.txt"), [*TARGETS, ("plan", "1")])
-    assert resp.status_code == 200
-    assert "cost unknown" in resp.text and "no price for" in resp.text
-    assert "No prices cached" in resp.text
-    assert "Refresh prices" in resp.text
+    craft_id = _save(member_client)
+    page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
+    assert "no price for" in page and "unknown" in page
+    assert "No prices cached" in page
+    assert "Refresh prices" not in page
 
 
 def test_save_craft(member_client: TestClient, seed: CraftData) -> None:
@@ -233,12 +233,13 @@ def test_save_craft(member_client: TestClient, seed: CraftData) -> None:
         craft = crafts.get_craft(conn, craft_id)
         assert craft is not None and craft.title == "My craft" and craft.league_id == league_id
         assert len(craft.targets) == 6 and craft.item_class == "Sceptre"
+        assert craft.status == "planned"
     finally:
         conn.close()
     page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}")
     assert page.status_code == 200 and "My craft" in page.text
-    assert "Planned route from a white base" in page.text
-    assert "My craft" in member_client.get(f"/l/{SLUG}/crafts").text
+    assert "Craft path" in page.text and "From a white Clasped Sceptre" in page.text
+    assert "My craft" in member_client.get(f"/l/{SLUG}/craft").text
     bad = _post(
         member_client, f"/l/{SLUG}/crafts", [("title", ""), ("base", "Nope"), ("ilvl", "76")]
     )
@@ -248,22 +249,21 @@ def test_save_craft(member_client: TestClient, seed: CraftData) -> None:
 def test_log_step_diff(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
     craft_id = _save(member_client)
-    first = _log(
+    first = _other(
         member_client,
         craft_id,
-        choice="free",
-        free_action="Start",
+        currency="Chaos Orb",
+        label="Start",
         item_text=_item("entropy_1_start.txt"),
     )
     assert first.status_code == 303
     page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
-    assert "Next steps" in page and "Perfect Essence of Command" in page
-    second = _log(
+    assert "Next step" in page and "Perfect Essence of Command" in page
+    second = _other(
         member_client,
         craft_id,
-        choice="free",
-        free_action="Essence of the Abyss",
-        free_currencies="1 x Perfect Essence of Command\n1 x Omen of Sinistral Crystallisation",
+        currency="Perfect Essence of Command",
+        label="Essence of the Abyss",
         item_text=_item("entropy_2_essence.txt"),
     )
     assert second.status_code == 303
@@ -273,46 +273,45 @@ def test_log_step_diff(member_client: TestClient, seed: CraftData) -> None:
     added = re.search(r'class="diff-added"><b>added</b>([^<]*)', page)
     assert removed and "Cold Damage" in removed.group(1)
     assert added and "Aura Skills" in added.group(1)
-    assert "2.50 div" in page  # 2.0 + 0.5, priced at log time
+    assert "2.10 div" in page  # 0.1 + 2.0, priced at log time
     assert "without price" not in page
-    unpriced = _log(
-        member_client, craft_id, choice="free", free_action="Odd", free_currencies="2 x Mystery Orb"
-    )
-    assert unpriced.status_code == 303
-    assert "1 step without price" in member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
-    assert "unpriced" in member_client.get(f"/l/{SLUG}/crafts").text
 
 
 def test_log_suggested_action_prices_cost(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
     craft_id = _save(member_client)
-    _log(
+    _other(
         member_client,
         craft_id,
-        choice="free",
-        free_action="Start",
+        currency="Chaos Orb",
+        label="Start",
         item_text=_item("entropy_1_start.txt"),
     )
-    page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
-    title = re.search(r'<option value="([^"]*Perfect Essence of Command[^"]*)"', page)
-    assert title
-    import html
-
-    resp = _log(member_client, craft_id, choice=html.unescape(title.group(1)), times="2")
+    resp = _log(member_client, craft_id, "Perfect Essence of Command", attempts="2")
     assert resp.status_code == 303
     page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
-    assert "5.00 div" in page  # (2.0 + 0.5) x 2
-    stale = _log(member_client, craft_id, choice="Something gone")
+    steps = _steps_of(member_client, craft_id)
+    assert steps[-1].attempts == 2 and steps[-1].cost_div is not None
+    per_try = sum(float(c["qty"]) * PRICES[c["name"]] for c in steps[-1].currencies)
+    assert steps[-1].cost_div == pytest.approx(per_try * 2)
+    assert "History" in page
+    stale = _post(
+        member_client,
+        f"/l/{SLUG}/crafts/{craft_id}/steps",
+        {"step_index": "0", "title": "Something gone", "attempts": "1"},
+    )
     assert stale.status_code == 422 and "no longer current" in stale.text
 
 
 def test_links_and_notice(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
+    craft_id = _save(member_client)
     for url in (
         f"/l/{SLUG}/craft",
-        f"/l/{SLUG}/craft?tab=paste",
-        f"/l/{SLUG}/craft?base=Clasped+Sceptre&ilvl=82",
-        f"/l/{SLUG}/crafts",
+        f"/l/{SLUG}/craft/new",
+        f"/l/{SLUG}/craft/new?tab=paste",
+        f"/l/{SLUG}/craft/new?base=Clasped+Sceptre&ilvl=82",
+        f"/l/{SLUG}/crafts/{craft_id}",
     ):
         text = member_client.get(url).text
         assert 'href="https://www.craftofexile.com/?game=poe2"' in text
@@ -320,35 +319,42 @@ def test_links_and_notice(member_client: TestClient, seed: CraftData) -> None:
         assert "https://github.com/repoe-fork/repoe-fork" in text
         assert "Game data:" in text and "RePoE" in text and "(MIT)" in text
     assert f"version {seed.version}" in member_client.get(f"/l/{SLUG}/craft").text
-    plan = member_client.get(f"/l/{SLUG}/craft?base=Clasped+Sceptre&ilvl=82").text
+    plan = member_client.get(f"/l/{SLUG}/craft/new?base=Clasped+Sceptre&ilvl=82").text
     assert "pathofexile.com/trade2/search/poe2/CraftTrade" in plan
-    assert "Plan the route" in plan  # server-rendered pool without htmx
-
-
-def test_price_age_and_refresh(member_client: TestClient, seed: CraftData, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    _setup(member_client, age=timedelta(hours=7))
-    text = member_client.get(f"/l/{SLUG}/craft").text
-    assert "stale" in text and f'action="/l/{SLUG}/craft/prices"' in text
-    from poe2gp import prices
-
-    calls: list[int] = []
-    monkeypatch.setattr(
-        prices, "refresh_prices", lambda conn, client, league, now: calls.append(1) or 5
+    assert "Save to my list" in plan  # server-rendered picker without htmx
+    assert (
+        "pathofexile.com/trade2/search/poe2/CraftTrade"
+        in member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
     )
-    resp = _post(member_client, f"/l/{SLUG}/craft/prices", {})
-    assert resp.status_code == 303 and calls == [1] and "p=refreshed" in resp.headers["location"]
-    assert _post(member_client, f"/l/{SLUG}/craft/prices", {}, csrf=False).status_code == 403
 
 
-def test_price_refresh_cooldown(member_client: TestClient, seed: CraftData, monkeypatch) -> None:  # type: ignore[no-untyped-def]
-    _setup(member_client, age=timedelta(minutes=2))
-    from poe2gp import prices
+def test_price_age_and_stale_badge(member_client: TestClient, seed: CraftData) -> None:
+    _setup(member_client, age=timedelta(hours=4))  # over the 3 h stale threshold
+    text = member_client.get(f"/l/{SLUG}/craft").text
+    assert "Prices from poe.ninja" in text and "old." in text
+    assert 'badge-unverified">stale' in text
 
-    calls: list[int] = []
-    monkeypatch.setattr(prices, "refresh_prices", lambda *a: calls.append(1) or 5)
-    resp = _post(member_client, f"/l/{SLUG}/craft/prices", {})
-    assert resp.status_code == 303 and "p=toosoon" in resp.headers["location"] and not calls
-    assert "less than 10 minutes" in member_client.get(resp.headers["location"]).text
+
+def test_price_age_fresh_has_no_badge(member_client: TestClient, seed: CraftData) -> None:
+    _setup(member_client, age=timedelta(hours=1))
+    text = member_client.get(f"/l/{SLUG}/craft").text
+    assert "Prices from poe.ninja" in text and "old." in text
+    assert 'badge-unverified">stale' not in text
+
+
+def test_prices_empty_cache_text(member_client: TestClient, seed: CraftData) -> None:
+    _setup(member_client, priced=False)
+    text = member_client.get(f"/l/{SLUG}/craft").text
+    assert "No prices cached for this league yet." in text
+    assert "stale" in text  # nothing cached counts as stale
+
+
+def test_no_refresh_route(member_client: TestClient, seed: CraftData) -> None:
+    """The manual refresh POST is gone: prices refresh from the scheduler only."""
+    _setup(member_client)
+    assert _post(member_client, f"/l/{SLUG}/craft/prices", {}).status_code == 404
+    text = member_client.get(f"/l/{SLUG}/craft").text
+    assert "Refresh prices" not in text and f'action="/l/{SLUG}/craft/prices"' not in text
 
 
 def test_paste_limits_and_escaping(member_client: TestClient, seed: CraftData) -> None:
@@ -367,7 +373,7 @@ def test_paste_limits_and_escaping(member_client: TestClient, seed: CraftData) -
     garbage = _paste(member_client, "<script>alert(2)</script>")
     assert "<script>alert(2)</script>" not in garbage.text
     craft_id = _save(member_client)
-    _log(member_client, craft_id, choice="free", free_action="Start", item_text=hostile)
+    _other(member_client, craft_id, currency="Chaos Orb", item_text=hostile)
     page = member_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
     assert "<script>alert(1)" not in page
 
@@ -395,17 +401,26 @@ def test_permissions(
     other.cookies.set(auth.SESSION_COOKIE, token)
     other.csrf_token = csrf  # type: ignore[attr-defined]
     page = other.get(f"/l/{SLUG}/crafts/{craft_id}")
-    assert page.status_code == 200 and "Log a step" not in page.text
-    assert _log(other, craft_id, choice="free", free_action="Hack").status_code == 403
+    assert page.status_code == 200 and 'name="attempts"' not in page.text
+    assert _other(other, craft_id, currency="Chaos Orb").status_code == 403
+    assert (
+        _post(
+            other,
+            f"/l/{SLUG}/crafts/{craft_id}/steps",
+            {"step_index": "0", "title": "x", "attempts": "1"},
+        ).status_code
+        == 403
+    )
     assert (
         _post(other, f"/l/{SLUG}/crafts/{craft_id}/status", {"status": "done"}).status_code == 403
     )
-    assert _log(admin_client, craft_id, choice="free", free_action="Admin fix").status_code == 303
+    assert _other(admin_client, craft_id, currency="Chaos Orb").status_code == 303
+    assert _log(admin_client, craft_id, "Orb of Transmutation").status_code == 303
     admin_page = admin_client.get(f"/l/{SLUG}/crafts/{craft_id}").text
-    assert "Log a step" in admin_page
+    assert 'name="attempts"' in admin_page
     done = _post(admin_client, f"/l/{SLUG}/crafts/{craft_id}/status", {"status": "done"})
     assert done.status_code == 303
-    assert "done" in member_client.get(f"/l/{SLUG}/crafts").text
+    assert "done" in member_client.get(f"/l/{SLUG}/craft").text
     conn = _conn(member_client)
     try:
         step_id = crafts.list_steps(conn, craft_id)[0].id
@@ -439,17 +454,17 @@ def test_craft_of_other_league_is_404(member_client: TestClient, seed: CraftData
 def test_empty_data_message(member_client: TestClient, monkeypatch) -> None:  # type: ignore[no-untyped-def]
     _setup(member_client)
     monkeypatch.setattr("poe2gp.craft_data.load_craft_data", lambda *a, **k: CraftData())
-    for url in (f"/l/{SLUG}/craft", f"/l/{SLUG}/craft?tab=paste", f"/l/{SLUG}/crafts"):
+    for url in (
+        f"/l/{SLUG}/craft",
+        f"/l/{SLUG}/craft/new",
+        f"/l/{SLUG}/craft/new?tab=paste",
+    ):
         resp = member_client.get(url)
         assert resp.status_code == 200
-    assert "poe2gp craft-data refresh" in member_client.get(f"/l/{SLUG}/craft").text
+        assert "poe2gp craft-data refresh" in resp.text
     assert "poe2gp craft-data refresh" in _paste(member_client, "Rarity: Rare").text
     pool = member_client.get(f"/l/{SLUG}/craft/pool?base=Clasped+Sceptre&ilvl=80")
     assert pool.status_code == 200 and "poe2gp craft-data refresh" in pool.text
-    plan = _post(
-        member_client, f"/l/{SLUG}/craft/plan", [("base", "Clasped Sceptre"), ("ilvl", "80")]
-    )
-    assert plan.status_code == 200 and "poe2gp craft-data refresh" in plan.text
     save = _post(
         member_client,
         f"/l/{SLUG}/crafts",
@@ -460,20 +475,7 @@ def test_empty_data_message(member_client: TestClient, monkeypatch) -> None:  # 
 
 def test_bad_digits_never_500(member_client: TestClient, seed: CraftData) -> None:
     _setup(member_client)
-    for bad in ("\u00b2", "9" * 5000, "\u0663", "-1", "1e3", ""):
-        form = [
-            ("base", "Clasped Sceptre"),
-            ("ilvl", "76"),
-            *TARGETS,
-            ("min__prefix|AlliesInPresenceAllDamage", bad),
-        ]
-        assert _post(member_client, f"/l/{SLUG}/craft/plan", form).status_code < 500
-        paste = _paste(
-            member_client,
-            _item("entropy_1_start.txt"),
-            [*TARGETS, ("min__prefix|AlliesInPresenceAllDamage", bad), ("plan", "1")],
-        )
-        assert paste.status_code < 500
+    for bad in ("²", "9" * 5000, "٣", "-1", "1e3", ""):
         save = _post(
             member_client,
             f"/l/{SLUG}/crafts",
@@ -488,84 +490,43 @@ def test_bad_digits_never_500(member_client: TestClient, seed: CraftData) -> Non
         assert save.status_code < 500
         bad_ilvl = _post(
             member_client,
-            f"/l/{SLUG}/craft/plan",
+            f"/l/{SLUG}/crafts",
             [("base", "Clasped Sceptre"), ("ilvl", bad), *TARGETS],
         )
         assert bad_ilvl.status_code < 500
-    craft_id = _save(member_client)
-    for bad in ("\u00b2", "9" * 5000, "\u0663"):
-        resp = _log(
-            member_client,
-            craft_id,
-            choice="free",
-            free_action="x",
-            free_currencies=f"{bad} x Chaos Orb",
+        pool = member_client.get(
+            f"/l/{SLUG}/craft/pool",
+            params=[
+                ("base", "Clasped Sceptre"),
+                ("target", "prefix|AlliesInPresenceAllDamage"),
+                ("min__prefix|AlliesInPresenceAllDamage", bad),
+            ],
         )
-        assert resp.status_code in (303, 422)
-        resp = _log(member_client, craft_id, choice="Whatever", times=bad)
-        assert resp.status_code == 422
-
-
-def test_refresh_attempts_are_rate_limited(
-    member_client: TestClient, seed: CraftData, monkeypatch
-) -> None:  # type: ignore[no-untyped-def]
-    _setup(member_client, age=timedelta(hours=7))
-    from poe2gp import prices
-
-    calls: list[int] = []
-    monkeypatch.setattr(prices, "refresh_prices", lambda *a: calls.append(1) or 0)  # always fails
-    first = _post(member_client, f"/l/{SLUG}/craft/prices", {})
-    assert "p=failed" in first.headers["location"]
-    second = _post(member_client, f"/l/{SLUG}/craft/prices", {})
-    assert "p=toosoon" in second.headers["location"]
-    assert calls == [1]
-
-
-def test_long_currency_name_rejected(member_client: TestClient, seed: CraftData) -> None:
-    _setup(member_client)
+        assert pool.status_code < 500
     craft_id = _save(member_client)
-    resp = _log(
-        member_client, craft_id, choice="free", free_action="x", free_currencies="1 x " + "A" * 81
-    )
-    assert resp.status_code == 422 and "limited to 80" in resp.text
-    ok = _log(
-        member_client, craft_id, choice="free", free_action="x", free_currencies="1 x " + "A" * 80
-    )
-    assert ok.status_code == 303
-
-
-def test_changed_text_resets_targets(member_client: TestClient, seed: CraftData) -> None:
-    _setup(member_client)
-    explicit = _paste(member_client, _item("entropy_1_start.txt"), [*TARGETS, ("plan", "1")])
-    assert "already on the item are ticked" not in explicit.text
-    # same targets + plan=1 but the hash belongs to another item: first look again
-    stale = _post(
-        member_client,
-        f"/l/{SLUG}/craft/paste",
-        [
-            ("text", _item("entropy_4_final.txt")),
-            *TARGETS,
-            ("plan", "1"),
-            ("text_hash", craft_routes.text_hash(_item("entropy_1_start.txt"))),
-        ],
-    )
-    assert stale.status_code == 200 and "already on the item are ticked" in stale.text
-    assert f'value="{craft_routes.text_hash(_item("entropy_4_final.txt"))}"' in stale.text
+    for bad in ("²", "9" * 5000, "٣"):
+        resp = _other(member_client, craft_id, currency="Chaos Orb", qty=bad)
+        assert resp.status_code == 422
+        resp = _other(member_client, craft_id, currency="Chaos Orb", attempts=bad)
+        assert resp.status_code == 422
+        resp = _post(
+            member_client,
+            f"/l/{SLUG}/crafts/{craft_id}/steps",
+            {"step_index": bad, "title": "Whatever", "attempts": bad},
+        )
+        assert resp.status_code == 422
 
 
 def test_class_change_without_js_drops_stale_base(
     member_client: TestClient, seed: CraftData
 ) -> None:
     _setup(member_client)
-    resp = member_client.get(f"/l/{SLUG}/craft?item_class=Bow&base=Clasped+Sceptre&ilvl=82")
+    resp = member_client.get(f"/l/{SLUG}/craft/new?item_class=Bow&base=Clasped+Sceptre&ilvl=82")
     assert resp.status_code == 200
-    assert "Modifier pool: Clasped Sceptre" not in resp.text
-    assert 'value="Clasped Sceptre" selected' not in resp.text
+    assert 'class="craft-picker"' not in resp.text  # the stale base is dropped
     assert "Bow</option>" in resp.text
-    same = member_client.get(f"/l/{SLUG}/craft?item_class=Sceptre&base=Clasped+Sceptre&ilvl=82")
-    assert "Modifier pool: Clasped Sceptre" in same.text
-    frag = member_client.get(f"/l/{SLUG}/craft/bases?item_class=Bow").text
-    assert 'hx-swap-oob="innerHTML:#pool"' in frag  # a class change clears the pool
+    same = member_client.get(f"/l/{SLUG}/craft/new?item_class=Sceptre&base=Clasped+Sceptre&ilvl=82")
+    assert 'class="craft-picker"' in same.text and "Clasped Sceptre" in same.text
 
 
 def test_crlf_counts_as_lf(member_client: TestClient, seed: CraftData) -> None:
@@ -576,11 +537,10 @@ def test_crlf_counts_as_lf(member_client: TestClient, seed: CraftData) -> None:
     over = _paste(member_client, ("x\n" * 4097).replace("\n", "\r\n"))
     assert "too long" in over.text
     craft_id = _save(member_client)
-    ok = _log(
+    ok = _other(
         member_client,
         craft_id,
-        choice="free",
-        free_action="x",
+        currency="Chaos Orb",
         item_text=_item("entropy_1_start.txt").replace("\n", "\r\n") + "\r\n" * 3000,
     )
     assert "too long" not in ok.text

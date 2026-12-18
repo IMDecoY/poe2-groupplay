@@ -25,7 +25,14 @@ def _no_keyword_archetypes(request: pytest.FixtureRequest, monkeypatch: pytest.M
 
 @pytest.fixture
 def settings(tmp_path: Path) -> Settings:
-    return load_settings({"POE2GP_SECRET_KEY": "test-secret-key", "POE2GP_DATA_DIR": str(tmp_path)})
+    return load_settings(
+        {
+            "POE2GP_SECRET_KEY": "test-secret-key",
+            "POE2GP_DATA_DIR": str(tmp_path),
+            # no background poe.ninja price job in tests (tests that need it enable it explicitly)
+            "POE2GP_PRICE_REFRESH": "false",
+        }
+    )
 
 
 @pytest.fixture

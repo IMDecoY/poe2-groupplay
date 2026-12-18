@@ -88,6 +88,15 @@ def load_taxonomy() -> Taxonomy:
     )
 
 
+# Archetypes that are party by definition (spec 2026-12-18 §7): extraction never flips them
+# to 'service' automatically; only an admin can. leech-train, trial-carry, pinnacle-boss-carry
+# and "other" follow the extraction.
+PARTY_ARCHETYPES: frozenset[str] = frozenset(
+    {"aurabot-carry-mapping", "duo-mapping", "campaign-coop", "party-currency-farming"}
+    | {a.id for a in load_taxonomy().archetypes if a.id.endswith("-party")}
+)
+
+
 def archetype_ids() -> tuple[str, ...]:
     return load_taxonomy().ids
 

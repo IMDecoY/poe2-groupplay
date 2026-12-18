@@ -98,7 +98,8 @@ def test_craft_roundtrip(conn: sqlite3.Connection) -> None:
     assert craft.title == "Chest"
     assert craft.owner_name == "alice"
     assert craft.targets == [{"name": "+1 to all spell levels"}]
-    assert craft.status == "open"
+    # created as 'planned'; the steps logged above flipped it to 'crafting' (L4)
+    assert craft.status == "crafting"
 
     crafts.set_status(conn, craft_id, "done", user_id=_uid(conn, "alice"), is_admin=False)
     craft = crafts.get_craft(conn, craft_id)

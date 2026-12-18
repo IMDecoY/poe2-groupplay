@@ -205,6 +205,7 @@ class MethodItem(_Base):
     league_or_patch: OptName = None
     group_focus: FocusName = "unknown"
     stance: StanceName = "neutral"
+    participation: Literal["party", "service"] = "party"
     party_evidence_quote: OptQuote = None
     evidence_quote: Quote
 

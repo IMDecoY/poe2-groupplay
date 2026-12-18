@@ -16,7 +16,7 @@ from datetime import UTC, datetime, timedelta
 
 import httpx
 
-from poe2gp import db, leagues, notify, trends
+from poe2gp import db, leagues, notify, prices, trends
 from poe2gp.auth import iso
 from poe2gp.config import Settings
 from poe2gp.research import plan as plan_mod
@@ -89,6 +89,21 @@ def make_jobs(
             except Exception:  # noqa: BLE001 - snapshot problems must not block alerts
                 logger.exception("ninja snapshot failed for %s", league["slug"])
             _alert(conn, client, league)
+        finally:
+            client.close()
+            conn.close()
+
+    def prices_job(slug: str) -> None:
+        """Cache poe.ninja prices for one league; a failed fetch keeps the old rows."""
+        conn = conn_factory()
+        client = _client(settings, client_factory)
+        try:
+            league = leagues.get_league(conn, slug)
+            if league is None:
+                logger.warning("prices job: unknown league %r, skipped", slug)
+                return
+            stored = prices.refresh_prices(conn, client, league, datetime.now(UTC))
+            logger.info("prices job: league %s cached %d items", slug, stored)
         finally:
             client.close()
             conn.close()
@@ -277,5 +292,6 @@ def make_jobs(
     return {
         "league_sync": league_sync_job,
         "ninja_snapshot": ninja_snapshot_job,
+        "prices": prices_job,
         "research": research_job,
     }
