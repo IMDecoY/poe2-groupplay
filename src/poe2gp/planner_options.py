@@ -26,11 +26,21 @@ class Variant:
     swaps: list[Swap] = field(default_factory=list)
     custom_mods: list[str] = field(default_factory=list)
     tree: dict[str, list[int]] | None = None
+    # PoB's actual path nodes for a tree variant (set from the engine's tree_delta after scoring)
+    tree_delta: dict[str, Any] | None = None
     meta: dict[str, Any] = field(default_factory=dict)
+    # PoB config options the variant's new lines depend on (set when scored; not stored)
+    cond_vars: list[str] = field(default_factory=list)
+    # [{config_var, text, source, value_on, value_off, confirmed}] (spec V-9), filled for the
+    # options that get stored
+    needs: list[dict[str, Any]] = field(default_factory=list)
+    # what the variant takes away, e.g. ["Werewolf Pack (Companion)"] when it replaces the item
+    # that grants the skill a condition assumes
+    loses: list[str] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         """What "Keep as candidate" / "Add as step" need, without an engine call."""
-        return {
+        out: dict[str, Any] = {
             "lever": self.lever,
             "slot": self.slot,
             "swaps": [
@@ -41,6 +51,13 @@ class Variant:
             "tree": self.tree,
             "meta": self.meta,
         }
+        if self.tree_delta is not None:
+            out["tree_delta"] = self.tree_delta
+        if self.needs:
+            out["needs"] = self.needs
+        if self.loses:
+            out["loses"] = self.loses
+        return out
 
 
 @dataclass

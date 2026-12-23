@@ -19,7 +19,7 @@ from __future__ import annotations
 
 import logging
 import re
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from typing import TYPE_CHECKING
 
@@ -33,7 +33,28 @@ from poe2gp.craft_data import (
     Mod,
     ModFamily,
 )
-from poe2gp.craft_estimate import Estimate, add_estimate, estimate_for, multi_add_estimate
+from poe2gp.craft_effects import (
+    LABEL_RANK,
+    effective_rule,
+    find_omen,
+    game_text,
+    rule_for_currency,
+    rule_label,
+    side_omen,
+)
+from poe2gp.craft_estimate import Estimate, estimate_for, tries_from_p
+from poe2gp.craft_rules import RULE_BY_NAME, Rule
+from poe2gp.craft_sim import (
+    ItemState as SimState,
+)
+from poe2gp.craft_sim import (
+    NotModelled,
+    PlacedMod,
+    PoolFn,
+    TooManyBranches,
+    outcomes,
+    p_success,
+)
 
 if TYPE_CHECKING:  # contract lives in craft_item.py (parallel worker)
     from poe2gp.craft_item import ItemState
@@ -42,7 +63,6 @@ logger = logging.getLogger(__name__)
 
 SIDES = ("prefix", "suffix")
 _PLURAL = {"prefix": "prefixes", "suffix": "suffixes"}
-_SIDE_OMEN = {"prefix": "Sinistral", "suffix": "Dextral"}
 _OTHER = {"prefix": "suffix", "suffix": "prefix"}
 _EXPLICIT_KINDS = ("normal", "desecrated", "crafted", "fractured")
 _REMOVABLE_KINDS = ("normal", "desecrated", "crafted")
@@ -102,6 +122,9 @@ class Action:
     tries_est: int | None = None  # expected tries, equal mod odds; None = can't be modelled
     cost_est_div: float | None = None  # cost_div * tries_est when both are known
     estimate_note: str = ""  # why tries_est is unknown
+    omen_text: str = ""  # the omen's description in the loaded game data (verbatim)
+    labels: tuple[str, ...] = ()  # rule labels involved, worst first (GAME ... CONFLICT)
+    loss_pct: float | None = None  # removal steps: chance (%) that a wanted modifier is lost
 
 
 @dataclass(frozen=True)
@@ -231,6 +254,7 @@ class _Ctx:
     normal: dict[tuple[str, str], ModFamily]
     desec: dict[tuple[str, str], ModFamily]
     ess: list[_EssOpt]
+    sim_data: CraftData  # data + synthetic essence-only mods, for the simulator
 
     def groups_of(self, t: Target) -> tuple[str, ...]:
         key = (t.side, t.family_type)
@@ -280,6 +304,20 @@ def _opt_text(opt: _EssOpt) -> str:
     return " / ".join(opt.mod.text.splitlines())
 
 
+def item_family(item_class: str) -> str | None:
+    """Craft family of an item class as the rules' ``applies_to`` names it: Weapon, Quiver,
+    Armour, Belt, Amulet, Ring, Jewel (None = not craftable by these materials)."""
+    if item_class == "Quiver":
+        return "Quiver"
+    if item_class in _JAWBONE:
+        return "Weapon"
+    if item_class in _RIB:
+        return "Armour"
+    if item_class in ("Amulet", "Ring", "Belt", "Jewel"):
+        return item_class
+    return None
+
+
 def _make_ctx(base: Base, ilvl: int, data: CraftData) -> _Ctx:
     normal = {(f.side, f.type): f for f in data.pool(base, ilvl)}
     desec = {(f.side, f.type): f for f in data.pool(base, ilvl, source="desecration")}
@@ -314,7 +352,9 @@ def _make_ctx(base: Base, ilvl: int, data: CraftData) -> _Ctx:
             synth = Mod(fid, "", e.side, fid, (fid,), e.req_level, e.text, (), "item", True)
             ess.append(_EssOpt(e, synth, 1))
     ess.sort(key=lambda o: (o.effect.currency, -o.mod.level))
-    return _Ctx(data, base, ilvl, normal, desec, ess)
+    synth = {o.mod.id: o.mod for o in ess if o.mod.id not in data.mods}
+    sim_data = replace(data, mods={**data.mods, **synth}) if synth else data
+    return _Ctx(data, base, ilvl, normal, desec, ess, sim_data)
 
 
 def _best_tier(fam: ModFamily | None) -> int | None:
@@ -554,16 +594,217 @@ def _pool_count(v: _View, sides: Iterable[str], source: str) -> str | None:
     return " and ".join(parts) if parts else None
 
 
-def _add_est(v: _View, sides: Sequence[str], source: str, *, options: int = 1) -> Estimate:
-    fams = {s: _available_families(v, s, source) for s in sides}
-    return add_estimate(fams, v.missing, sides, options=options)
+# --------------------------------------------------------------------------- simulator bridge
 
 
-def _multi_est(
-    v: _View, sides: Sequence[str], source: str, fill: Sequence[Target], *, options: int = 1
+class Goal:
+    """Which placed mods satisfy which target; ``count`` = targets currently satisfied."""
+
+    def __init__(self, ids: Sequence[frozenset[str]]) -> None:
+        self.ids = list(ids)
+
+    def count(self, st: SimState) -> int:
+        placed = {m.mod_id for m in st.mods}
+        return sum(1 for ids in self.ids if ids & placed)
+
+
+def target_ids(ctx: _Ctx, t: Target) -> frozenset[str]:
+    """Mod ids that satisfy target ``t``: every tier at or above its minimum tier, from the
+    normal pool, the desecration pool and essences."""
+    ids: set[str] = set()
+    for pool in (ctx.normal, ctx.desec):
+        fam = pool.get((t.side, t.family_type))
+        if fam is not None:
+            ids.update(x.mod.id for x in fam.tiers if _tier_ok(t.min_tier, x.tier))
+    for o in ctx.ess:
+        if (o.side, o.family_type) == (t.side, t.family_type) and _tier_ok(t.min_tier, o.tier):
+            ids.add(o.mod.id)
+    return frozenset(ids)
+
+
+def sim_inputs(ctx: _Ctx, state: PlanState, targets: Sequence[Target]) -> tuple[SimState, Goal]:
+    """The simulator's view of ``state``: explicit mods only (implicits/runes never take
+    part in craft rolls), plus the goal that tells which of them are targets. Mods the
+    parser could not link to a data id get a synthetic id so they still count."""
+    ids = [set(target_ids(ctx, t)) for t in targets]
+    placed: list[PlacedMod] = []
+    for i, m in enumerate(state.mods):
+        if m.kind not in _EXPLICIT_KINDS or m.side not in SIDES:
+            continue
+        mid = m.mod_id or f"plan:{i}"
+        for t, bucket in zip(targets, ids, strict=True):
+            if _matches(t, m):
+                bucket.add(mid)
+        placed.append(
+            PlacedMod(
+                mid,
+                m.side,
+                m.level or 0,
+                tuple(m.groups),
+                fractured=m.kind == "fractured",
+                desecrated=m.kind == "desecrated",
+            )
+        )
+    rarity = state.rarity.lower()
+    sim = SimState(
+        state.base.id,
+        tuple(state.base.tags),
+        state.base.item_class,
+        state.ilvl,
+        rarity if rarity in _CAP else "rare",
+        tuple(placed),
+    )
+    return sim, Goal([frozenset(b) for b in ids])
+
+
+def desecrated_pool_fn(data: CraftData) -> PoolFn:
+    """``desecrated_pool(tag)`` for the simulator: the desecrated-domain mods that spawn on
+    ``tag`` (the pool an omen such as Sovereign / Liege / Blackblooded names). A plain bone
+    names no tag; the simulator then reveals the item's normal eligible mods plus the
+    desecrated ones for its class."""
+
+    def pool(tag: str) -> list[Mod]:
+        return list(data.desecrated.get(tag, ()))
+
+    return pool
+
+
+def step_probability(
+    ctx: _Ctx,
+    sim: SimState,
+    goal: Goal,
+    rule: Rule,
+    *,
+    mode: str = "gain",
+    success: Callable[[SimState], bool] | None = None,
+) -> float | None:
+    """Chance one use of ``rule`` on ``sim`` satisfies one more target ("gain") or loses
+    none ("keep", for removals), or satisfies the custom ``success`` test; ``None`` when
+    the simulator does not model the rule."""
+    before = goal.count(sim)
+
+    def ok(st: SimState) -> bool:
+        if success is not None:
+            return success(st)
+        return goal.count(st) > before if mode == "gain" else goal.count(st) >= before
+
+    try:
+        return p_success(
+            sim,
+            rule,
+            ok,
+            ctx.sim_data,
+            desecrated_pool=desecrated_pool_fn(ctx.data),
+            single_hit=True,  # gain / keep: one added modifier is enough, the fast exact path
+        )
+    except (NotModelled, TooManyBranches) as exc:
+        logger.info("simulator cannot price %s here: %s", rule.name, exc)
+        return None
+
+
+def _est_rule(currency: str, omen: str | None, guaranteed: str | None) -> Rule | None:
+    base = rule_for_currency(currency)
+    if base is None:
+        return None
+    omens = (RULE_BY_NAME[omen],) if omen and omen in RULE_BY_NAME else ()
+    try:
+        return effective_rule(base, omens, guaranteed=guaranteed)
+    except ValueError as exc:  # omen does not modify this currency
+        logger.info("no effective rule for %s + %s: %s", currency, omen, exc)
+        return None
+
+
+def _est(
+    v: _View,
+    currency: str,
+    omen: str | None = None,
+    *,
+    guaranteed: str | None = None,
+    mode: str = "gain",
+    fill: Sequence[Target] | None = None,
+    state: PlanState | None = None,
 ) -> Estimate:
-    fams = {s: _available_families(v, s, source) for s in sides}
-    return multi_add_estimate(fams, fill, sides, options=options)
+    """Expected tries (ceil(1/p)) of ``currency`` (+ ``omen``) from the simulator under the
+    equal-tier-weight assumption.
+
+    With ``fill`` the goal is exactly those targets (not the whole craft) and the chance is
+    chained over them (one hit each, most likely first): the sum of 1/p_j. An empty ``fill``
+    or a target that cannot be reached gives an unknown estimate, never a partial one.
+
+    ``mode="keep"`` is for removals: a miss destroys a wanted modifier and cannot be retried,
+    so the estimate is one use plus the chance to lose a wanted modifier (``p_loss``)."""
+    rule = _est_rule(currency, omen, guaranteed)
+    if rule is None:
+        return Estimate(None, "no rule for this step; odds not modelled")
+    if fill is not None and not fill:
+        return Estimate(None, "no target left for this step")
+    sim, goal = sim_inputs(v.ctx, state or v.state, list(fill) if fill is not None else v.targets)
+    p = step_probability(v.ctx, sim, goal, rule, mode=mode)
+    if p is None:
+        return Estimate(None, "the simulator does not model this step")
+    if mode == "keep":  # p = 0: every removable modifier is wanted, so the removal always hurts
+        return Estimate(1, "", p_loss=max(0.0, 1.0 - p))
+    if p <= 0:
+        return Estimate(None, "no wanted modifier can roll here")
+    if fill is None or len(fill) <= 1:
+        return Estimate(tries_from_p(p), "")
+    total = 1 / p
+    remaining = list(fill)
+    ids = {id(t): target_ids(v.ctx, t) for t in remaining}
+    for _ in range(len(remaining) - 1):
+        pick = _best_fill(v.ctx, sim, rule, remaining, ids)
+        if pick is None:
+            return Estimate(None, "a later target cannot be added after the earlier ones")
+        remaining.remove(pick[0])
+        sim = pick[1]
+        p = step_probability(v.ctx, sim, goal, rule, mode=mode)
+        if not p or p <= 0:
+            return Estimate(None, "a later target cannot be added after the earlier ones")
+        total += 1 / p
+    return Estimate(tries_from_p(1 / total), "")
+
+
+def _best_fill(
+    ctx: _Ctx,
+    sim: SimState,
+    rule: Rule,
+    remaining: list[Target],
+    ids: dict[int, frozenset[str]],
+) -> tuple[Target, SimState] | None:
+    """The fill target the rule most likely lands next and the state after it did (its most
+    likely outcome). Read from the simulator's outcomes of ``rule`` itself, so a desecration
+    bone draws from the desecrated pool and an essence from its own mod."""
+    had = {m.mod_id for m in sim.mods}
+    best: tuple[float, Target, SimState] | None = None
+    for t in remaining:
+        wanted = ids[id(t)]
+
+        def lands(st: SimState, wanted: frozenset[str] = wanted) -> bool:
+            return bool(wanted & ({m.mod_id for m in st.mods} - had))
+
+        try:
+            # ``goal`` makes a desecration show the mod of THIS target, as p_success does
+            outs = outcomes(
+                sim, rule, ctx.sim_data, desecrated_pool=desecrated_pool_fn(ctx.data), goal=lands
+            )
+        except (NotModelled, TooManyBranches) as exc:
+            logger.info("cannot chain %s over the fill targets: %s", rule.name, exc)
+            return None
+        hits = [(p, st) for p, st in outs if lands(st)]
+        if not hits:
+            continue
+        weight = sum(p for p, _st in hits)
+        if best is None or weight > best[0]:
+            best = (weight, t, max(hits, key=lambda h: h[0])[1])
+    if best is None:
+        return None
+    return best[1], best[2]
+
+
+# public names for craft_methods (the method comparison builds on the same context)
+Ctx = _Ctx
+make_ctx = _make_ctx
+tier_ok = _tier_ok
 
 
 def _target_names(v: _View, ts: Iterable[Target]) -> str:
@@ -581,10 +822,24 @@ class _Mk:
         prices: Mapping[str, float],
         exalted_per_divine: float | None,
         shared_notes: tuple[Note, ...] = (),
+        data: CraftData | None = None,
     ) -> None:
         self.prices = prices
         self.epd = exalted_per_divine
         self.shared = shared_notes
+        self.data = data
+
+    def _labels(self, names: Sequence[str], omen: str | None) -> tuple[str, ...]:
+        """Distinct rule labels of the currencies + omen used, worst first."""
+        if self.data is None:
+            return ()
+        rules: list[Rule] = []
+        for name in (*names, *([omen] if omen else [])):
+            rule = rule_for_currency(name)
+            if rule is not None:
+                rules.append(rule)
+        found = {rule_label(self.data, r) for r in rules}
+        return tuple(sorted(found, key=lambda lab: -LABEL_RANK[lab]))
 
     def __call__(
         self,
@@ -612,8 +867,10 @@ class _Mk:
             cost = sum(c.qty * (c.price_div or 0.0) for c in currencies) + (omen_price or 0.0)
         cost_ex = cost * self.epd if cost is not None and self.epd else None
         all_notes = tuple(Note(n.text, n.basis) for n in (*notes, *self.shared))
+        omen_text = game_text(self.data, omen) if omen and self.data is not None else ""
         est = est or estimate_for(kind, certainty)
         cost_est = cost * est.tries if cost is not None and est.tries is not None else None
+        loss_pct = None if est.p_loss is None else round(est.p_loss * 100, 1)
         return Action(
             kind=kind,
             title=title,
@@ -633,6 +890,9 @@ class _Mk:
             tries_est=est.tries,
             cost_est_div=cost_est,
             estimate_note=est.note,
+            omen_text=omen_text,
+            labels=self._labels([n for n, _ in uses], omen),
+            loss_pct=loss_pct,
         )
 
 
@@ -665,12 +925,31 @@ def _unread_reason(state: PlanState) -> str:
     return f"{n} line(s) on the item could not be read; the removal may hit them"
 
 
-def _omen_name(side: str, kind: str) -> str:
-    return f"Omen of {_SIDE_OMEN[side]} {kind}"
+def _omen_for_side(currency: str, side: str) -> str | None:
+    """Name of the omen that keeps ``currency`` on ``side``, read from the rules registry
+    (``None`` when the registry has no such omen: the caller then offers no omen step)."""
+    rule = side_omen(currency, side)
+    return rule.name if rule is not None else None
+
+
+def _side_omen_pair(currency: str) -> str:
+    """ "X (prefixes) or Y (suffixes)" from the rules; says so when the rules have none."""
+    pre, suf = _omen_for_side(currency, "prefix"), _omen_for_side(currency, "suffix")
+    if pre is None and suf is None:
+        return f"the rules list no side omen for {currency}"
+    parts = [f"{name} ({label})" for name, label in ((pre, "prefixes"), (suf, "suffixes")) if name]
+    return "use " + " or ".join(parts)
+
+
+def _omen_with(currency: str, **params: object) -> str | None:
+    """Name of the omen modifying ``currency`` with the given rule params (Light =
+    only_desecrated, Whittling = lowest_level, Abyssal Echoes = reroll_options)."""
+    rule = find_omen(currency, **params)
+    return rule.name if rule is not None else None
 
 
 def _add_plan(
-    room: Mapping[str, int], wanted: set[str], noun: str, omen_kind: str
+    room: Mapping[str, int], wanted: set[str], noun: str, currency: str
 ) -> tuple[str | None, str, list[str]] | None:
     """L1: decide the side omen for an add. Returns (omen, reason, sides the add can reach)
     or None when no side with room has a wanted target."""
@@ -681,7 +960,14 @@ def _add_plan(
     if len(rooms) == 2:
         if len(cand) == 1:
             side = cand[0]
-            omen = _omen_name(side, omen_kind)
+            omen = _omen_for_side(currency, side)
+            if omen is None:  # the rules have no side omen for this currency
+                return (
+                    None,
+                    f"both sides have room and only {side} targets are missing, but no omen "
+                    f"for {currency} is known: the modifier can land on either side",
+                    list(SIDES),
+                )
             return (
                 omen,
                 f"both sides have room and only {side} targets are missing; the omen keeps "
@@ -698,9 +984,9 @@ def _add_plan(
     )
 
 
-def _omen_for(plan: tuple[str | None, str, list[str]], kind: str) -> str | None:
+def _omen_for(plan: tuple[str | None, str, list[str]], currency: str) -> str | None:
     omen, _, sides = plan
-    return omen if omen is None else _omen_name(sides[0], kind)
+    return omen if omen is None else _omen_for_side(currency, sides[0])
 
 
 def _blocked(mk: _Mk, title: str, explanation: str) -> Action:
@@ -848,9 +1134,9 @@ def _magic_actions(v: _View, mk: _Mk) -> Scored:
     # Regal: the item becomes rare, so both sides have room (L1 uses rare capacity)
     rare_room = {s: 3 - v.used[s] for s in SIDES}
     wanted = {t.side for t in v.missing if _reachable(v, t, "normal")}
-    plan = _add_plan(rare_room, wanted, "a Regal", "Coronation")
+    plan = _add_plan(rare_room, wanted, "a Regal", "Regal Orb")
     if plan is not None:
-        omen = _omen_for(plan, "Coronation")
+        omen = _omen_for(plan, "Regal Orb")
         notes = [Note("Regal adds one random modifier; the existing modifier stays.", _BASIS_GAME)]
         if omen and mk.prices.get(omen) is None:
             notes.append(Note(f"{omen} has no market price; check the trade site.", _BASIS_GAME))
@@ -876,7 +1162,7 @@ def _magic_actions(v: _View, mk: _Mk) -> Scored:
                     explanation="Upgrades the magic item to rare, adding one random modifier.",
                     pool_count=_pool_count(v, plan[2], "normal"),
                     notes=notes,
-                    est=_add_est(v, plan[2], "normal"),
+                    est=_est(v, "Regal Orb", omen),
                 ),
             )
         )
@@ -895,7 +1181,7 @@ def _magic_actions(v: _View, mk: _Mk) -> Scored:
                         f"{open_sides[0]} slot of the magic item."
                     ),
                     pool_count=_pool_count(v, open_sides, "normal"),
-                    est=_add_est(v, open_sides, "normal"),
+                    est=_est(v, "Orb of Augmentation"),
                     notes=[
                         Note(
                             "PoE2 has no Orb of Alteration: a failed start burns the base.",
@@ -989,7 +1275,9 @@ def _essence_rare_actions(v: _View, mk: _Mk) -> Scored:
             continue
         cands.sort(key=lambda c: c[:4])
         _, _, _, side, rem, targets_in, certain = cands[0]
-        omen = _omen_name(side, "Crystallisation")
+        omen = _omen_for_side(e.currency, side)
+        if omen is None:
+            continue  # the registry has no omen for this essence: no removal-side step
         if len(rem) == 1:
             removal = _mod_label(ctx, rem[0])
         else:
@@ -1035,6 +1323,7 @@ def _essence_rare_actions(v: _View, mk: _Mk) -> Scored:
                     explanation=f"Adds {label} as a guaranteed modifier. {risk}",
                     removal_target=removal,
                     notes=notes,
+                    est=None if certain else _est(v, e.currency, omen, guaranteed=opt.mod.id),
                     target_risk=(
                         f"removes 1 of {len(rem)} {_PLURAL[side] if len(rem) != 1 else side}; "
                         f"{len(targets_in)} "
@@ -1048,18 +1337,23 @@ def _essence_rare_actions(v: _View, mk: _Mk) -> Scored:
     return out
 
 
+_GE = RULE_BY_NAME["Greater Exalted Orb"]
+_PE = RULE_BY_NAME["Perfect Exalted Orb"]
+
+
 def _exalt_actions(v: _View, mk: _Mk, fill: Sequence[Target] | None = None) -> Scored:
     wanted = {t.side for t in v.missing if _reachable(v, t, "normal")}
-    plan = _add_plan(v.room, wanted, "an Exalted", "Exaltation")
+    plan = _add_plan(v.room, wanted, "an Exalted", "Exalted Orb")
     if plan is None:
         return []
-    omen = _omen_for(plan, "Exaltation")
+    omen = _omen_for(plan, "Exalted Orb")
     sides = plan[2]
     targets_here = [t for t in v.missing if t.side in sides and _reachable(v, t, "normal")]
     notes = [
         Note(
-            "Greater/Perfect Exalted Orbs are said to raise the minimum modifier level; "
-            "not confirmed.",
+            "Greater / Perfect Exalted Orbs raise the minimum modifier level to "
+            f"{_GE.params['min_level']} / {_PE.params['min_level']} "
+            f"(rule label {_GE.label}: poe2db).",
             _BASIS_UNV,
         )
     ]
@@ -1087,11 +1381,7 @@ def _exalt_actions(v: _View, mk: _Mk, fill: Sequence[Target] | None = None) -> S
                 ),
                 pool_count=_pool_count(v, sides, "normal"),
                 notes=notes,
-                est=(
-                    _add_est(v, sides, "normal")
-                    if fill is None
-                    else _multi_est(v, sides, "normal", fill)
-                ),
+                est=_est(v, "Exalted Orb", omen, fill=fill),
             ),
         )
     ]
@@ -1102,21 +1392,27 @@ def _desecration_actions(v: _View, mk: _Mk, fill: Sequence[Target] | None = None
     if bone is None:
         return []
     wanted = {t.side for t in v.missing if _reachable(v, t, "desecration")}
-    plan = _add_plan(v.room, wanted, "a Desecration", "Necromancy")
+    plan = _add_plan(v.room, wanted, "a Desecration", bone)
     if plan is None:
         return []
-    omen = _omen_for(plan, "Necromancy")
+    omen = _omen_for(plan, bone)
     sides = plan[2]
     targets_here = [t for t in v.missing if t.side in sides and _reachable(v, t, "desecration")]
     notes = [
         Note("Revealing offers 3 modifiers and you pick 1.", _BASIS_OBS),
+        Note(
+            "A plain bone reveals the item's normal modifiers plus the desecrated ones for "
+            "this item class (pool rule label LIKELY).",
+            _BASIS_UNV,
+        ),
         Note("Preserved Jawbone gave the lowest tier (T7) in one observation.", _BASIS_OBS),
         Note("Ancient bones = higher tiers.", _BASIS_UNV),
-        Note(
-            "Omen of Abyssal Echoes (optional) lets you reroll the revealed options once.",
-            _BASIS_GAME,
-        ),
     ]
+    echoes = _omen_with(bone, reroll_options=1)
+    if echoes is not None:
+        notes.append(
+            Note(f"{echoes} (optional) lets you reroll the revealed options once.", _BASIS_GAME)
+        )
     last = sum(v.room[s] for s in sides) == 1
     return [
         (
@@ -1134,11 +1430,7 @@ def _desecration_actions(v: _View, mk: _Mk, fill: Sequence[Target] | None = None
                 ),
                 pool_count=_pool_count(v, sides, "desecration"),
                 notes=notes,
-                est=(
-                    _add_est(v, sides, "desecration", options=3)
-                    if fill is None
-                    else _multi_est(v, sides, "desecration", fill, options=3)
-                ),
+                est=_est(v, bone, omen, fill=fill),
             ),
         )
     ]
@@ -1206,7 +1498,7 @@ def _removal_actions(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
         )
         if unread:
             reason_omen += "; " + _unread_reason(v.state)
-        omen = _omen_name(side, "Annulment") if need_omen else None
+        omen = _omen_for_side("Orb of Annulment", side) if need_omen else None
         out.append(
             (
                 45 if certain else 50,
@@ -1221,6 +1513,7 @@ def _removal_actions(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
                     removal_target=removal,
                     target_risk=risk.rstrip(".") if k else None,
                     notes=skip_notes,
+                    est=_est(v, "Orb of Annulment", omen, mode="keep"),
                 ),
             )
         )
@@ -1232,7 +1525,8 @@ def _removal_actions(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
     if not skip_notes:
         out += _whittling_action(v, mk, blockers)
     desec_junk = [m for m in blockers if m.kind == "desecrated"]
-    if desec_junk:
+    light = _omen_with("Orb of Annulment", only_desecrated=True)
+    if desec_junk and light is not None:
         all_des = [m for m in v.explicit if m.kind == "desecrated"]
         tgt = [m for m in all_des if v.is_target(m)]
         certain = len(all_des) == 1 and not tgt and not v.state.unresolved
@@ -1263,15 +1557,16 @@ def _removal_actions(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
                 44 if certain else 52,
                 mk(
                     "light_annul",
-                    "Orb of Annulment + Omen of Light",
+                    f"Orb of Annulment + {light}",
                     uses=[("Orb of Annulment", 1)],
-                    omen="Omen of Light",
+                    omen=light,
                     omen_reason=light_reason,
                     certainty="certain" if certain else "random",
                     explanation=f"Removes a desecrated junk modifier: {risk}",
                     removal_target=label,
                     target_risk=risk.rstrip(".") if tgt else None,
                     notes=skip_notes,
+                    est=_est(v, "Orb of Annulment", light, mode="keep"),
                 ),
             )
         )
@@ -1311,7 +1606,7 @@ def _chaos_action(
     if not any(t.side in landing and _reachable(v, t, "normal") for t in v.missing):
         return None
     n, k = len(pool), len(targets_in)
-    omen = _omen_name(side, "Erasure") if need_omen else None
+    omen = _omen_for_side("Chaos Orb", side) if need_omen else None
     risk = f"removes 1 of {n} {_PLURAL[side]}; " + (
         f"{k} {_plural_n(k, 'is a target', 'are targets')}" if k else "none is a target"
     )
@@ -1331,6 +1626,7 @@ def _chaos_action(
         removal_target=rem_label,
         target_risk=risk if k else None,
         notes=notes,
+        est=_est(v, "Chaos Orb", omen),
     )
 
 
@@ -1344,6 +1640,9 @@ def _whittling_action(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
         return []
     if not any(m in blockers for m in tied):
         return []
+    whittling = _omen_with("Chaos Orb", lowest_level=True)
+    if whittling is None:
+        return []
     landing, sentence = _landing(v, {m.side for m in tied})
     if not any(t.side in landing and _reachable(v, t, "normal") for t in v.missing):
         return []
@@ -1353,9 +1652,9 @@ def _whittling_action(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
             53,
             mk(
                 "whittle",
-                "Chaos Orb + Omen of Whittling",
+                f"Chaos Orb + {whittling}",
                 uses=[("Chaos Orb", 1)],
-                omen="Omen of Whittling",
+                omen=whittling,
                 omen_reason=f"removes the lowest-level modifier (level {lowest}): {names}",
                 certainty="random",
                 explanation=(
@@ -1364,6 +1663,7 @@ def _whittling_action(v: _View, mk: _Mk, blockers: list[PlanMod]) -> Scored:
                 ),
                 pool_count=_pool_count(v, landing, "normal"),
                 removal_target=names,
+                est=_est(v, "Chaos Orb", whittling),
             ),
         )
     ]
@@ -1413,7 +1713,7 @@ def next_actions(
 
     A corrupted item (T4.11), an unsupported rarity, invalid targets or a dead end yield a
     single ``blocked`` action with no currencies that says why."""
-    mk = _Mk(prices, exalted_per_divine, _shared_notes(state))
+    mk = _Mk(prices, exalted_per_divine, _shared_notes(state), data)
     if state.corrupted:
         return [
             _blocked(
@@ -1488,8 +1788,10 @@ def route(
     exalted_per_divine: float | None = None,
 ) -> list[Action]:
     """A fixed sequence of decision points from a white base. Every step says what to hope
-    for and what to do if it misses; nothing is promised (no outcome is simulated)."""
-    mk = _Mk(prices, exalted_per_divine)
+    for and what to do if it misses; nothing is promised. Each step's odds come from the
+    simulator over the targets that step fills (equal tier weights: an estimate), and a
+    step the simulator cannot model says so instead of guessing."""
+    mk = _Mk(prices, exalted_per_divine, (), data)
     errors = validate_targets(targets, base, ilvl, data)
     if errors:
         return [_blocked(mk, "Targets cannot be planned", " ".join(errors))]
@@ -1516,9 +1818,9 @@ def route(
     # 2. Regal (not needed when an essence upgrades the magic item)
     if start.kind != "start_essence" and normal_t:
         wanted = {t.side for t in normal_t}
-        plan = _add_plan({s: 3 for s in SIDES}, wanted, "a Regal", "Coronation")
+        plan = _add_plan({s: 3 for s in SIDES}, wanted, "a Regal", "Regal Orb")
         if plan is not None:
-            omen = _omen_for(plan, "Coronation")
+            omen = _omen_for(plan, "Regal Orb")
             steps.append(
                 mk(
                     "route_regal",
@@ -1532,7 +1834,8 @@ def route(
                         "redo than to repair."
                     ),
                     pool_count=_pool_count(vr, plan[2], "normal"),
-                    est=_add_est(vr, plan[2], "normal"),
+                    # a Regal upgrades a MAGIC item: estimate it on an empty magic one
+                    est=_est(vr, "Regal Orb", omen, state=replace(white, rarity="Magic")),
                 )
             )
     # 3. guaranteed adds: Perfect Essence / Alloy + Crystallisation (L2)
@@ -1552,14 +1855,15 @@ def route(
                 "route_essence",
                 opt.effect.currency,
                 uses=[(opt.effect.currency, 1)],
-                omen=_omen_name(side, "Crystallisation") if removes else None,
+                omen=_omen_for_side(opt.effect.currency, side) if removes else None,
                 omen_reason=(
                     (
                         f"priced for the {side} side (the removal frees the slot the new "
-                        "modifier needs); use Omen of Sinistral Crystallisation (prefixes) or "
-                        "Omen of Dextral Crystallisation (suffixes) for the side whose "
-                        "modifiers are all junk; the removal is certain only when exactly one "
-                        "removable modifier sits there and the new modifier still fits"
+                        f"modifier needs); "
+                        + _side_omen_pair(opt.effect.currency)
+                        + " for the side whose modifiers are all junk; the removal is "
+                        "certain only when exactly one removable modifier sits there and the "
+                        "new modifier still fits"
                     )
                     if removes
                     else ""
@@ -1618,11 +1922,11 @@ def route(
             "route_fix_annul",
             "Orb of Annulment + side Annulment omen",
             uses=[("Orb of Annulment", 1)],
-            omen=_omen_name(heavy, "Annulment"),
+            omen=_omen_for_side("Orb of Annulment", heavy),
             omen_reason=(
                 f"priced for the {heavy} side (the side with the most targets fills first); "
-                "Omen of Sinistral Annulment removes only prefixes, Dextral only suffixes; use "
-                "the side that holds the junk"
+                + _side_omen_pair("Orb of Annulment")
+                + " for the side that holds the junk"
             ),
             explanation=(
                 "If a junk modifier blocks a full side, remove it. Certain only when it is the "
@@ -1630,26 +1934,29 @@ def route(
             ),
         )
     )
-    steps.append(
-        mk(
-            "route_fix_whittling",
-            "Chaos Orb + Omen of Whittling",
-            uses=[("Chaos Orb", 1)],
-            omen="Omen of Whittling",
-            omen_reason="removes the lowest-level modifier",
-            explanation=(
-                "Only when the lowest-level modifier is junk (paste the item and the planner "
-                "names it). The replacement is random."
-            ),
+    whittling = _omen_with("Chaos Orb", lowest_level=True)
+    if whittling is not None:
+        steps.append(
+            mk(
+                "route_fix_whittling",
+                f"Chaos Orb + {whittling}",
+                uses=[("Chaos Orb", 1)],
+                omen=whittling,
+                omen_reason="removes the lowest-level modifier",
+                explanation=(
+                    "Only when the lowest-level modifier is junk (paste the item and the "
+                    "planner names it). The replacement is random."
+                ),
+            )
         )
-    )
-    if any(_reachable(vr, t, "desecration") for t in targets):
+    light = _omen_with("Orb of Annulment", only_desecrated=True)
+    if light is not None and any(_reachable(vr, t, "desecration") for t in targets):
         steps.append(
             mk(
                 "route_fix_light",
-                "Orb of Annulment + Omen of Light",
+                f"Orb of Annulment + {light}",
                 uses=[("Orb of Annulment", 1)],
-                omen="Omen of Light",
+                omen=light,
                 omen_reason="removes only desecrated modifiers",
                 explanation="If the desecrated modifier you picked turns out to be junk.",
             )

@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
+import itertools
 import logging
 import re
 import sqlite3
+import threading
+import time
 from collections.abc import Callable
 from datetime import UTC, datetime, timedelta
 from typing import Any
@@ -16,6 +19,8 @@ from poe2gp import (
     craft_data,
     craft_estimate,
     craft_item,
+    craft_market,
+    craft_methods,
     craft_plan,
     craft_suggest,
     crafts,
@@ -41,6 +46,16 @@ DEFAULT_ILVL = 82
 _ASCII_INT = re.compile(r"[0-9]{1,6}")
 
 FormValues = dict[str, list[str]]
+
+# label legend shown with every method table (craft_rules labels, spec K-2)
+LABEL_HELP = {
+    "GAME": "the game's own item text says so",
+    "CONFIRMED": "official GGG text or two independent sources",
+    "LIKELY": "one good source (for example poe2db)",
+    "UNVERIFIED": "an assumption of this planner, or the game text changed",
+    "CONFLICT": "sources disagree",
+}
+_UID = itertools.count(1)
 
 
 # --------------------------------------------------------------------------- helpers
@@ -243,7 +258,7 @@ def _card(parsed: craft_item.ParsedItem | None, state: craft_item.ItemState) -> 
                 "lines": list(m.values) or m.text.splitlines(),
             }
         )
-    return {
+    card = {
         "name": (parsed.name if parsed and parsed.name else None) or state.base.name,
         "base": state.base.name,
         "rarity": state.rarity.lower(),
@@ -252,6 +267,57 @@ def _card(parsed: craft_item.ParsedItem | None, state: craft_item.ItemState) -> 
         "unresolved": list(state.unresolved),
         "tiers_known": state.tiers_known,
         "corrupted": state.corrupted,
+    }
+    card["shared"] = _shared_card(card)
+    return card
+
+
+def _mod_line(mod: dict[str, Any]) -> str:
+    """One explicit line for the shared item card: "Prefix T7 - text (desecrated)"."""
+    head = (mod["side"] or "mod").capitalize() + (f" T{mod['tier']}" if mod["tier"] else "")
+    kind = "" if mod["kind"] == "normal" else f" ({mod['kind']})"
+    return f"{head}: {' / '.join(mod['lines'])}{kind}"
+
+
+def _shared_card(card: dict[str, Any]) -> dict[str, Any]:
+    """``card`` as the dict ``_item_card.html`` renders, so craft pages share the site's
+    item card (tier and kind stay in the line text; the card has no chips)."""
+    notes = [f"not recognised: {u}" for u in card["unresolved"]]
+    if card["corrupted"]:
+        notes.append("corrupted")
+    return {
+        "uid": f"craft{next(_UID)}",
+        "name": card["name"],
+        "base_type": card["base"],
+        "rarity": card["rarity"],
+        "requirements": f"item level {card['ilvl']}",
+        "implicits": [],
+        "runes": [],
+        "explicits": [_mod_line(m) for m in card["mods"]] or ["no explicit modifiers"],
+        "flavour": [],
+        "notes": notes,
+        "origin": "paste",
+    }
+
+
+def target_card(craft: crafts.Craft, chips: list[dict[str, Any]]) -> dict[str, Any]:
+    """The wanted modifiers of a craft as a shared-item-card dict."""
+    lines = [
+        f"{c['side'].capitalize()}: {c['label']}" + (f" (T{c['min']}+)" if c.get("min") else "")
+        for c in chips
+    ]
+    return {
+        "uid": f"target{craft.id}",
+        "name": craft.base_name,
+        "base_type": "wanted modifiers",
+        "rarity": "rare",
+        "requirements": f"item level {craft.ilvl}",
+        "implicits": [],
+        "runes": [],
+        "explicits": lines or ["no wanted modifiers"],
+        "flavour": [],
+        "notes": [],
+        "origin": "game",
     }
 
 
@@ -1035,6 +1101,16 @@ def _detail_context(
         "other_all": [(n, book[n]) for n in sorted(book, key=str.lower) if n not in on_path],
         "can_edit": _can_edit(craft, user),
         "prices": info,
+        "images": prices.price_images(conn, int(league["id"])),
+        "target_card": target_card(
+            craft, _Labels(data).chips(craft.base_name, craft.ilvl, targets)
+        ),
+        "methods_on": base is not None and craft.status in OPEN_STATUSES,
+        "buy_on": base is not None
+        and craft.status in OPEN_STATUSES
+        and "trade_id" in league.keys()
+        and bool(league["trade_id"]),
+        "label_help": LABEL_HELP,
         "data_empty": data.empty,
         "data": data,
         "base_known": base is not None,
@@ -1056,6 +1132,303 @@ def craft_detail(
     return render(
         request, "craft_detail.html", _detail_context(conn, league, user, craft), league=league
     )
+
+
+# --------------------------------------------------------------------------- methods + buy
+
+_METHODS_CACHE: dict[tuple[Any, ...], craft_methods.MethodPlan] = {}
+_METHODS_CACHE_MAX = 64
+BUY_TTL_S = 600.0
+_BUY_CACHE: dict[tuple[Any, ...], tuple[float, list[dict[str, Any]], str | None]] = {}
+_BUY_CACHE_MAX = 64
+BUY_LIMIT = 5  # listings per query
+MAX_BUY_ROWS = 3  # listings per query that join the method ranking
+
+
+def _market() -> Any | None:
+    """The buy-finished module (a function so tests can swap it; None disables the panel)."""
+    return craft_market
+
+
+def _method_state(
+    data: CraftData, steps: list[crafts.CraftStep]
+) -> tuple[craft_plan.PlanState | None, int | None]:
+    """The newest readable pasted item as a plan state, and the id of the step it came from
+    (cache key)."""
+    if data.empty:
+        return None, None
+    for step in reversed(steps):
+        if step.item_text:
+            res = _item_state(data, step.item_text)
+            if not isinstance(res, str):
+                return craft_plan.from_item_state(res[1]), step.id
+    return None, None
+
+
+def _plan_for(
+    craft: crafts.Craft,
+    data: CraftData,
+    base: Base,
+    steps: list[crafts.CraftStep],
+    info: dict[str, Any],
+) -> tuple[craft_methods.MethodPlan, int | None]:
+    """plan_methods for a craft, cached per (craft, targets, pasted item, prices, data)."""
+    state, step_id = _method_state(data, steps)
+    targets = _targets_of(craft)
+    key = (
+        craft.id,
+        craft.updated_at,
+        step_id,
+        tuple((t.family_type, t.side, t.min_tier) for t in targets),
+        info["fetched_at"],
+        data.version,
+    )
+    plan = _METHODS_CACHE.get(key)
+    if plan is None:
+        plan = craft_methods.plan_methods(
+            base,
+            craft.ilvl,
+            targets,
+            info["book"],
+            data,
+            state=state,
+            exalted_per_divine=info["epd"],
+        )
+        if len(_METHODS_CACHE) >= _METHODS_CACHE_MAX:
+            _METHODS_CACHE.clear()
+        _METHODS_CACHE[key] = plan
+    return plan, step_id
+
+
+def _buy_key(craft: crafts.Craft) -> tuple[Any, ...]:
+    """Cache key of a buy lookup: the search depends on the craft's base, item level and
+    targets only, never on a pasted item (``updated_at`` covers any edit of those)."""
+    targets = tuple((t.family_type, t.side, t.min_tier) for t in _targets_of(craft))
+    return (craft.id, craft.updated_at, craft.base_name, craft.ilvl, targets)
+
+
+_BUY_LOCKS: dict[tuple[Any, ...], threading.Lock] = {}
+_BUY_LOCKS_GUARD = threading.Lock()
+
+
+def _buy_lock(key: tuple[Any, ...]) -> threading.Lock:
+    """One lock per buy key: concurrent page loads of one craft share a single trade lookup
+    (the second waits, then reads the cache) instead of spending the rate limit twice."""
+    with _BUY_LOCKS_GUARD:
+        if len(_BUY_LOCKS) >= _BUY_CACHE_MAX * 2:
+            for old in [k for k, lock in _BUY_LOCKS.items() if not lock.locked()]:
+                del _BUY_LOCKS[old]
+        return _BUY_LOCKS.setdefault(key, threading.Lock())
+
+
+def _cached_buy(key: tuple[Any, ...]) -> tuple[list[dict[str, Any]], str | None] | None:
+    hit = _BUY_CACHE.get(key)
+    if hit is None or time.monotonic() - hit[0] > BUY_TTL_S:
+        return None
+    return hit[1], hit[2]
+
+
+def _buy_options(sections: list[dict[str, Any]]) -> list[craft_methods.BuyOption]:
+    """Listings as method options. Only a section that covers every wanted mod is complete;
+    "2 of 3 mods" bases and searches with unmapped targets are shown but never ranked."""
+    out = []
+    for sec in sections:
+        complete = bool(sec.get("complete"))
+        for item in sec["listings"][:MAX_BUY_ROWS]:
+            out.append(
+                craft_methods.BuyOption(
+                    name=f"{sec['label']}: {item['name']}",
+                    price_div=item["price_div"],
+                    url=item["url"],
+                    note=item["price_text"],
+                    complete=complete,
+                )
+            )
+    return out
+
+
+def _methods_context(
+    conn: sqlite3.Connection, league: Any, user: User, craft: crafts.Craft, chosen: str
+) -> dict[str, Any]:
+    data = _load()
+    info = _price_info(conn, int(league["id"]), datetime.now(UTC))
+    base = None if data.empty else data.base_by_name(craft.base_name)
+    ctx: dict[str, Any] = {
+        "craft": craft,
+        "prices": info,
+        "data": data,
+        "plan": None,
+        "selected": None,
+        "label_help": LABEL_HELP,
+        "images": prices.price_images(conn, int(league["id"])),
+        "can_edit": _can_edit(craft, user),
+    }
+    if base is None:
+        return ctx
+    steps = crafts.list_steps(conn, craft.id)
+    plan, step_id = _plan_for(craft, data, base, steps, info)
+    buy = _cached_buy(_buy_key(craft))
+    if buy is not None and buy[0]:
+        plan = craft_methods.merge_buy_options(plan, _buy_options(buy[0]), info["epd"])
+    selected = next((m for m in plan.methods if m.key == chosen), None)
+    if selected is None:
+        selected = next((m for m in plan.methods if m.recommended), None)
+    ctx["plan"] = plan
+    ctx["selected"] = selected
+    ctx["epd"] = info["epd"]
+    return ctx
+
+
+@router.get("/l/{slug}/crafts/{craft_id}/methods", response_class=HTMLResponse)
+def craft_methods_partial(
+    request: Request,
+    craft_id: int,
+    m: str = Query("", max_length=120),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> Response:
+    """The method comparison (loaded by htmx so the slow simulation never blocks the page)."""
+    craft = _craft_or_404(conn, craft_id, league)
+    return render(
+        request,
+        "_craft_methods.html",
+        _methods_context(conn, league, user, craft, m),
+        league=league,
+    )
+
+
+def _https_only(url: object) -> str:
+    """A listing link is only rendered when it is an https URL."""
+    text = str(url or "")
+    return text if text.startswith("https://") else ""
+
+
+NOTE_NO_FILTER = (
+    "None of the wanted modifiers has a trade filter, so the finished-item search was skipped."
+)
+
+
+def _section(label: str, found: Any, *, complete: bool, unmapped: list[str]) -> dict[str, Any]:
+    return {
+        "label": label,
+        "note": str(getattr(found, "note", "") or ""),
+        "unmapped": unmapped,
+        "complete": complete,
+        "listings": [
+            {
+                "name": str(x.name),
+                "price_div": x.price_div,
+                "price_text": str(x.price_text or ""),
+                "mods": [str(mod) for mod in (x.mods or [])],
+                "item_text": str(getattr(x, "item_text", "") or ""),
+                "url": _https_only(x.url),
+            }
+            for x in found
+        ],
+    }
+
+
+def _run_buy(
+    market: Any, base: Base, craft: crafts.Craft, data: CraftData, league: Any, book: dict
+) -> list[dict[str, Any]]:
+    """Trade lookups through craft_market (instant buyout only: the client forces
+    ``securable``). One section for the finished item, one per partial ("2 of 3 mods").
+
+    The finished search is skipped when no target maps to a trade filter (it would list
+    anything). Its listings are ``complete`` only when every target is in the search; a
+    partial base is never a finished item."""
+    import httpx
+
+    from poe2gp.trade_api import TradeClient
+
+    targets = _targets_of(craft)
+    league_name = str(league["trade_id"])
+    plan = market.buy_plan(base, craft.ilvl, targets, data)
+    unmapped = [str(t) for t in plan.unmapped]
+    sections: list[dict[str, Any]] = []
+    with httpx.Client(timeout=20.0) as http:
+        client = TradeClient(http, max_wait_s=20.0)
+        if plan.finished is None:
+            section = _section("Finished item", [], complete=False, unmapped=unmapped)
+            section["note"] = NOTE_NO_FILTER
+            sections.append(section)
+        else:
+            found = market.cheapest_listings(client, league_name, plan.finished, BUY_LIMIT, book)
+            sections.append(
+                _section("Finished item", found, complete=plan.finished_complete, unmapped=unmapped)
+            )
+        for label, query in plan.partials:
+            found = market.cheapest_listings(client, league_name, query, BUY_LIMIT, book)
+            sections.append(_section(str(label), found, complete=False, unmapped=unmapped))
+    return sections
+
+
+@router.get("/l/{slug}/crafts/{craft_id}/buy", response_class=HTMLResponse)
+def craft_buy_partial(
+    request: Request,
+    craft_id: int,
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+) -> Response:
+    """Cheapest real listings for the finished item and for 2-of-3-mod bases (instant
+    buyout only). Loaded by htmx; cached per craft for ``BUY_TTL_S``."""
+    craft = _craft_or_404(conn, craft_id, league)
+    data = _load()
+    base = None if data.empty else data.base_by_name(craft.base_name)
+    market = _market()
+    ctx: dict[str, Any] = {
+        "craft": craft,
+        "sections": [],
+        "error": None,
+        "unavailable": False,
+        "prices": _price_info(conn, int(league["id"]), datetime.now(UTC)),
+        "can_edit": _can_edit(craft, user),
+    }
+    trade_ready = "trade_id" in league.keys() and bool(league["trade_id"])
+    if base is None or market is None or not trade_ready:
+        ctx["unavailable"] = True
+        return render(request, "_craft_buy.html", ctx, league=league)
+    key = _buy_key(craft)
+    cached = _cached_buy(key)
+    fresh = False
+    if cached is None:
+        with _buy_lock(key):  # single flight: a concurrent load waits and reads the cache
+            cached = _cached_buy(key)
+            if cached is None:
+                fresh = True
+                cached = _fetch_buy(market, base, craft, data, league, ctx["prices"]["book"], key)
+    ctx["sections"], ctx["error"] = cached
+    ctx["epd"] = ctx["prices"]["epd"]
+    response = render(request, "_craft_buy.html", ctx, league=league)
+    if fresh and cached[1] is None:
+        response.headers["HX-Trigger"] = "buy-loaded"  # the method table re-merges the listings
+    return response
+
+
+def _fetch_buy(
+    market: Any,
+    base: Base,
+    craft: crafts.Craft,
+    data: CraftData,
+    league: Any,
+    book: dict,
+    key: tuple[Any, ...],
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Run the lookup and cache a success; a failure is shown but never cached."""
+    error: str | None = None
+    sections: list[dict[str, Any]] = []
+    try:
+        sections = _run_buy(market, base, craft, data, league, book)
+    except Exception as exc:  # trade API down / rate limited: the page must still load
+        logger.warning("craft %s buy lookup failed: %s", craft.id, exc, exc_info=True)
+        error = "The trade site could not be reached right now."
+    if error is None:
+        if len(_BUY_CACHE) >= _BUY_CACHE_MAX:
+            _BUY_CACHE.clear()
+        _BUY_CACHE[key] = (time.monotonic(), sections, None)
+    return sections, error
 
 
 def _read_item_text(data: CraftData, form: FormValues) -> str | None:

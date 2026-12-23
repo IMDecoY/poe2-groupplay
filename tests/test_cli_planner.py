@@ -919,3 +919,58 @@ def test_queued_run_text(capsys: pytest.CaptureFixture[str]) -> None:
     cli._print_advisor({"run": {**queued, "queue_position": None}})
     out = capsys.readouterr().out
     assert "waiting for a free slot (import)" in out and "position" not in out
+
+
+def test_cli_conditions(
+    cfg: Settings,
+    conn: sqlite3.Connection,
+    finder: _Finder,
+    fake_code_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """V-9: confirm / unconfirm / clear the PoB config conditions of a plan."""
+    create_plan(cfg, fake_code_file)
+    capsys.readouterr()
+    assert run(cfg, "planner", "conditions", "1") == 0
+    assert "confirmed conditions: none" in capsys.readouterr().out
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "companionInPresence") == 0
+    assert "confirmed conditions: companionInPresence" in capsys.readouterr().out
+    stored = conn.execute("SELECT confirmed_conditions FROM planner_plans").fetchone()[0]
+    assert json.loads(stored) == ["companionInPresence"]
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "conditionLeeching") == 0
+    assert run(cfg, "planner", "conditions", "1", "--unconfirm", "companionInPresence") == 0
+    assert "confirmed conditions: conditionLeeching" in capsys.readouterr().out
+    assert run(cfg, "planner", "conditions", "1", "--clear") == 0
+    assert (
+        json.loads(conn.execute("SELECT confirmed_conditions FROM planner_plans").fetchone()[0])
+        == []
+    )
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "not a name") == 2
+    assert run(cfg, "planner", "conditions", "99") == 1
+
+
+def test_cli_conditions_refuses_unknown_option_names(
+    cfg: Settings,
+    conn: sqlite3.Connection,
+    finder: _Finder,
+    fake_code_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    """A name PoB does not list (a typo) is refused unless --force."""
+    finder.engine.config_options = lambda: [  # type: ignore[attr-defined]
+        {"var": "companionInPresence", "type": "check"},
+        {"var": "enemyLevel", "type": "count"},
+    ]
+    create_plan(cfg, fake_code_file)
+    capsys.readouterr()
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "companionInPresense") == 2
+    assert "unknown PoB config option" in capsys.readouterr().err
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "enemyLevel") == 2  # not a check box
+    assert (
+        json.loads(conn.execute("SELECT confirmed_conditions FROM planner_plans").fetchone()[0])
+        == []
+    )
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "companionInPresence") == 0
+    assert run(cfg, "planner", "conditions", "1", "--confirm", "oddName", "--force") == 0
+    stored = conn.execute("SELECT confirmed_conditions FROM planner_plans").fetchone()[0]
+    assert json.loads(stored) == ["companionInPresence", "oddName"]

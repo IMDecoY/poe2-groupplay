@@ -37,6 +37,34 @@
     if (box) box.innerHTML = "";
   });
 
+  // 2b. Copy the raw item text of a details box (the button is only revealed when JS runs).
+  document.addEventListener("click", function (e) {
+    var btn = e.target.closest ? e.target.closest("[data-pl-copy]") : null;
+    if (!btn) return;
+    var src = document.querySelector(btn.getAttribute("data-pl-copy"));
+    if (!src) return;
+    var text = src.textContent || "";
+    var done = function () {
+      var old = btn.getAttribute("data-label") || btn.textContent;
+      btn.setAttribute("data-label", old);
+      btn.textContent = "Copied";
+      setTimeout(function () { btn.textContent = old; }, 1500);
+    };
+    if (navigator.clipboard && navigator.clipboard.writeText) {
+      navigator.clipboard.writeText(text).then(done, function () { selectText(src); });
+    } else {
+      selectText(src);
+      try { if (document.execCommand("copy")) done(); } catch (err) { /* selected: Ctrl+C works */ }
+    }
+  });
+  function selectText(node) {
+    var range = document.createRange();
+    range.selectNodeContents(node);
+    var sel = window.getSelection();
+    sel.removeAllRanges();
+    sel.addRange(range);
+  }
+
   // 3. htmx does not swap 4xx/5xx by default. Our fragments carry the reason: show them.
   document.addEventListener("htmx:beforeSwap", function (e) {
     var d = e.detail;

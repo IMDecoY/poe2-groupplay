@@ -1,0 +1,96 @@
+{#- Item visuals of the planner: icon figure, raw-text box, paper-doll tile, now/after diff cards.
+    Cards come from poe2gp.web.planner_visuals (planner_item card + `icon`, `props`). -#}
+{% from "_item_card.html" import card_body %}
+
+{#- The item's picture (decorative: the name is always written next to it). -#}
+{% macro icon(card, cls="pl-icon") -%}
+{%- if card and card.icon %}<img class="{{ cls }}" src="{{ card.icon }}" alt="" width="64" height="64" loading="lazy" decoding="async">{% endif -%}
+{%- endmacro %}
+
+{#- An item shown as a card (always visible), with the raw text behind a details box + copy button. -#}
+{% macro item_figure(card, uid, raw=none) -%}
+<div class="pl-figure">
+  {% if card.icon %}<div class="pl-figure-icon">{{ icon(card, "pl-icon pl-icon-lg") }}</div>{% endif %}
+  <div class="pl-itemcard">{{ card_body(card, uid) }}</div>
+</div>
+{% if raw %}{{ raw_box(raw, uid) }}{% endif %}
+{%- endmacro %}
+
+{% macro raw_box(raw, uid) -%}
+<details class="pl-raw">
+  <summary>Raw item text</summary>
+  <pre class="pl-rawitem" id="raw-{{ uid }}">{{ raw }}</pre>
+  <button type="button" class="secondary pl-copy" data-pl-copy="#raw-{{ uid }}" hidden>Copy the text</button>
+</details>
+{%- endmacro %}
+
+{#- One equipped slot of the paper doll: icon, name in the rarity colour, base; the full card on
+    hover or keyboard focus. -#}
+{% macro doll_tile(t, extra="") -%}
+{% if t.filled %}
+<li class="pl-doll-slot pl-r-{{ t.rarity }}{% if t.steps %} pl-slot-step{% endif %}{% if t.ideas %} pl-has-idea{% endif %}{% if t.area %} pl-s-{{ t.area }}{% endif %}" data-slot="{{ t.slot }}">
+  <span class="pl-doll-label">{{ t.label }}</span>
+  {% if t.card %}<span class="item-tip pl-doll-tip" tabindex="0" aria-describedby="tip-{{ t.uid }}">{{ doll_face(t) }}{{ card_body(t.card, t.uid) }}</span>
+  {% else %}<span class="pl-doll-tip">{{ doll_face(t) }}</span>{% endif %}
+  {% if t.steps or t.ideas %}<span class="pl-doll-marks">
+    {% for n in t.steps %}<span class="pl-slot-badge">step {{ n }}</span>{% endfor %}
+    {% for i in t.ideas[:2] %}<a class="pl-idea" href="?tab=best#sug-{{ i.id }}" title="{{ i.title }}"><span aria-hidden="true">&#9650;</span> idea<span class="visually-hidden">: {{ i.title }}</span></a>{% endfor %}
+  </span>{% endif %}
+</li>
+{% else %}
+<li class="pl-doll-empty{% if t.area %} pl-s-{{ t.area }}{% endif %}" data-slot="{{ t.slot }}"><span class="pl-doll-label">{{ t.label }}</span><span class="muted">empty</span></li>
+{% endif %}
+{%- endmacro %}
+
+{% macro doll_face(t) -%}
+<span class="pl-doll-face">
+  <span class="pl-doll-pic">{% if t.icon %}<img class="pl-doll-img" src="{{ t.icon }}" alt="" width="64" height="64" loading="lazy" decoding="async">{% else %}<span class="pl-doll-ph" aria-hidden="true">{{ t.slot[:1] }}</span>{% endif %}</span>
+  <span class="pl-doll-text"><span class="pl-doll-name pl-name-{{ t.rarity }}">{{ t.name }}</span>{% if t.base %}<span class="pl-doll-base">{{ t.base }}</span>{% endif %}</span>
+</span>
+{%- endmacro %}
+
+{#- Whole paper doll. `doll` is planner_visuals.paper_doll(...). -#}
+{% macro paper_doll(doll) -%}
+<ul class="pl-doll" aria-label="Equipped items">
+  {% for t in doll.main %}{{ doll_tile(t) }}{% endfor %}
+</ul>
+{% for row in doll.rows %}
+<h3 class="pl-doll-rowhead">{{ row.label }}</h3>
+<ul class="pl-doll-row" aria-label="{{ row.label }}">
+  {% for t in row.tiles %}{{ doll_tile(t) }}{% endfor %}
+</ul>
+{% endfor %}
+{%- endmacro %}
+
+{#- One side of the now/after pair: card head + sections with marked lines. -#}
+{% macro diff_card(v, uid, title) -%}
+<div class="pl-diffcard">
+  <h4 class="pl-diff-title">{{ title }}</h4>
+  {% if v %}
+  {% set c = v.card %}
+  <div class="item-card pl-dcard rarity-{{ c.rarity }}" id="tip-{{ uid }}">
+    <span class="ic-head">{{ icon(c, "pl-icon pl-icon-sm") }}<span class="ic-name">{{ c.name }}</span>{% if c.base_type and c.base_type != c.name %}<span class="ic-base">{{ c.base_type }}</span>{% endif %}</span>
+    {% for sec in v.sections %}
+    <span class="ic-block ic-{{ sec.key }}"><span class="visually-hidden">{{ sec.title }}</span>
+      {% for ln in sec.lines %}<span class="ic-mod pl-line pl-line-{{ ln.state }}">{% if ln.mark %}<span class="pl-mark" aria-hidden="true">{{ ln.mark }}</span> {% endif %}{{ ln.text }}{% if ln.word %}<span class="visually-hidden"> ({{ ln.word }})</span>{% endif %}</span>{% endfor %}
+    </span>
+    {% endfor %}
+  </div>
+  {% else %}
+  <p class="pl-dempty muted">Empty slot</p>
+  {% endif %}
+</div>
+{%- endmacro %}
+
+{% macro diff_pair(pair, uid) -%}
+<div class="pl-diff" role="group" aria-label="Item before and after">
+  {{ diff_card(pair.now, uid ~ "-now", "Now") }}
+  <span class="pl-diff-arrow" aria-hidden="true">&rarr;</span>
+  {{ diff_card(pair.after, uid ~ "-after", "After") }}
+</div>
+<ul class="pl-diff-legend" aria-label="Legend">
+  <li><span class="pl-mark pl-line-add" aria-hidden="true">+</span> added</li>
+  <li><span class="pl-mark pl-line-rem" aria-hidden="true">&minus;</span> removed</li>
+  <li><span class="pl-mark pl-line-chg" aria-hidden="true">&uarr;&darr;</span> value changed</li>
+</ul>
+{%- endmacro %}

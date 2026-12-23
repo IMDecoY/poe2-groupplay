@@ -6,6 +6,10 @@
  * <path>s (one per kind/state), so a pan or zoom only changes one transform attribute. Hit testing for
  * the hover/tap card uses a spatial grid instead of per-node DOM elements.
  *
+ * Optional change view (planner): data-added="1,2" data-removed="3" data-focus="1,2,3" draws the added
+ * nodes (incl. the path PoB takes) green with a "+", the removed ones red with a "−", and zooms to them.
+ * Quest-reward passives (7th element {q:true}) are drawn as purple hexagon rings: free, never connected.
+ *
  * Ascendancies sit on a ring far outside the main tree. In "fit" mode the build's own ascendancy is shown
  * as an inset next to the allocated passives; "full tree" shows it at its real position.
  */
@@ -82,6 +86,26 @@
     return circle(x, y, r);
   }
 
+  function questShape(x, y) {
+    var r = RADIUS[1] * 1.3;
+    return hexagon(x, y, r) + hexagon(x, y, r * 0.55);
+  }
+
+  function isQuest(n) {
+    return !!(n[7] && n[7].q);
+  }
+
+  // drawn radius of a node (quest rewards are bigger hexagon rings)
+  function nodeRadius(n) {
+    return isQuest(n) ? RADIUS[1] * 1.3 : RADIUS[n[3]];
+  }
+
+  function idSet(text) {
+    var out = {};
+    (text || "").split(",").forEach(function (t) { t = t.trim(); if (t) out[t] = true; });
+    return out;
+  }
+
   function edgePath(a, b, r) {
     var d = "M" + a[1] + " " + a[2];
     if (r) d += "A" + Math.abs(r) + " " + Math.abs(r) + " 0 0 " + (r > 0 ? 1 : 0) + " " + b[1] + " " + b[2];
@@ -96,8 +120,12 @@
     this.alloc = {};
     var ids = (host.getAttribute("data-nodes") || "").split(",");
     for (var i = 0; i < ids.length; i++) if (ids[i].trim()) this.alloc[ids[i].trim()] = true;
+    this.added = idSet(host.getAttribute("data-added"));
+    this.removed = idSet(host.getAttribute("data-removed"));
+    this.focusIds = idSet(host.getAttribute("data-focus"));
+    this.hasChanges = Object.keys(this.added).length + Object.keys(this.removed).length > 0;
     this.view = { k: 1, tx: 0, ty: 0 };
-    this.mode = "fit";
+    this.mode = this.hasChanges ? "focus" : "fit";
     this.touched = false;
     this.offsets = []; // per shown ascendancy: {idx, dx, dy}
     this.build();
@@ -112,7 +140,9 @@
     host.parentNode.insertBefore(wrap, host);
     this.wrap = wrap;
     var bar = html("div", "pt-bar", null, wrap);
-    [["fit", "Fit", "Fit to the allocated passives"], ["in", "+", "Zoom in"], ["out", "−", "Zoom out"], ["full", "Full tree", "Show the whole tree"]].forEach(function (b) {
+    var buttons = [["fit", "Fit", "Fit to the allocated passives"], ["in", "+", "Zoom in"], ["out", "−", "Zoom out"], ["full", "Full tree", "Show the whole tree"]];
+    if (this.hasChanges) buttons.unshift(["focus", "Changes", "Zoom to the changed passives"]);
+    buttons.forEach(function (b) {
       var btn = html("button", "pt-btn", b[1], bar);
       btn.type = "button";
       btn.setAttribute("aria-label", b[2]);
@@ -132,13 +162,16 @@
     data.ascs.forEach(function (a, idx) { if (a.name === own) shown[idx] = true; });
     var nAlloc = 0;
     data.nodes.forEach(function (n) {
-      if (self.alloc[n[0]]) {
-        nAlloc++;
+      if (self.alloc[n[0]] || self.added[n[0]]) {
+        if (self.alloc[n[0]]) nAlloc++;
         if (n[6] >= 0) shown[n[6]] = true;
       }
     });
     this.shown = shown;
     this.count.textContent = nAlloc + " allocated";
+    if (this.hasChanges) {
+      this.count.textContent += " · + " + Object.keys(this.added).length + " / − " + Object.keys(this.removed).length;
+    }
 
     // svg
     var svg = el("svg", { "class": "pt-svg", focusable: "false", "aria-hidden": "true" });
@@ -159,11 +192,11 @@
     this.minK = this.fitAll * 0.7;
     this.maxK = 1.2;
     this.layoutFit();
-    this.fit();
+    if (this.hasChanges) this.focus(); else this.fit();
     if (window.ResizeObserver) {
       var ro = new ResizeObserver(function () {
         if (!host.isConnected) { ro.disconnect(); return; }  // swapped out by htmx
-        if (!self.touched) self.command(self.mode === "full" ? "full" : "fit");
+        if (!self.touched) self.command(self.mode);
       });
       ro.observe(host);
     }
@@ -174,21 +207,36 @@
     var self = this;
     var dimNodes = ["", "", "", "", "", ""];
     var allocNodes = ["", "", "", "", "", ""];
+    var addNodes = "";
+    var remNodes = "";
+    var dimQuest = "";
+    var allocQuest = "";
     var dimEdges = "";
     var allocEdges = "";
+    var addEdges = "";
+    var remEdges = "";
     this.nodes.forEach(function (n) {
       var isAsc = n[6] >= 0;
       if (isAsc !== asc || (filter && !filter(n))) return;
-      var d = shape(n[3], n[1], n[2]);
-      if (self.alloc[n[0]]) allocNodes[n[3]] += d;
-      else dimNodes[n[3]] += d;
+      var id = n[0];
+      if (self.added[id]) addNodes += shape(n[3], n[1], n[2]);
+      else if (self.removed[id]) remNodes += shape(n[3], n[1], n[2]);
+      else if (isQuest(n)) {
+        if (self.alloc[id]) allocQuest += questShape(n[1], n[2]);
+        else dimQuest += questShape(n[1], n[2]);
+      } else if (self.alloc[id]) allocNodes[n[3]] += shape(n[3], n[1], n[2]);
+      else dimNodes[n[3]] += shape(n[3], n[1], n[2]);
     });
     this.data.edges.forEach(function (e) {
       var a = self.byId[e[0]];
       var b = self.byId[e[1]];
       if (!a || !b || (a[6] >= 0) !== asc || (filter && !filter(a))) return;
       var d = edgePath(a, b, e[2]);
-      if (self.alloc[e[0]] && self.alloc[e[1]]) allocEdges += d;
+      var onA = self.alloc[e[0]] || self.added[e[0]];
+      var onB = self.alloc[e[1]] || self.added[e[1]];
+      if ((self.removed[e[0]] || self.removed[e[1]]) && self.alloc[e[0]] && self.alloc[e[1]]) remEdges += d;
+      else if ((self.added[e[0]] || self.added[e[1]]) && onA && onB && !self.removed[e[0]] && !self.removed[e[1]]) addEdges += d;
+      else if (self.alloc[e[0]] && self.alloc[e[1]]) allocEdges += d;
       else dimEdges += d;
     });
     var pre = asc ? "pt-asc " : "";
@@ -196,10 +244,33 @@
     for (var t = 0; t < 6; t++) {
       if (dimNodes[t]) el("path", { "class": pre + "pt-node pt-t" + t, "fill-rule": "evenodd", d: dimNodes[t] }, g);
     }
+    if (dimQuest) el("path", { "class": pre + "pt-node pt-quest", "fill-rule": "evenodd", d: dimQuest }, g);
     if (allocEdges) el("path", { "class": pre + "pt-edge pt-on", d: allocEdges }, g);
     for (t = 0; t < 6; t++) {
       if (allocNodes[t]) el("path", { "class": pre + "pt-node pt-on pt-t" + t, "fill-rule": "evenodd", d: allocNodes[t] }, g);
     }
+    if (allocQuest) el("path", { "class": pre + "pt-node pt-quest pt-on", "fill-rule": "evenodd", d: allocQuest }, g);
+    if (remEdges) el("path", { "class": pre + "pt-edge pt-rem", d: remEdges }, g);
+    if (addEdges) el("path", { "class": pre + "pt-edge pt-add", d: addEdges }, g);
+    if (remNodes) el("path", { "class": pre + "pt-node pt-rem", "fill-rule": "evenodd", d: remNodes }, g);
+    if (addNodes) el("path", { "class": pre + "pt-node pt-add", "fill-rule": "evenodd", d: addNodes }, g);
+    this.drawMarks(g, asc, filter);
+  };
+
+  // A ring and a "+" / "−" glyph on every changed main-tree node: colour is not the only signal.
+  // Drawn inside the main tree group or an ascendancy group, so inset placement moves them along.
+  Viewer.prototype.drawMarks = function (parent, asc, filter) {
+    if (!this.hasChanges) return;
+    var self = this;
+    var g = el("g", { "class": "pt-marks" }, parent);
+    this.nodes.forEach(function (n) {
+      var kind = self.added[n[0]] ? "add" : self.removed[n[0]] ? "rem" : "";
+      if (!kind || (n[6] >= 0) !== asc || (filter && !filter(n))) return;
+      var r = RADIUS[n[3]];
+      el("circle", { "class": "pt-mark pt-mark-" + kind, cx: n[1], cy: n[2], r: r * 2.3 }, g);
+      var glyph = el("text", { "class": "pt-glyph pt-glyph-" + kind, x: n[1] + r * 2.6, y: n[2] - r * 1.6 }, g);
+      glyph.textContent = kind === "add" ? "+" : "−";
+    });
   };
 
   // One <g> per shown ascendancy so each can be moved as a unit (inset placement).
@@ -227,7 +298,7 @@
     var any = false;
     for (var i = 0; i < this.nodes.length; i++) {
       var n = this.nodes[i];
-      if (n[6] >= 0 || !(this.alloc[n[0]] || n[0] === start)) continue;
+      if (n[6] >= 0 || !(this.alloc[n[0]] || this.added[n[0]] || n[0] === start)) continue;
       any = true;
       if (n[1] < minx) minx = n[1];
       if (n[1] > maxx) maxx = n[1];
@@ -310,6 +381,31 @@
     this.showBox(this.fitBox, true);
   };
 
+  // Zoom to the changed passives (a minimum span keeps some surrounding tree visible).
+  Viewer.prototype.focus = function () {
+    this.mode = "focus";
+    this.layoutFit();
+    var ids = Object.keys(this.focusIds).length ? this.focusIds : {};
+    if (!Object.keys(ids).length) {
+      for (var a in this.added) ids[a] = true;
+      for (var r in this.removed) ids[r] = true;
+    }
+    var minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
+    for (var i = 0; i < this.nodes.length; i++) {
+      var n = this.nodes[i];
+      if (n[6] >= 0 || !ids[n[0]]) continue;
+      minx = Math.min(minx, n[1]); maxx = Math.max(maxx, n[1]);
+      miny = Math.min(miny, n[2]); maxy = Math.max(maxy, n[2]);
+    }
+    if (minx === Infinity) { this.fit(); return; }
+    var pad = 450;
+    var w = Math.max(maxx - minx + 2 * pad, 2600);
+    var h = Math.max(maxy - miny + 2 * pad, 1800);
+    var cx = (minx + maxx) / 2;
+    var cy = (miny + maxy) / 2;
+    this.showBox([cx - w / 2, cy - h / 2, cx + w / 2, cy + h / 2], true);
+  };
+
   Viewer.prototype.full = function () {
     this.mode = "full";
     var box = this.data.bounds.slice();
@@ -321,7 +417,8 @@
 
   Viewer.prototype.command = function (name) {
     this.hideCard();
-    if (name === "fit") { this.touched = false; this.fit(); }
+    if (name === "focus" && this.hasChanges) { this.touched = false; this.focus(); }
+    else if (name === "fit" || name === "focus") { this.touched = false; this.fit(); }
     else if (name === "full") { this.touched = false; this.full(); }
     else {
       var s = this.size();
@@ -382,7 +479,7 @@
         for (var q = 0; q < list.length; q++) {
           var n = list[q];
           var d = Math.hypot(n[1] + ox - x, n[2] + oy - y);
-          var r = Math.max(RADIUS[n[3]] * 1.6, reach);
+          var r = Math.max(nodeRadius(n) * 1.6, reach);
           if (d <= r && d < best.d) { best.d = d; best.n = n; best.ox = ox; best.oy = oy; }
         }
       }
@@ -412,11 +509,19 @@
       var block = html("div", "ic-block", null, card);
       n[5].forEach(function (line) { html("span", "ic-mod", line, block); });
     }
-    if (this.alloc[n[0]]) html("div", "pt-badge", "allocated", card);
+    if (isQuest(n)) html("div", "pt-badge pt-badge-quest", "quest reward: free, no point spent", card);
+    if (n[7] && n[7].options && n[7].options.length) {
+      var opts = html("div", "ic-block", null, card);
+      html("span", "ic-note", "Choose one:", opts);
+      n[7].options.forEach(function (o) { html("span", "ic-mod", o.name + (o.stats && o.stats.length ? ": " + o.stats.join("; ") : ""), opts); });
+    }
+    if (this.added[n[0]]) html("div", "pt-badge pt-badge-add", "+ will be allocated", card);
+    else if (this.removed[n[0]]) html("div", "pt-badge pt-badge-rem", "− will be removed", card);
+    else if (this.alloc[n[0]]) html("div", "pt-badge", "allocated", card);
     card.classList.add("show");
     this.hoverRing.setAttribute("cx", n[1] + hit.ox);
     this.hoverRing.setAttribute("cy", n[2] + hit.oy);
-    this.hoverRing.setAttribute("r", RADIUS[n[3]] * 1.9);
+    this.hoverRing.setAttribute("r", nodeRadius(n) * 1.9);
     this.hoverRing.removeAttribute("display");
     this.cardNode = n[0];
     if (window.matchMedia && window.matchMedia("(max-width: 600px)").matches) {

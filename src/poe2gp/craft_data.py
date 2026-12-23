@@ -17,7 +17,10 @@ Seed layout (``poe2gp craft-data refresh`` writes it, compact separators):
   essences     {currency name: {tier, applies_to, removes_random,
                effects: [{item_class, text, side, req_level}]}}
   alloys       same shape as ``essences`` (tier "other", applies_to rare)
-  currencies   {name: description verbatim, markup kept}
+  currencies   {name: description verbatim, markup kept} — every currency, omen,
+               essence, bone, Forgemark material and Bloodvial
+  desecrated   {spawn tag: [{id, side, classes (weight-1 spawn tags)}]} — mods with
+               domain "desecrated" (prefix/suffix) grouped by DESECRATED_TAGS
 
 poe2db class labels are mapped to RePoE item classes via POE2DB_CLASS_TO_REPOE
 (unknown labels are kept as-is). ``applies_to``/``removes_random`` come from the
@@ -121,12 +124,42 @@ POE2DB_CLASS_TO_REPOE: dict[str, tuple[str, ...]] = {
 
 ESSENCE_RE = re.compile(r"^(Lesser |Greater |Perfect )?Essence of ")
 ESSENCE_TIER = {"Lesser ": "lesser", "Greater ": "greater", "Perfect ": "perfect"}
-BONE_SUFFIXES = ("Jawbone", "Rib", "Collarbone")
+BONE_SUFFIXES = ("Jawbone", "Rib", "Collarbone", "Cranium")
+# Forgemark materials by EXACT name (a suffix test also caught the plain "Gold" currency),
+# Upgrading Forgemark (Sanguar Resin/Thread/Oil) and Bloodvials by prefix: kept in
+# ``currencies`` so the rules registry can quote their game text.
+FORGEMARK_MATERIALS = frozenset(
+    {
+        "Crimson Iron",
+        "Scarlet Hide",
+        "Vermilion Gold",
+        "Raw Bloodstone",
+        "Sanguine Iron",
+        "Incurable Hide",
+        "Auric Gold",
+        "Sovereign Iron",
+        "Undying Hide",
+        "Eternal Gold",
+    }
+)
+FORGEMARK_PREFIXES = ("Sanguar ", "Bloodvial of ")
+# Currencies the planner does not model but must list as "not modelled": catalysts (quality
+# that a Catalysing Exaltation omen would bias), the resistance fluxes and the Orbs of
+# Sacrifice. "Thaumaturgic Flux (Level N)" upgrades gems, so it is not matched.
+OTHER_CRAFT_SUFFIXES = (" Catalyst", " Flux", " Orb of Sacrifice")
+# RePoE spawn tags of the four league desecration pools (domain "desecrated" mods).
+DESECRATED_TAGS = ("ulaman_mod", "amanamu_mod", "kurgal_mod", "breach_desecration")
 ORB_NAMES = frozenset(
     {
         "Orb of Transmutation",
+        "Greater Orb of Transmutation",
+        "Perfect Orb of Transmutation",
         "Orb of Augmentation",
+        "Greater Orb of Augmentation",
+        "Perfect Orb of Augmentation",
         "Regal Orb",
+        "Greater Regal Orb",
+        "Perfect Regal Orb",
         "Exalted Orb",
         "Greater Exalted Orb",
         "Perfect Exalted Orb",
@@ -266,7 +299,13 @@ def _mod_entry(mid: str, m: dict, scope_tags: set[str]) -> dict | None:
     if not essence:
         if m.get("domain") not in ("item", "desecrated"):
             return None
-        if not any(weight and weight > 0 and tag in scope_tags for tag, weight in spawn):
+        scoped = any(weight and weight > 0 and tag in scope_tags for tag, weight in spawn)
+        # desecrated league mods are kept even when no in-scope base tag matches
+        # (e.g. breach_desecration): the pool index refers to them by id.
+        league = m.get("domain") == "desecrated" and any(
+            weight and weight > 0 and tag in DESECRATED_TAGS for tag, weight in spawn
+        )
+        if not (scoped or league):
             return None
     return {
         "name": m.get("name") or "",
@@ -295,6 +334,9 @@ def _currency_entries(base_items: dict[str, dict]) -> dict[str, str]:
             continue
         elif not (
             name.endswith(BONE_SUFFIXES)
+            or name in FORGEMARK_MATERIALS
+            or name.startswith(FORGEMARK_PREFIXES)
+            or name.endswith(OTHER_CRAFT_SUFFIXES)
             or ESSENCE_RE.match(name)
             or name.endswith(" Alloy")
             or name in ORB_NAMES
@@ -302,6 +344,37 @@ def _currency_entries(base_items: dict[str, dict]) -> dict[str, str]:
             continue
         out[name] = desc
     return out
+
+
+def _desecrated_pool_rows(mid: str, m: dict) -> tuple[dict, list[str]] | None:
+    """One desecrated prefix/suffix mod as a pool row ``{id, side, classes}`` plus the
+    league tags it belongs to. ``classes`` = the weight-1 spawn tags other than the
+    league tags: item-class eligibility read straight from spawn_weights (0/1)."""
+    gen = m.get("generation_type")
+    if gen not in ("prefix", "suffix"):
+        return None
+    spawn = [(e.get("tag"), e.get("weight") or 0) for e in m.get("spawn_weights") or []]
+    tags = sorted({t for t, w in spawn if w > 0 and t in DESECRATED_TAGS})
+    if not tags:
+        return None
+    classes = sorted(t for t, w in spawn if w > 0 and t not in DESECRATED_TAGS)
+    return {"id": mid, "side": gen, "classes": classes}, tags
+
+
+def _desecrated_pools(mods: dict[str, dict]) -> dict[str, list[dict]]:
+    """Desecrated mods grouped by league spawn tag (RePoE ``domain`` "desecrated");
+    one mod can sit under several tags, unique-generation mods are skipped."""
+    pools: dict[str, list[dict]] = {tag: [] for tag in DESECRATED_TAGS}
+    for mid, m in sorted(mods.items()):
+        if not isinstance(m, dict) or m.get("domain") != "desecrated":
+            continue
+        parsed = _desecrated_pool_rows(mid, m)
+        if parsed is None:
+            continue
+        row, tags = parsed
+        for tag in tags:
+            pools[tag].append(row)
+    return pools
 
 
 def build_craft_data(
@@ -358,6 +431,7 @@ def build_craft_data(
         "essences": essences,
         "alloys": alloys,
         "currencies": _currency_entries(base_items),
+        "desecrated": _desecrated_pools(mods),
     }
 
 
@@ -539,6 +613,7 @@ class CraftData:
     spawns: dict[str, tuple[tuple[str, int], ...]] = field(default_factory=dict)  # mod id -> spawn
     essences: tuple[EssenceEffect, ...] = ()  # essences + alloys flattened
     currencies: dict[str, str] = field(default_factory=dict)
+    desecrated: dict[str, tuple[Mod, ...]] = field(default_factory=dict)  # spawn tag -> mods
 
     @property
     def empty(self) -> bool:
@@ -720,6 +795,15 @@ def _load_cached(path_str: str, _version: tuple[int, int]) -> CraftData:
         for k, v in (data.get("currencies") or {}).items()
         if isinstance(v, (str, int, float))
     }
+    desecrated: dict[str, tuple[Mod, ...]] = {}
+    for tag, rows in (data.get("desecrated") or {}).items():
+        if not isinstance(rows, list):
+            continue
+        desecrated[str(tag)] = tuple(
+            mods[str(row["id"])]
+            for row in rows
+            if isinstance(row, dict) and str(row.get("id")) in mods
+        )
     return CraftData(
         version=str(data.get("version") or ""),
         base_index=bases,
@@ -727,6 +811,7 @@ def _load_cached(path_str: str, _version: tuple[int, int]) -> CraftData:
         spawns=spawns,
         essences=tuple(effects),
         currencies=currencies,
+        desecrated=desecrated,
     )
 
 

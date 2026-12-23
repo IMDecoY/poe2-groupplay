@@ -600,6 +600,9 @@ def test_tree_info(engine: PobEngine) -> None:
     flame = [n for n in info["allocated"] if n["name"] == "The Flame Core"]
     assert len(flame) == 1 and flame[0]["stats"] == ["+10% to Fire Resistance"]
     assert flame[0]["depends"] == 1 and flame[0]["type"] == "Normal"
+    assert flame[0].get("free") is True  # quest reward (soul core item), not a passive point
+    tattoos = [n for n in info["allocated"] if "Tattoo" in n["name"]]
+    assert tattoos and all(n.get("free") is True for n in tattoos)  # quest rewards
     assert [n["id"] for n in info["allocated"]] == sorted(n["id"] for n in info["allocated"])
     cands = info["candidates"]
     assert cands and all(c["path_length"] <= 6 and c["path"] for c in cands)
@@ -1055,3 +1058,112 @@ def test_trade_rows_are_matched_by_listing_not_by_position(engine: PobEngine) ->
     dup = [copy.deepcopy(r) for r in TRADE_FETCH["result"][:2]]
     dup[0]["id"] = dup[1]["id"] = "same"
     assert engine.item_texts_from_trade(dup) == texts[:2]
+
+
+# --- conditions and config options (spec planner-visuals V-9 / V-10) ------------------------
+
+
+def _idol_swap(engine: PobEngine) -> list[Swap]:
+    """The Sacred Flame sceptre with the Idol of Ralakesh in its socket."""
+    item = engine.item_texts(XML)["Weapon 1"]
+    text = variants.with_rune(item.text, 0, "Idol of Ralakesh", known=engine.rune_names())
+    return [Swap("Weapon 1", text)]
+
+
+@needs_pob
+def test_conditional_lines_lists_the_idol_companion_line(engine: PobEngine) -> None:
+    rows = engine.conditional_lines(XML, _idol_swap(engine))
+    assert list(rows) == ["Weapon 1"]
+    companion = [r for r in rows["Weapon 1"] if "Companion is in your Presence" in r["line"]]
+    assert len(companion) == 1
+    assert companion[0]["config_var"] == "companionInPresence"
+    assert companion[0]["conditions"][0]["var"] == "CompanionInPresence"
+    assert companion[0]["conditions"][0]["type"] == "Condition"
+    # a condition no config option sets has no config_var
+    enemy = [r for r in rows["Weapon 1"] if "Lowest Resistance" in r["line"]]
+    assert enemy and "config_var" not in enemy[0]
+    # without swaps every equipped slot is looked at; the worn sceptre has no companion line
+    assert not any(
+        "Companion" in r["line"] for rs in engine.conditional_lines(XML).values() for r in rs
+    )
+
+
+@needs_pob
+def test_evaluate_reports_the_conditional_lines_of_swapped_items(engine: PobEngine) -> None:
+    result = engine.evaluate(XML, _idol_swap(engine))
+    assert any(
+        c["slot"] == "Weapon 1" and c.get("config_var") == "companionInPresence"
+        for c in result.conditions
+    )
+    assert engine.evaluate(XML).conditions == []
+
+
+@needs_pob
+def test_config_override_drops_the_idol_gain(engine: PobEngine, baseline: EvalResult) -> None:
+    swaps = _idol_swap(engine)
+    on = engine.evaluate(XML, swaps)
+    off = engine.evaluate(XML, swaps, config_overrides={"companionInPresence": False})
+    assert on.stats["TotalEHP"] > baseline.stats["TotalEHP"] * 1.1  # +16% with the wolves
+    assert off.stats["TotalEHP"] == pytest.approx(baseline.stats["TotalEHP"], rel=1e-6)
+    assert off.stats["Armour"] < on.stats["Armour"]
+    # the override is a real config input: the base without the idol is unchanged (no other
+    # companion line in this build)
+    plain = engine.evaluate(XML, config_overrides={"companionInPresence": False})
+    assert plain.stats["TotalEHP"] == pytest.approx(baseline.stats["TotalEHP"], rel=1e-6)
+    # export_buffs accepts the same override
+    assert engine.export_buffs(XML, config_overrides={"companionInPresence": False})
+
+
+@needs_pob
+def test_config_overrides_are_validated(engine: PobEngine) -> None:
+    for bad in (
+        {"noSuchOption": True},
+        {"companionInPresence": 3},  # a check box takes a boolean
+        {"enemyLevel": True},  # a number option takes a number
+        {"bad name": True},
+        {"companionInPresence": "yes"},
+    ):
+        with pytest.raises(EngineInputError):
+            engine.evaluate(XML, config_overrides=bad)  # type: ignore[arg-type]
+    out = engine.evaluate(XML, config_overrides={"enemyLevel": 70})  # numbers work
+    assert out.stats["TotalEHP"] is not None
+
+
+@needs_pob
+def test_default_on_config(engine: PobEngine) -> None:
+    rows = {r["var"]: r for r in engine.default_on_config(XML)}
+    assert len(rows) == 14
+    assert rows["companionInPresence"] == {
+        "var": "companionInPresence",
+        "label": "Is a Companion in your Presence?",
+        "explicit": False,
+        "value": True,
+    }
+    # an export that names the option sets it explicitly (PoB writes inputs that differ)
+    explicit = XML.replace(
+        '<ConfigSet id="1" title="Default">',
+        '<ConfigSet id="1" title="Default"><Input name="companionInPresence" boolean="false"/>',
+    )
+    got = {r["var"]: r for r in engine.default_on_config(explicit)}["companionInPresence"]
+    assert got["explicit"] is True and got["value"] is False
+    # and evaluating it keeps that choice
+    assert engine.evaluate(explicit).stats["TotalEHP"] is not None
+
+
+@needs_pob
+def test_condition_sources_names_the_granting_item(engine: PobEngine) -> None:
+    rows = engine.condition_sources(XML)["companionInPresence"]
+    assert rows == [
+        {"skill": "Werewolf Pack", "item": "Alpha's Howl, Plumed Cap", "slot": "Helmet"}
+    ]
+
+
+def test_config_inputs_are_written_as_inputs() -> None:
+    out = xmlswap.prepare(XML, config_overrides={"companionInPresence": False, "enemyLevel": 70})[0]
+    inputs = xmlswap.config_inputs(out)
+    assert inputs["companionInPresence"] is False and inputs["enemyLevel"] == 70.0
+    assert xmlswap.config_inputs(XML) == {}  # the fixture sets nothing explicitly
+    # an existing input is replaced, not doubled
+    twice = xmlswap.prepare(out, config_overrides={"companionInPresence": True})[0]
+    assert twice.count('name="companionInPresence"') == 1
+    assert xmlswap.config_inputs(twice)["companionInPresence"] is True

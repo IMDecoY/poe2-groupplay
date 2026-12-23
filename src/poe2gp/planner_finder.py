@@ -42,6 +42,7 @@ from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
 from . import db, planner, planner_market, planner_patch
+from . import planner_conditions as conds
 from . import planner_costs as costs
 from . import planner_value as pv
 from .planner_options import LEVERS, Option, Variant
@@ -79,6 +80,8 @@ STALE_HEARTBEAT_S = 30 * 60  # a RUNNING run without heartbeat this long has die
 MAX_ACTIVE_RUNS = 2
 QUEUED_MAX_WAIT_S = 2 * 60 * 60  # a run that waited this long for a slot is failed
 ENGINE_ERRORS_MAX = 25
+NEEDS_EVALS = 90  # extra evaluations for the condition on/off values of the stored options
+NEEDS_SECONDS = 90.0
 PRICED_UNIQUE_ROLLS = 4  # trade searches spent on roll prices (the run has 20 in total)
 
 # per-lever caps on engine calls, so one lever cannot starve the others
@@ -110,6 +113,12 @@ _RES_WORDS = {
 
 class BudgetReached(Exception):
     """The run used up its evaluations or its time."""
+
+
+def _cfg_kwargs(cfg: dict[str, bool]) -> dict[str, Any]:
+    """``config_overrides`` for the engine call; nothing when empty (a fake engine and an
+    unconfigured run share one call shape)."""
+    return {"config_overrides": cfg} if cfg else {}
 
 
 # --------------------------------------------------------------------------- environment
@@ -829,6 +838,9 @@ class Context:
     carry_xml: str | None = None
     base_buffs: str | None = None
     base_dps_without: float | None = None
+    # the config every evaluation uses (default-ON options forced off, V-10) and what that did
+    config: conds.ConfigPlan = field(default_factory=conds.ConfigPlan)
+    assumed_off: list[dict[str, Any]] = field(default_factory=list)
 
 
 def _gear_slots(items: dict[str, EquippedItem]) -> list[str]:
@@ -845,7 +857,14 @@ def _gear_slots(items: dict[str, EquippedItem]) -> list[str]:
 class Runner:
     """One run: budgets, scoring, collection, progress. The market module calls into it."""
 
-    def __init__(self, conn: sqlite3.Connection, run_id: int, ctx: Context, env: FinderEnv) -> None:
+    def __init__(
+        self,
+        conn: sqlite3.Connection,
+        run_id: int,
+        ctx: Context,
+        env: FinderEnv,
+        started: float | None = None,
+    ) -> None:
         self.conn = conn
         self.run_id = run_id
         self.ctx = ctx
@@ -860,8 +879,11 @@ class Runner:
         self.lever_evals: dict[str, int] = {}
         self.lever = ""
         self.engine_errors = 0
-        self._started = env.clock()
+        # the setup before the first lever (base evaluations, config listing) counts as run time
+        self._started = env.clock() if started is None else started
         self._last_beat = 0.0
+        # bases under other configs (condition on/off values): config key -> (stats, measure, buffs)
+        self._bases: dict[tuple, tuple[dict[str, float | None], pv.Measure, str | None]] = {}
 
     # budget ---------------------------------------------------------------------------
 
@@ -911,11 +933,15 @@ class Runner:
 
     # scoring --------------------------------------------------------------------------
 
-    def _evaluate(self, variant: Variant) -> EvalResult | None:
+    def _evaluate(self, variant: Variant, cfg: dict[str, bool] | None = None) -> EvalResult | None:
         self.spend(1)
         try:
             return self.engine.evaluate(
-                self.ctx.xml, variant.swaps, variant.custom_mods, tree=variant.tree
+                self.ctx.xml,
+                variant.swaps,
+                variant.custom_mods,
+                tree=variant.tree,
+                **_cfg_kwargs(self.ctx.config.overrides if cfg is None else cfg),
             )
         except EngineUnavailable:
             raise
@@ -929,33 +955,99 @@ class Runner:
                 raise
             return None
 
-    def _dps(self, variant: Variant, stats: dict[str, float | None]) -> float | None:
+    def _dps(
+        self,
+        variant: Variant,
+        stats: dict[str, float | None],
+        cfg: dict[str, bool],
+        base: pv.Measure,
+        base_buffs: str | None,
+    ) -> float | None:
         ctx = self.ctx
         if ctx.carry_xml is None:
             own = stats.get("DamageDPS")
             return float(own) if isinstance(own, int | float) and own > 0 else None
         self.spend(1)
         buffs = self.engine.export_buffs(
-            ctx.xml, variant.swaps, variant.custom_mods, tree=variant.tree
+            ctx.xml, variant.swaps, variant.custom_mods, tree=variant.tree, **_cfg_kwargs(cfg)
         )
-        if buffs == ctx.base_buffs:
-            return ctx.base.dps  # defence-only change: the carry gets the same buffs
+        if buffs == base_buffs:
+            return base.dps  # defence-only change: the carry gets the same buffs
         self.spend(1)
         out = self.engine.evaluate(ctx.carry_xml, imported_buffs=buffs).stats.get("DamageDPS")
         return float(out) if isinstance(out, int | float) and out > 0 else None
 
-    def score(self, variant: Variant, cost: costs.Cost) -> Option | None:
-        """Evaluate a variant; None when it fails, breaks a hard rule or cannot be scored."""
+    def base_for(
+        self, cfg: dict[str, bool]
+    ) -> tuple[dict[str, float | None], pv.Measure, str | None]:
+        """The unchanged build under ``cfg``: (stats, measure, exported buffs). The run's own
+        config is the context's; others (a condition flipped) are evaluated once."""
         ctx = self.ctx
-        result = self._evaluate(variant)
+        if cfg == ctx.config.overrides:
+            return ctx.base_stats, ctx.base, ctx.base_buffs
+        key = tuple(sorted(cfg.items()))
+        if key not in self._bases:
+            self.spend(1)
+            result = self.engine.evaluate(ctx.xml, **_cfg_kwargs(cfg))
+            buffs: str | None = None
+            dps: float | None
+            if ctx.carry_xml is not None:
+                self.spend(2)
+                buffs = self.engine.export_buffs(ctx.xml, **_cfg_kwargs(cfg))
+                got = self.engine.evaluate(ctx.carry_xml, imported_buffs=buffs).stats
+                dps = got.get("DamageDPS")
+            else:
+                dps = result.stats.get("DamageDPS")
+            dps = float(dps) if isinstance(dps, int | float) and dps > 0 else None
+            self._bases[key] = (dict(result.stats), pv.measure(result.stats, dps), buffs)
+        return self._bases[key]
+
+    def score(self, variant: Variant, cost: costs.Cost) -> Option | None:
+        """Evaluate a variant; None when it fails, breaks a hard rule or cannot be scored.
+
+        Runs under the run's config (default-ON options assumed off, V-10). The config options
+        the variant's new lines depend on and the skills it takes away are noted on the variant
+        (``cond_vars``, ``loses``); ``attach_needs`` later measures them for stored options.
+        """
+        scored = self._score_with(variant, cost, self.ctx.config.overrides)
+        if scored is None:
+            return None
+        option, result = scored
+        ctx = self.ctx
+        variant.cond_vars = conds.new_condition_vars(result.conditions, ctx.config.base_lines)
+        variant.loses = conds.lost_sources(variant.swaps, ctx.config.sources)
+        return option
+
+    def _score_with(
+        self,
+        variant: Variant,
+        cost: costs.Cost,
+        cfg: dict[str, bool],
+        *,
+        record_drops: bool = True,
+    ) -> tuple[Option, EvalResult] | None:
+        """One scoring under ``cfg``. A re-scoring under a flipped option (``record_drops``
+        False) must not list the variant again in ``dropped``."""
+        ctx = self.ctx
+        base_stats, base, base_buffs = self.base_for(cfg)
+        result = self._evaluate(variant, cfg)
         if result is None:
             return None
-        found = pv.breaks(ctx.base_stats, result.stats, ctx.targets_norm)
+        if variant.tree is not None:
+            # keep PoB's actual path nodes (the lever only knows the target node) for the viewer
+            delta = result.info.get("tree_delta")
+            if isinstance(delta, dict):
+                variant.tree_delta = {
+                    "added": [int(i) for i in delta.get("added", [])],
+                    "removed": [int(i) for i in delta.get("removed", [])],
+                }
+        found = pv.breaks(base_stats, result.stats, ctx.targets_norm)
         if found:
-            self.dropped.append((variant.key, found))
+            if record_drops:
+                self.dropped.append((variant.key, found))
             return None
         try:
-            dps = self._dps(variant, result.stats)
+            dps = self._dps(variant, result.stats, cfg, base, base_buffs)
         except EngineUnavailable:
             raise
         except (EngineError, EngineInputError) as exc:
@@ -965,12 +1057,51 @@ class Runner:
                 raise
             return None
         new_measure = pv.measure(result.stats, dps)
-        if pv.damage_lost(ctx.base, new_measure):
-            self.dropped.append((variant.key, ["damage lost"]))
+        if pv.damage_lost(base, new_measure):
+            if record_drops:
+                self.dropped.append((variant.key, ["damage lost"]))
             return None
-        breakdown = pv.value(ctx.base, new_measure, ctx.base_stats, result.stats, ctx.targets_norm)
-        gaps = pv.gap_changes(ctx.base_stats, result.stats, ctx.targets_norm)
-        return Option(variant, dict(result.stats), breakdown, cost, gaps)
+        breakdown = pv.value(base, new_measure, base_stats, result.stats, ctx.targets_norm)
+        gaps = pv.gap_changes(base_stats, result.stats, ctx.targets_norm)
+        return Option(variant, dict(result.stats), breakdown, cost, gaps), result
+
+    def attach_needs(self, option: Option) -> None:
+        """Fill ``variant.needs`` (V-9): per condition the variant's new lines depend on, its
+        value with the option on and off. The run scored it under its config (so one of the two
+        values is already known); the other costs one more scoring under the flipped option.
+        Options whose flip changes nothing (PoB computes the condition itself) are not listed.
+        """
+        variant, ctx = option.variant, self.ctx
+        cfg = ctx.config
+        needs: list[dict[str, Any]] = []
+        for var in variant.cond_vars[: conds.MAX_NEEDS]:
+            on_now = cfg.state(var)
+            other: float | None = None
+            try:
+                flipped = self._score_with(
+                    variant, option.cost, {**cfg.overrides, var: not on_now}, record_drops=False
+                )
+                other = flipped[0].value_u if flipped is not None else None
+            except BudgetReached:
+                log.info("advisor: budget reached before the %s values of %s", var, variant.key)
+            except (EngineError, EngineInputError):
+                log.warning("advisor: condition scoring failed for %s", variant.key, exc_info=True)
+            if other is not None and abs(other - option.value_u) < conds.MIN_NEED_DIFF:
+                continue
+            # an option the player ticked in PoB is their own assumption: like a confirmed one
+            origin = cfg.origin(var)
+            needs.append(
+                {
+                    "config_var": var,
+                    "text": conds.plain_text(var, cfg.labels),
+                    "source": conds.need_source(conds.source_text(var, cfg.sources), origin),
+                    "value_on": option.value_u if on_now else other,
+                    "value_off": other if on_now else option.value_u,
+                    "confirmed": bool(origin),
+                    "origin": origin,  # "plan" | "pob" | "" (only assumed off)
+                }
+            )
+        variant.needs = needs
 
     def collect(self, option: Option) -> None:
         """Keep an option; per key only the better one (by U) survives."""
@@ -1388,8 +1519,12 @@ def _lever_tree(runner: Runner) -> None:
     safe_removals: list[tuple[dict[str, Any], Option]] = []
     # (a) nodes that only feed an overcapped resistance
     for node in info.get("allocated", []):
-        if node.get("ascendancy") or node.get("type") not in ("Normal", "Notable"):
-            continue
+        if (
+            node.get("ascendancy")
+            or node.get("free")
+            or node.get("type") not in ("Normal", "Notable")
+        ):
+            continue  # quest rewards ("free") cost no point, so dropping them frees none
         if int(node.get("depends", 1) or 1) > 1:
             continue
         if not _only_overcapped_res(node.get("stats", []), over):
@@ -1499,8 +1634,14 @@ def _context(
         raise _Superseded
     xml = snapshot.xml
     engine = env.engine
+    config = conds.build_config(engine, xml, plan.confirmed_conditions)
+    counter[0] += config.calls
+    cfg_kw = _cfg_kwargs(config.overrides)
     counter[0] += 1
-    base_result = engine.evaluate(xml)
+    default_result = base_result = engine.evaluate(xml)
+    if cfg_kw:  # V-10: the base is measured with PoB's default-ON assumptions switched off
+        counter[0] += 1
+        base_result = engine.evaluate(xml, **cfg_kw)
     items = engine.item_texts(xml)
     targets = planner.get_targets(conn, plan_id=plan.id)
     targets_norm = [
@@ -1525,16 +1666,20 @@ def _context(
         book=costs.price_book(conn, plan.league_id),
         level=level,
         gaps=pv.base_gaps(base_result.stats, targets_norm),
+        config=config,
+        assumed_off=_assumed_off(engine, xml, config, default_result, base_result, counter),
     )
     carry_code = planner.get_carry_code(conn, plan.id)
     if carry_code:
         ctx.carry_xml = code_to_xml(carry_code)
         counter[0] += 3
-        ctx.base_buffs = engine.export_buffs(xml)
+        ctx.base_buffs = engine.export_buffs(xml, **cfg_kw)
         with_buffs = engine.evaluate(ctx.carry_xml, imported_buffs=ctx.base_buffs).stats
         without = engine.evaluate(ctx.carry_xml).stats
         dps = with_buffs.get("DamageDPS")
-        ctx.base = pv.measure(base_result.stats, dps if isinstance(dps, int | float) else None)
+        ctx.base = pv.measure(
+            base_result.stats, float(dps) if isinstance(dps, int | float) and dps > 0 else None
+        )
         dps0 = without.get("DamageDPS")
         ctx.base_dps_without = float(dps0) if isinstance(dps0, int | float) and dps0 > 0 else None
         if ctx.base.dps is None:
@@ -1545,6 +1690,48 @@ def _context(
             base_result.stats, float(own) if isinstance(own, int | float) and own > 0 else None
         )
     return ctx
+
+
+def _ratio(a: float | None, b: float | None) -> float | None:
+    if isinstance(a, int | float) and isinstance(b, int | float) and b > 0:
+        return float(a) / float(b) - 1.0
+    return None
+
+
+def _assumed_off(
+    engine: Any,
+    xml: str,
+    config: conds.ConfigPlan,
+    default_result: EvalResult,
+    base_result: EvalResult,
+    counter: list[int],
+) -> list[dict[str, Any]]:
+    """The options PoB assumes ON that the run forces OFF and that change the base build (V-10),
+    each with what PoB's assumption would add: [{config_var, label, text, source, ehp_gain,
+    dps_gain}]. Options without an effect on this build are not listed."""
+    if not config.forced or not conds.stats_differ(default_result.stats, base_result.stats):
+        return []
+    out: list[dict[str, Any]] = []
+    for var in config.forced:
+        counter[0] += 1
+        try:
+            alone = engine.evaluate(xml, config_overrides={var: False}).stats
+        except (EngineError, EngineInputError):
+            log.warning("advisor: could not measure option %s", var, exc_info=True)
+            continue
+        if not conds.stats_differ(default_result.stats, alone):
+            continue
+        out.append(
+            {
+                "config_var": var,
+                "label": config.labels.get(var, var),
+                "text": conds.plain_text(var, config.labels),
+                "source": conds.source_text(var, config.sources),
+                "ehp_gain": _ratio(default_result.stats.get("TotalEHP"), alone.get("TotalEHP")),
+                "dps_gain": _ratio(default_result.stats.get("DamageDPS"), alone.get("DamageDPS")),
+            }
+        )
+    return out
 
 
 def _base_json(ctx: Context, plan: planner.Plan) -> dict[str, Any]:
@@ -1560,6 +1747,19 @@ def _base_json(ctx: Context, plan: planner.Plan) -> dict[str, Any]:
         "carry_label": plan.carry_label if ctx.carry_xml is not None else None,
         "has_damage": ctx.base.dps is not None,
         "gaps": ctx.gaps,
+        # V-10: PoB default-ON options forced off for every number of the run, and the ones the
+        # owner confirmed (kept on)
+        "forced_off": ctx.assumed_off,
+        "confirmed_on": [
+            {
+                "config_var": v,
+                "label": ctx.config.labels.get(v, v),
+                "text": conds.plain_text(v, ctx.config.labels),
+                "source": conds.source_text(v, ctx.config.sources),
+                "origin": "plan",
+            }
+            for v in ctx.config.confirmed
+        ],
     }
 
 
@@ -1581,10 +1781,12 @@ def execute_run(conn: sqlite3.Connection, run_id: int, env: FinderEnv) -> Finder
         log.info("planner finder run %s is no longer queued; not started", run_id)
         return get_run(conn, run_id)
     counter = [0]
+    started_at = env.clock()
     runner: Runner | None = None
     try:
         ctx = _context(conn, plan, env, counter, row)
-        runner = Runner(conn, run_id, ctx, env)
+        log.info("planner finder run %s: setup took %.1f s", run_id, env.clock() - started_at)
+        runner = Runner(conn, run_id, ctx, env, started=started_at)
         runner.evals = counter[0]
         conn.execute(
             "UPDATE planner_finder_runs SET base_json = ? WHERE id = ?",
@@ -1662,6 +1864,12 @@ def _store(conn: sqlite3.Connection, runner: Runner, run_id: int) -> None:
     options = list(runner.options.values())
     planner_patch.apply_patch_check(options, ctx.steps)
     chosen = select_options(options, ctx.plan.budget_div, ctx.gaps)
+    if any(o.variant.cond_vars for o in chosen):
+        runner.env.max_evals += NEEDS_EVALS  # the on/off values are not worth a partial result
+        runner.env.max_seconds += NEEDS_SECONDS
+        for opt in chosen:
+            if opt.variant.cond_vars:
+                runner.attach_needs(opt)
     with db.transaction(conn):
         for opt in chosen:
             cur = conn.execute(

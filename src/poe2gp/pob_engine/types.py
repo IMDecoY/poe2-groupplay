@@ -81,6 +81,9 @@ class EvalResult:
     ``info``: class, ascendancy, level, main_skill, tree_version; ``tree_delta`` (a dict
     {added, removed, points_delta}) when the evaluation edited the passive tree.
     ``warnings``: human-readable notes (e.g. an item line PoB did not understand).
+    ``conditions``: the conditional lines of the items the swaps put in (each {slot, line, kind,
+    range, conditions, config_var?}, see ``PobEngine.conditional_lines``), so the advisor learns
+    in the same calculation whether a variant depends on a condition.
     """
 
     stats: dict[str, float | None]
@@ -89,6 +92,7 @@ class EvalResult:
     sockets: dict[str, dict] = field(default_factory=dict)
     info: dict[str, Any] = field(default_factory=dict)
     warnings: list[str] = field(default_factory=list)
+    conditions: list[dict[str, Any]] = field(default_factory=list)
 
 
 class Engine(Protocol):

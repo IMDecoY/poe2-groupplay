@@ -7783,5 +7783,84 @@
 "type": "AlliesInPresenceAllDamage",
 "gold_value": null,
 "grants_skill_gems": []
+},
+"DesecratedIncreasedManaUlaman": {
+"adds_tags": [],
+"domain": "desecrated",
+"generation_type": "prefix",
+"generation_weights": [],
+"grants_effects": [],
+"groups": [
+"IncreasedMana"
+],
+"implicit_tags": [
+"resource",
+"mana"
+],
+"is_essence_only": null,
+"name": "Ulaman's Mana",
+"required_level": 70,
+"spawn_weights": [
+{
+"tag": "ulaman_mod",
+"weight": 1
+},
+{
+"tag": "sceptre",
+"weight": 1
+},
+{
+"tag": "ring",
+"weight": 1
+},
+{
+"tag": "default",
+"weight": 0
+}
+],
+"stats": [
+{
+"id": "mana",
+"max": 150,
+"min": 120
+}
+],
+"text": "+(120-150) to maximum Mana",
+"type": "IncreasedMana",
+"gold_value": null,
+"grants_skill_gems": []
+},
+"DesecratedBreachSuffix": {
+"adds_tags": [],
+"domain": "desecrated",
+"generation_type": "suffix",
+"generation_weights": [],
+"grants_effects": [],
+"groups": [
+"BreachDesecration"
+],
+"implicit_tags": [],
+"is_essence_only": null,
+"name": "of the Breach",
+"required_level": 80,
+"spawn_weights": [
+{
+"tag": "breach_desecration",
+"weight": 1
+},
+{
+"tag": "sceptre",
+"weight": 1
+},
+{
+"tag": "default",
+"weight": 0
+}
+],
+"stats": [],
+"text": "Desecrated breach test mod",
+"type": "BreachDesecration",
+"gold_value": null,
+"grants_skill_gems": []
 }
 }

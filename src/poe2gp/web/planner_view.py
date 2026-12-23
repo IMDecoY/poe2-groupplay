@@ -12,7 +12,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from poe2gp import gear_view
-from poe2gp.web import planner_item
+from poe2gp.web import planner_item, planner_visuals
 
 log = logging.getLogger(__name__)
 
@@ -575,9 +575,10 @@ def _gain(before: float | None, after: float | None, name: str) -> dict[str, str
 
 
 def step_cards(
-    steps: Sequence[Any], current_stats: Mapping[str, float | None]
+    steps: Sequence[Any], current_stats: Mapping[str, float | None], catalog: Any = None
 ) -> list[dict[str, Any]]:
-    """One dict per step with the expected gain against the step before it."""
+    """One dict per step with the expected gain against the step before it (and the step's
+    item as a card with its icon when it has item text)."""
     cards: list[dict[str, Any]] = []
     prev: Mapping[str, float | None] = current_stats
     for num, step in enumerate(steps, start=1):
@@ -605,6 +606,7 @@ def step_cards(
                 "wants_item": step.kind in ("gear", "jewel"),
                 "open": step.status in OPEN_STEP_STATUSES,
                 "mods_text": "\n".join(step.custom_mods),
+                "item_card": planner_visuals.with_icon(paste_card(step.item_text or ""), catalog),
             }
         )
     return cards

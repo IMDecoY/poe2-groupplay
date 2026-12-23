@@ -1,3 +1,4 @@
+{% from "_item_card.html" import card_body %}
 {#- Shared craft pieces: money formatting, target lines, the pasted-item card and craft/suggestion cards. -#}
 {% macro div(v) -%}{% if v < 1 %}{{ "%.3f"|format(v) }}{% else %}{{ "%.2f"|format(v) }}{% endif %}{%- endmacro %}
 
@@ -15,24 +16,22 @@
 
 {% macro status_tag(status) -%}<span class="status-tag status-{{ status }}">{{ status }}</span>{%- endmacro %}
 
-{% macro item_card(card) -%}
-<div class="craft-card">
-<span class="item-card rarity-{{ card.rarity }}">
-  <span class="ic-head"><span class="ic-name">{{ card.name }}</span>{% if card.base != card.name %}<span class="ic-base">{{ card.base }}</span>{% endif %}</span>
-  <span class="ic-req">{{ card.rarity|capitalize }} &middot; item level {{ card.ilvl }}{% if card.corrupted %} &middot; <b>corrupted</b>{% endif %}</span>
-  <span class="ic-block ic-explicits">
-  {% for m in card.mods %}
-    <span class="ic-mod">
-      <span class="cc-tag cc-{{ m.side or 'none' }}">{{ m.side or "mod" }}{% if m.tier %} T{{ m.tier }}{% endif %}</span>
-      {% if m.kind != "normal" %}<span class="cc-tag cc-kind-{{ m.kind }}">{{ m.kind }}</span>{% endif %}
-      {% for line in m.lines %}<span class="cc-line">{{ line }}</span>{% endfor %}
-    </span>
-  {% else %}<span class="ic-note">no explicit modifiers</span>{% endfor %}
-  </span>
-  {% if card.unresolved %}<span class="ic-block ic-notes">{% for u in card.unresolved %}<span class="ic-note cc-unresolved">not recognised: {{ u }}</span>{% endfor %}</span>{% endif %}
-  <span class="ic-foot">{% if card.tiers_known %}tiers from the item text{% else %}plain copy: tiers unknown{% endif %}</span>
-</span>
-</div>
+{#- The site's shared item card (_item_card.html) inline. `c` is a craft_routes._shared_card dict. -#}
+{% macro shared_card(c) -%}
+<div class="craft-card">{{ card_body(c, c.uid) }}</div>
+{%- endmacro %}
+
+{% macro item_card(card) -%}{{ shared_card(card.shared) }}{%- endmacro %}
+
+{#- Currency / omen icon from the poe.ninja price cache; a letter chip when there is none. -#}
+{% macro cur_icon(name, images, size=26) -%}
+{%- set url = images.get(name) if images else none -%}
+{%- if url %}<img class="cur-icon" src="{{ url }}" alt="" width="{{ size }}" height="{{ size }}" loading="lazy" referrerpolicy="no-referrer">{% else %}<span class="cur-icon cur-none" aria-hidden="true">{{ name[:1] }}</span>{% endif -%}
+{%- endmacro %}
+
+{#- Rule label badge (GAME / CONFIRMED / LIKELY / UNVERIFIED / CONFLICT) with its meaning on hover. -#}
+{% macro label_badge(label, help) -%}
+<span class="lab lab-{{ label }}" title="{{ help[label] if help and label in help else '' }}">{{ label }}</span>
 {%- endmacro %}
 
 {#- One craft on the list: the whole card links to its path. -#}

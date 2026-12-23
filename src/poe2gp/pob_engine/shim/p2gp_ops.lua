@@ -116,6 +116,9 @@ local function nodeInfo(node)
   return {
     id = node.id, name = node.dn, type = node.type, stats = node.sd or {},
     ascendancy = node.ascendancyName,
+    -- quest rewards (Act 4 tattoos, Clan Relics, Karui Lesson...): free, unconnected, choice
+    -- nodes; removing one frees no passive point
+    free = (node.isFreeAllocate or node.isQuestReward) and true or nil,
   }
 end
 
@@ -388,4 +391,147 @@ function __p2gp_curse_shim()
   if err then return json.encode({ error = err }) end
   report.added = extra
   return json.encode(report)
+end
+
+-- ---------------------------------------------------------------------------------------------
+-- Conditions: which item lines only work under a condition, and which config option sets it.
+-- (docs/research-2026-12-23-tags-conditions.md)
+-- ---------------------------------------------------------------------------------------------
+
+local configCache -- {options = {...}, byCondition = {Name = var, ["enemy:Name"] = var}}
+
+-- Every Configuration-tab option with the conditions its check box sets. A check box is applied
+-- to scratch mod lists, so the answer comes from PoB's own `apply` functions.
+local function configCatalog()
+  if configCache then return configCache end
+  local varList = require("Modules.ConfigOptions")
+  local options, byCondition = {}, {}
+  for _, varData in ipairs(varList) do
+    if varData.var then
+      local row = {
+        var = varData.var, type = varData.type, label = varData.label and tostring(varData.label) or varData.var,
+        default = varData.defaultState and true or false, conditions = {},
+      }
+      if varData.type == "check" and varData.apply then
+        local modList = new("ModList"):ModList()
+        local enemyList = new("ModList"):ModList()
+        if pcall(varData.apply, true, modList, enemyList, build) then
+          for _, entry in ipairs({ { modList, "" }, { enemyList, "enemy:" } }) do
+            for _, mod in ipairs(entry[1]) do
+              local name = type(mod.name) == "string" and mod.name:match("^Condition:(.+)$")
+              if name and mod.type == "FLAG" then
+                local key = entry[2] .. name
+                t_insert(row.conditions, key)
+                byCondition[key] = byCondition[key] or varData.var
+              end
+            end
+          end
+        end
+      end
+      t_insert(options, row)
+    end
+  end
+  configCache = { options = options, byCondition = byCondition }
+  return configCache
+end
+
+function __p2gp_config_options()
+  return json.encode({ options = configCatalog().options })
+end
+
+-- Condition rows of one mod (its own tags, and those of the mod an ExtraAura / MinionModifier
+-- wraps: the outer tags carry the "while ..." of the line).
+local function collectTags(mod, rows, seen, depth)
+  for _, tag in ipairs(mod) do
+    if tag.type == "Condition" or tag.type == "ActorCondition" then
+      local vars = tag.varList or { tag.var }
+      for _, var in ipairs(vars) do
+        local key = table.concat({ tag.type, tostring(tag.actor), tostring(var), tostring(tag.neg),
+                                   tag.varList and "any" or "" }, "|")
+        if not seen[key] then
+          seen[key] = true
+          t_insert(rows, { type = tag.type, var = var, actor = tag.actor, neg = tag.neg or nil,
+                           any = tag.varList and true or nil })
+        end
+      end
+    end
+  end
+  if depth < 3 and type(mod.value) == "table" and type(mod.value.mod) == "table" then
+    collectTags(mod.value.mod, rows, seen, depth + 1)
+  end
+end
+
+local LINE_LISTS = { "enchantModLines", "runeModLines", "implicitModLines", "explicitModLines" }
+
+-- Item lines that carry a Condition / ActorCondition tag: [{line, kind, range, conditions,
+-- config_var}]. Disabled variant lines and unparsed lines (`extra`: the condition is unknown) are
+-- skipped.
+function __p2gp_item_conditions(item)
+  local byCondition = configCatalog().byCondition
+  local out = {}
+  for _, listName in ipairs(LINE_LISTS) do
+    for _, modLine in ipairs(item[listName] or {}) do
+      local ok, active = pcall(function()
+        return modLine.line and not modLine.disabled and not modLine.extra
+          and item:CheckModLineVariant(modLine)
+      end)
+      if ok and active then
+        local rows, seen = {}, {}
+        for _, mod in ipairs(modLine.modList or {}) do collectTags(mod, rows, seen, 0) end
+        if #rows > 0 then
+          local configVar
+          for _, row in ipairs(rows) do
+            local key = (row.actor == "enemy" and "enemy:" or "") .. tostring(row.var)
+            row.config_var = byCondition[key]
+            if not configVar and row.config_var and not row.neg and not row.any then
+              configVar = row.config_var
+            end
+          end
+          t_insert(out, { line = tostring(modLine.line), kind = listName, range = modLine.range,
+                          conditions = rows, config_var = configVar })
+        end
+      end
+    end
+  end
+  return out
+end
+
+-- Conditional lines of the items in the given slots: {slots = {slotName = [rows]}}.
+function __p2gp_conditional_lines(slotsJson)
+  local out = {}
+  for _, slotName in ipairs(json.decode(slotsJson) or {}) do
+    local slot = build.itemsTab.slots[slotName]
+    local item = slot and build.itemsTab.items[slot.selItemId]
+    if item then out[slotName] = __p2gp_item_conditions(item) end
+  end
+  return json.encode({ slots = out })
+end
+
+-- Skills the build runs that create a companion (the source of Condition:CompanionInPresence):
+-- {companionInPresence = [{skill, item, slot}]}. `item` is the unique that grants the skill.
+function __p2gp_condition_sources()
+  local out = { companionInPresence = {} }
+  local ok, list = pcall(function() return build.calcsTab.mainEnv.player.activeSkillList end)
+  local seen = {}
+  for _, skill in ipairs(ok and list or {}) do
+    if skill.skillTypes and skill.skillTypes[SkillType.CreatesCompanion]
+        and skill.activeEffect and skill.activeEffect.grantedEffect then
+      local name = skill.activeEffect.grantedEffect.name
+      local group = skill.socketGroup or {}
+      local itemName
+      if group.sourceItem then
+        itemName = group.sourceItem.name
+      elseif group.source and group.slot then
+        local slot = build.itemsTab.slots[group.slot]
+        local item = slot and build.itemsTab.items[slot.selItemId]
+        itemName = item and item.name
+      end
+      local key = tostring(name) .. "|" .. tostring(group.slot)
+      if not seen[key] then
+        seen[key] = true
+        t_insert(out.companionInPresence, { skill = name, item = itemName, slot = group.slot })
+      end
+    end
+  end
+  return json.encode(out)
 end

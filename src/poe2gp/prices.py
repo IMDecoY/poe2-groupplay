@@ -194,6 +194,17 @@ def price_book(conn: sqlite3.Connection, league_id: int) -> dict[str, float]:
     return {str(row["name"]): float(row["value_div"]) for row in rows}
 
 
+def price_images(conn: sqlite3.Connection, league_id: int) -> dict[str, str]:
+    """poe.ninja icon URL per item name (latest row that has one); https only."""
+    rows = conn.execute(
+        """SELECT p.name AS name, p.image AS image FROM price_cache p
+           WHERE p.league_id = ? AND p.image IS NOT NULL AND p.image LIKE 'https://%'
+           ORDER BY p.fetched_at""",
+        (league_id,),
+    ).fetchall()
+    return {str(row["name"]): str(row["image"]) for row in rows}
+
+
 def price_by_name(book: Mapping[str, float], name: str) -> float | None:
     """Price of ``name`` from a price_book: exact match first, then case-insensitive."""
     if name in book:

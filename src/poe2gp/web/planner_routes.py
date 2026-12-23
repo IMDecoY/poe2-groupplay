@@ -32,6 +32,7 @@ from poe2gp.pob_engine.types import (
 )
 from poe2gp.web import planner_advisor_view as adv
 from poe2gp.web import planner_view as pv
+from poe2gp.web import planner_visuals
 from poe2gp.web.deps import get_conn, league_dep, render
 from poe2gp.web.pob_import_routes import (
     ImportProblem,
@@ -77,6 +78,8 @@ NOTICES = {
     "carry_unlinked": "Carry build unlinked.",
     "carry_linked_nocheck": "Carry build linked. Check limit reached: use Check again later.",
     "carry_unlinked_nocheck": "Carry build unlinked. Check limit reached: use Check again later.",
+    "conditions_saved": "Conditions saved. A new upgrade check started.",
+    "conditions_saved_nocheck": "Conditions saved. Check limit reached: use Check again later.",
     "suggestion_kept": "Saved as a candidate.",
     "suggestion_exists": "That item is already one of your candidates.",
     "suggestion_step": "Added as a step. Press Recalculate to get its numbers.",
@@ -393,12 +396,12 @@ def _plan_context(
     stats = current.stats if current else {}
     goal_stats = goal.stats if goal else None
     checks = planner_checks.all_checks(current, goal, targets, plan.overcap_warn) if current else []
-    cards = pv.step_cards(steps, stats)
+    catalog = gear_view.get_catalog() if current else None
+    cards = pv.step_cards(steps, stats, catalog)
     audits = adv.step_audits(conn, plan.id)
     for card in cards:
         card["audit"] = audits.get(card["step"].id)
     marks = pv.step_slot_marks(steps)
-    catalog = gear_view.get_catalog() if current else None
     slots = _slot_choices(engine, current)
     candidates = planner.list_candidates(conn, plan.id, status="open")
     bought = len(planner.list_candidates(conn, plan.id, status="bought"))
@@ -413,7 +416,7 @@ def _plan_context(
         cand_cards.append(
             {
                 "cand": cand,
-                "card": pv.paste_card(cand.item_text),
+                "card": planner_visuals.with_icon(pv.paste_card(cand.item_text), catalog),
                 "ehp": ehp,
                 "step": step,
             }
@@ -464,6 +467,15 @@ def _plan_context(
             marks,
             catalog,
         ),
+        "doll": planner_visuals.paper_doll(
+            current.pob_code if current else "",
+            current.slots if current else {},
+            catalog,
+            marks,
+            adv.idea_slots(conn, plan.id) if current else {},
+        )
+        if current
+        else None,
         "candidates": cand_cards,
         "bought_count": bought,
         "history": hist,

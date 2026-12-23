@@ -5,6 +5,7 @@
   {% if card.requirements %}<span class="ic-req">Requires {{ card.requirements }}</span>{% endif %}
   {% if card.implicits %}<span class="ic-block ic-implicits">{% for m in card.implicits %}<span class="ic-mod">{{ m }}</span>{% endfor %}</span>{% endif %}
   {% if card.runes %}<span class="ic-block ic-runes">{% for m in card.runes %}<span class="ic-mod ic-rune">{{ m }}</span>{% endfor %}</span>{% endif %}
+  {% if card.props %}<span class="ic-block ic-props">{% for m in card.props %}<span class="ic-note">{{ m }}</span>{% endfor %}</span>{% endif %}
   {% if (card.implicits or card.runes) and card.explicits %}<span class="ic-sep"></span>{% endif %}
   {% if card.explicits %}<span class="ic-block ic-explicits">{% if card.origin == "rare_summary" %}<span class="ic-sumhead">Common mods</span>{% endif %}{% for m in card.explicits %}<span class="ic-mod">{{ m }}</span>{% endfor %}</span>{% endif %}
   {% if card.flavour %}<span class="ic-block ic-flavour">{% for f in card.flavour %}{{ f }} {% endfor %}</span>{% endif %}

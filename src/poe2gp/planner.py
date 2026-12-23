@@ -194,6 +194,9 @@ class Plan:
     budget_div: float | None = None  # advisor budget filter (divines); None = no limit
     carry_label: str | None = None  # linked carry build (support plans); None = none
     carry_imported_at: str | None = None
+    # PoB config options (e.g. "companionInPresence") the owner confirmed hold for the build;
+    # the advisor assumes every other default-ON option is off (spec planner-visuals V-9/V-10)
+    confirmed_conditions: list[str] = field(default_factory=list)
 
     @property
     def has_carry(self) -> bool:
@@ -237,6 +240,14 @@ def _snapshot(row: sqlite3.Row) -> Snapshot:
     )
 
 
+def _read_conditions(raw: str | None) -> list[str]:
+    try:
+        data = json.loads(raw) if raw else []
+    except ValueError:
+        return []
+    return [str(v) for v in data] if isinstance(data, list) else []
+
+
 def _plan(row: sqlite3.Row) -> Plan:
     return Plan(
         id=int(row["id"]),
@@ -253,6 +264,7 @@ def _plan(row: sqlite3.Row) -> Plan:
         budget_div=None if row["budget_div"] is None else float(row["budget_div"]),
         carry_label=row["carry_label"] if row["carry_snapshot"] else None,
         carry_imported_at=row["carry_imported_at"] if row["carry_snapshot"] else None,
+        confirmed_conditions=_read_conditions(row["confirmed_conditions"]),
     )
 
 
@@ -455,6 +467,40 @@ def set_budget(
         budget_div = float(budget_div)
     with db.transaction(conn):
         conn.execute("UPDATE planner_plans SET budget_div = ? WHERE id = ?", (budget_div, plan_id))
+        _touch(conn, plan_id)
+    return get_plan(conn, plan_id)
+
+
+_CONDITION_VAR = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+MAX_CONFIRMED_CONDITIONS = 20
+
+
+def set_confirmed_conditions(
+    conn: sqlite3.Connection, plan_id: int, user: _User, config_vars: Sequence[str]
+) -> Plan:
+    """Set the PoB config options the owner confirms hold for the build (a JSON list of
+    variable names such as ``companionInPresence``; ``[]`` clears). Owner only.
+
+    The advisor then scores with these options ON instead of assuming PoB's default-ON ones are
+    off. Names are checked for shape only (the engine lists the valid ones); an unknown name is
+    simply never matched.
+    """
+    _require_owner(conn, plan_id, user)
+    if isinstance(config_vars, str) or not isinstance(config_vars, Sequence):
+        raise ValueError("conditions must be a list of config option names")
+    names: list[str] = []
+    for name in config_vars:
+        if not isinstance(name, str) or not _CONDITION_VAR.match(name):
+            raise ValueError(f"invalid config option name {name!r}")
+        if name not in names:
+            names.append(name)
+    if len(names) > MAX_CONFIRMED_CONDITIONS:
+        raise ValueError(f"at most {MAX_CONFIRMED_CONDITIONS} conditions")
+    with db.transaction(conn):
+        conn.execute(
+            "UPDATE planner_plans SET confirmed_conditions = ? WHERE id = ?",
+            (_dumps(sorted(names)), plan_id),
+        )
         _touch(conn, plan_id)
     return get_plan(conn, plan_id)
 

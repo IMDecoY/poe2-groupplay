@@ -186,7 +186,7 @@ def test_allocated_notables() -> None:
     assert got[0]["keystone"] and not got[2]["keystone"]
 
 
-@pytest.mark.parametrize("version", ["0_4", "0_5"])
+@pytest.mark.parametrize("version", ["0_4", "0_5", "1_0"])
 def test_bundled_files(version: str) -> None:
     compact = tree.load_compact(version)
     assert compact is not None
@@ -197,6 +197,77 @@ def test_bundled_files(version: str) -> None:
     assert {"Huntress", "Witch"} <= set(compact["starts"])
     node_ids = {n[0] for n in compact["nodes"]}
     assert all(e[0] in node_ids and e[1] in node_ids for e in compact["edges"])
+
+
+def test_convert_quest_and_choice_nodes() -> None:
+    raw = _raw()
+    raw["nodes"]["11"] = {
+        "group": 1,
+        "orbit": 0,
+        "orbitIndex": 0,
+        "name": "Quest Reward",
+        "isQuestReward": True,
+        "isFreeAllocate": True,
+        "connections": [{"id": 1, "orbit": 0}],  # a connection the viewer must not draw
+    }
+    raw["nodes"]["12"] = {
+        "group": 2,
+        "orbit": 0,
+        "orbitIndex": 0,
+        "name": "Choice",
+        "isMultipleChoiceVariant": True,
+        "options": [{"name": "A", "stats": ["+1"]}, {"name": "B"}],
+        "connections": [],
+    }
+    raw["nodes"]["13"] = {
+        "group": 2,
+        "orbit": 0,
+        "orbitIndex": 0,
+        "name": "Free notable",
+        "isFreeAllocate": True,  # free, but not a quest reward
+        "connections": [],
+    }
+    compact = tree.convert_tree(raw, "9_9")
+    nodes = _by_id(compact)
+    assert len(nodes[13]) == 7
+    assert nodes[11][7] == {"q": True}
+    assert not any(11 in (e[0], e[1]) for e in compact["edges"])
+    # multiple-choice nodes keep their option names/stats (PoB <VariantOverride effectId nodeId>)
+    assert nodes[12][7] == {"options": [{"name": "A", "stats": ["+1"]}, {"name": "B", "stats": []}]}
+    assert len(nodes[1]) == 7  # plain nodes keep the 7-element shape
+
+
+def test_bundled_10_quest_and_choice_nodes() -> None:
+    compact = tree.load_compact("1_0")
+    assert compact is not None
+    nodes = _by_id(compact)
+    assert nodes[5686][4] == "Chillproof" and nodes[5686][3] == tree.T_NOTABLE
+    flame = nodes[49123]
+    assert flame[4] == "The Flame Core" and len(flame) > 7 and flame[7] == {"q": True}
+    tattoo = nodes[7855]
+    assert tattoo[7]["q"] is True
+    assert [o["name"] for o in tattoo[7]["options"]] == [
+        "Strength Tattoo of Ngamahu",
+        "Fire Tattoo of Ngamahu",
+    ]
+    assert not any(49123 in (e[0], e[1]) or 7855 in (e[0], e[1]) for e in compact["edges"])
+    # free ascendancy notables are not quest rewards: no q flag, they keep their edges
+    free = [n for n in compact["nodes"] if n[4] == "Sanguimancy"]
+    assert free and all(len(n) == 7 or "q" not in n[7] for n in free)
+    assert any(free[0][0] in (e[0], e[1]) for e in compact["edges"])
+
+
+def test_tree_version_pick_uses_the_pob_version() -> None:
+    from poe2gp import build_view
+
+    ctx = build_view.tree_context(
+        {"tree_version": "1_0", "tree_nodes": [5686], "class_name": "Witch"}
+    )
+    assert ctx is not None and ctx["version"] == "1_0" and ctx["note"] is None
+    # a version without bundled data falls back to the newest tree and says so
+    ctx2 = build_view.tree_context({"tree_version": "9_9", "tree_nodes": [5686]})
+    assert ctx2 is not None and ctx2["note"] is not None
+    assert ctx2["version"] == build_view.available_tree_versions()[0]
 
 
 def test_bundled_05_known_node() -> None:

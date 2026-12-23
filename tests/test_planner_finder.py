@@ -1650,12 +1650,23 @@ class TreeEngine(FakeEngine):
                     "depends": 1,
                     "stats": ["+10% to Fire Resistance"],
                 },
+                {
+                    "id": 2,
+                    "name": "Fire Tattoo of Ngamahu",
+                    "type": "Normal",
+                    "depends": 1,
+                    "free": True,  # quest reward: no point to free
+                    "stats": ["+5% to Fire Resistance"],
+                },
             ],
             "candidates": [
                 {"id": 100, "name": "Near", "type": "Notable", "path_length": 2, "stats": ["x"]},
                 {"id": 200, "name": "Far", "type": "Notable", "path_length": 4, "stats": ["y"]},
             ],
         }
+
+    # PoB's path nodes per candidate (the small passives on the way, then the candidate itself)
+    TREE_PATHS = {100: [99, 100], 200: [197, 198, 199, 200]}
 
     def evaluate(
         self,
@@ -1674,7 +1685,18 @@ class TreeEngine(FakeEngine):
         stats["TotalEHP"] = float(stats["TotalEHP"] or 0) + 1000 * len(
             (tree or {}).get("alloc", [])
         )
-        return dataclasses.replace(result, stats=stats)
+        info = dict(result.info)
+        if tree is not None:
+            added = [
+                i for a in tree.get("alloc", []) for i in self.TREE_PATHS.get(int(a), [int(a)])
+            ]
+            removed = [int(i) for i in tree.get("dealloc", [])]
+            info["tree_delta"] = {
+                "added": added,
+                "removed": removed,
+                "points_delta": len(added) - len(removed),
+            }
+        return dataclasses.replace(result, stats=stats, info=info)
 
 
 def test_tree_swaps_only_when_the_freed_point_is_needed(conn: sqlite3.Connection) -> None:
@@ -1687,3 +1709,413 @@ def test_tree_swaps_only_when_the_freed_point_is_needed(conn: sqlite3.Connection
     assert "Swap Fire Node for Near" not in titles  # same gain as allocating, minus a node
     assert "Swap Fire Node for Far" in titles  # Far needs 4, only 3 unspent
     assert not any(t.startswith("Allocate Far") for t in titles)
+    assert not any("Tattoo" in t for t in titles)  # quest rewards are never dropped or swapped
+
+
+def test_tree_suggestion_stores_the_engine_path_delta(conn: sqlite3.Connection) -> None:
+    """V-5: the stored variant_json carries PoB's actual path nodes (tree_delta), not just
+    the target the lever asked for."""
+    engine = TreeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("tree",)))
+    assert run is not None and run.status == "done", run
+    rows = [r for r in _all_rows(conn) if r["lever"] == "tree"]
+    near = next(r for r in rows if r["title"] == "Allocate Near (2 points)")
+    delta = json.loads(near["variant_json"])["tree_delta"]
+    assert delta["added"] == [99, 100]  # the path PoB takes, including the small passive
+    assert delta["removed"] == []
+    swap = next(r for r in rows if r["title"] == "Swap Fire Node for Far")
+    swap_delta = json.loads(swap["variant_json"])["tree_delta"]
+    assert swap_delta == {"added": [197, 198, 199, 200], "removed": [1]}
+    # non-tree suggestions carry no tree_delta
+    plan2 = _make_plan(conn, FakeEngine(), FAKE_XML, title="NoTree")
+    run2 = pf.run_sync(conn, plan2.id, "cli", _env(FakeEngine()))
+    assert run2 is not None and run2.status == "done"
+    assert any(r["lever"] == "rolls" for r in _all_rows(conn))
+    assert all(
+        "tree_delta" not in json.loads(r["variant_json"])
+        for r in _all_rows(conn)
+        if r["lever"] != "tree"
+    )
+
+
+# --- conditions (spec planner-visuals V-9 / V-10) ---------------------------------------------
+
+COMPANION_LINE = "(20-40)% increased Armour while your Companion is in your Presence"
+LEECH_LINE = "(10-20)% increased Damage while Leeching"
+COND_HELMET = f"""Rarity: RARE
+Test Helm
+Plumed Cap
+Item Level: 80
+Implicits: 0
+{{range:1.0}}+(10-30)% to Cold Resistance
+{{range:0.5}}+(-20-20)% to Fire Resistance
+{{range:0.5}}{COMPANION_LINE}
+{{range:0.5}}{LEECH_LINE}
+"""
+WOLF_HELMET = COND_HELMET + "Grants Skill: Level 15 Werewolf Pack\n"
+
+
+def _cond_row(slot: str, line: str, var: str, config_var: str | None) -> dict[str, Any]:
+    cond: dict[str, Any] = {"type": "Condition", "var": var}
+    if config_var:
+        cond["config_var"] = config_var
+    row: dict[str, Any] = {
+        "slot": slot,
+        "line": line,
+        "kind": "explicitModLines",
+        "range": 0.5,
+        "conditions": [cond],
+    }
+    if config_var:
+        row["config_var"] = config_var
+    return row
+
+
+class ConditionEngine(FakeEngine):
+    """FakeEngine plus the PoB config API. The companion option is default ON: with it on every
+    build gets +1000 EHP (so forcing it off changes the base) and an item with the companion line
+    another +5000. Leeching is a default-off option the engine ignores (no effect on numbers)."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.overrides_seen: list[dict[str, bool] | None] = []
+
+    def config_options(self) -> list[dict]:
+        return [
+            {
+                "var": "companionInPresence",
+                "type": "check",
+                "label": "Is a Companion in your Presence?",
+                "default": True,
+                "conditions": ["CompanionInPresence"],
+            },
+            {
+                "var": "conditionLeeching",
+                "type": "check",
+                "label": "Are you Leeching?",
+                "default": False,
+                "conditions": ["Leeching"],
+            },
+        ]
+
+    def default_on_config(self, xml: str) -> list[dict]:
+        return [
+            {
+                "var": "companionInPresence",
+                "label": "Is a Companion in your Presence?",
+                "explicit": False,
+                "value": True,
+            }
+        ]
+
+    def conditional_lines(self, xml: str, swaps: Sequence[Swap] = (), slots: Any = None) -> dict:
+        return {}  # the worn helmet has no conditional line
+
+    def condition_sources(self, xml: str) -> dict[str, list[dict]]:
+        return {
+            "companionInPresence": [
+                {"skill": "Werewolf Pack", "item": "Alpha's Howl, Plumed Cap", "slot": "Helmet"}
+            ]
+        }
+
+    def evaluate(
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+        imported_buffs: str | None = None,
+        config_overrides: dict[str, bool] | None = None,
+    ) -> EvalResult:
+        result = super().evaluate(
+            pob_xml, swaps, custom_mods, tree=tree, imported_buffs=imported_buffs
+        )
+        if imported_buffs is not None or pob_xml == CARRY_XML:
+            return result
+        self.overrides_seen.append(dict(config_overrides) if config_overrides else None)
+        companion = (config_overrides or {}).get("companionInPresence", True)
+        stats = dict(result.stats)
+        bonus = 0.0
+        if companion:
+            bonus = 1000.0
+            if swaps and "Companion is in your Presence" in swaps[0].item_text:
+                bonus += 5000.0
+        stats["TotalEHP"] = float(stats["TotalEHP"] or 0) + bonus
+        rows: list[dict[str, Any]] = []
+        if swaps and "Companion is in your Presence" in swaps[0].item_text:
+            slot = swaps[0].slot
+            rows.append(
+                _cond_row(slot, COMPANION_LINE, "CompanionInPresence", "companionInPresence")
+            )
+            rows.append(_cond_row(slot, LEECH_LINE, "Leeching", "conditionLeeching"))
+            rows.append(_cond_row(slot, "Enemies in your Presence do x", "EnemyInPresence", None))
+        return dataclasses.replace(result, stats=stats, conditions=rows)
+
+    def export_buffs(
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+        config_overrides: dict[str, bool] | None = None,
+    ) -> str:  # noqa: E501
+        return super().export_buffs(pob_xml, swaps, custom_mods, tree=tree)
+
+
+def _cond_lever(variants: list[tuple[str, str]]) -> Callable[[pf.Runner], None]:
+    """A lever that scores the given (title, helmet text) variants as swaps of the Helmet."""
+    from poe2gp import planner_costs
+    from poe2gp.planner_options import Variant
+
+    def lever(runner: pf.Runner) -> None:
+        runner.lever = "rolls"
+        for title, text in variants:
+            variant = Variant(
+                "rolls", "Helmet", title, f"Helmet|{title}", swaps=[Swap("Helmet", text)]
+            )
+            option = runner.score(variant, planner_costs.free())
+            if option is not None:
+                runner.collect(option)
+
+    return lever
+
+
+def _cond_run(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    variants: list[tuple[str, str]],
+    *,
+    confirm: bool = False,
+) -> tuple[ConditionEngine, planner.Plan, pf.FinderRun]:
+    engine = ConditionEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    if confirm:
+        plan = planner.set_confirmed_conditions(
+            conn, plan.id, _user(conn), ["companionInPresence", "bogus_unknown"]
+        )
+    monkeypatch.setitem(pf._LEVER_FUNCS, "rolls", _cond_lever(variants))
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine))
+    assert run is not None and run.status == "done", run
+    return engine, plan, run
+
+
+def _variant_json(conn: sqlite3.Connection, title: str) -> tuple[dict[str, Any], float]:
+    row = conn.execute(
+        "SELECT variant_json, value_u FROM planner_suggestions WHERE title = ?", (title,)
+    ).fetchone()
+    assert row is not None, title
+    return json.loads(row["variant_json"]), float(row["value_u"])
+
+
+def test_conditional_variant_is_ranked_by_its_condition_off_value(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V-9: the value is the conservative one; `needs` carries both values and the source."""
+    engine, _plan, _run = _cond_run(conn, monkeypatch, [("cond", COND_HELMET)])
+    data, value_u = _variant_json(conn, "cond")
+    assert [n["config_var"] for n in data["needs"]] == [
+        "companionInPresence"
+    ]  # Leeching: no effect
+    need = data["needs"][0]
+    assert need["text"] == "a Companion in your Presence"
+    assert need["source"] == "Werewolf Pack (from Alpha's Howl)"
+    assert need["confirmed"] is False
+    assert need["value_off"] == pytest.approx(value_u)  # what the suggestion is ranked by
+    assert need["value_on"] > need["value_off"] + 0.01
+    # every evaluation of the run had the companion option forced off, except the "on" ones
+    assert [o for o in engine.overrides_seen if o][0] == {"companionInPresence": False}  # base
+    assert {"companionInPresence": True} in engine.overrides_seen  # the on value
+
+
+def test_confirmed_condition_uses_the_on_value(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _e, _p, _r = _cond_run(conn, monkeypatch, [("cond", COND_HELMET)])
+    _data, off_value = _variant_json(conn, "cond")
+    conn.execute("DELETE FROM planner_finder_runs")
+    engine, plan, _run = _cond_run(conn, monkeypatch, [("cond", COND_HELMET)], confirm=True)
+    assert plan.confirmed_conditions == ["bogus_unknown", "companionInPresence"]
+    data, value_u = _variant_json(conn, "cond")
+    need = data["needs"][0]
+    assert need["confirmed"] is True
+    assert need["value_on"] == pytest.approx(value_u)  # ranked by the on value
+    assert need["value_off"] < need["value_on"]
+    assert value_u > off_value + 0.01
+    # the unknown name never reaches the engine; the confirmed option is on in the base
+    assert [o for o in engine.overrides_seen if o][0] == {"companionInPresence": True}
+
+
+def test_base_run_records_the_forced_off_options(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """V-10: the base is measured with the default-ON option off and the run says so."""
+    _engine, plan, run = _cond_run(conn, monkeypatch, [("cond", COND_HELMET)])
+    assumed = run.base["forced_off"]
+    assert [a["config_var"] for a in assumed] == ["companionInPresence"]
+    assert assumed[0]["text"] == "a Companion in your Presence"
+    assert assumed[0]["source"] == "Werewolf Pack (from Alpha's Howl)"
+    assert assumed[0]["ehp_gain"] == pytest.approx(1000 / 22_000, rel=0.01)
+    assert run.base["confirmed_on"] == []
+    # the base numbers are the forced-off ones (no +1000 companion bonus)
+    assert run.base["ehp"] == pytest.approx(10_000 + 200 * 60)
+    conn.execute("DELETE FROM planner_finder_runs")
+    _e, _p, confirmed = _cond_run(conn, monkeypatch, [("cond", COND_HELMET)], confirm=True)
+    assert confirmed.base["forced_off"] == []
+    assert [c["config_var"] for c in confirmed.base["confirmed_on"]] == ["companionInPresence"]
+    assert confirmed.base["ehp"] == pytest.approx(10_000 + 200 * 60 + 1000)
+
+
+def test_variant_that_removes_the_granting_item_says_what_is_lost(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _engine, _plan, _run = _cond_run(
+        conn, monkeypatch, [("replace", COND_HELMET), ("keeps", WOLF_HELMET)]
+    )
+    replaced, _ = _variant_json(conn, "replace")
+    assert replaced["loses"] == ["Werewolf Pack (Companion)"]
+    kept, _ = _variant_json(conn, "keeps")
+    assert "loses" not in kept  # the new helmet still grants the skill
+
+
+def test_unconditional_variant_costs_no_extra_evaluation(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plain = HELMET.replace("{range:0.5}+(10-30)", "{range:1.0}+(10-30)") + (
+        "Grants Skill: Level 15 Werewolf Pack\n"
+    )
+    engine, _plan, _run = _cond_run(conn, monkeypatch, [("plain", plain)])
+    data, _ = _variant_json(conn, "plain")
+    assert "needs" not in data and "loses" not in data
+    assert {"companionInPresence": True} not in engine.overrides_seen  # no on/off re-scoring
+
+
+def test_run_without_the_condition_api_uses_pob_defaults(conn: sqlite3.Connection) -> None:
+    """An engine without the config API (older fakes) evaluates without overrides."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine))
+    assert run is not None and run.status == "done"
+    assert run.base["forced_off"] == [] and run.base["confirmed_on"] == []
+
+
+def test_confirmed_conditions_setter(conn: sqlite3.Connection) -> None:
+    plan = _make_plan(conn, FakeEngine(), FAKE_XML)
+    alice, bob = _user(conn), _user(conn, "bob")
+    assert plan.confirmed_conditions == []
+    done = planner.set_confirmed_conditions(
+        conn, plan.id, alice, ["companionInPresence", "companionInPresence", "conditionLeeching"]
+    )
+    assert done.confirmed_conditions == ["companionInPresence", "conditionLeeching"]
+    assert planner.set_confirmed_conditions(conn, plan.id, alice, []).confirmed_conditions == []
+    for bad in (["no spaces"], [5], "companionInPresence", ["a" * 41]):
+        with pytest.raises(ValueError):
+            planner.set_confirmed_conditions(conn, plan.id, alice, bad)  # type: ignore[arg-type]
+    with pytest.raises(PermissionError):
+        planner.set_confirmed_conditions(conn, plan.id, bob, ["companionInPresence"])
+    admin = User(id=bob.id, username="bob", is_admin=True)
+    assert planner.set_confirmed_conditions(conn, plan.id, admin, ["x"]).confirmed_conditions == [
+        "x"
+    ]
+    with pytest.raises(KeyError):
+        planner.set_confirmed_conditions(conn, 999, alice, [])
+
+
+LEECH_XML = (
+    "<PathOfBuilding2><Character Name='Fake'/><Config activeConfigSet='1'>"
+    "<ConfigSet id='1' title='Default'><Input name='conditionLeeching' boolean='true'/>"
+    "</ConfigSet></Config></PathOfBuilding2>"
+)
+
+
+class LeechEngine(ConditionEngine):
+    """The player ticked "Are you Leeching?" in PoB (an explicit input of the export): an item
+    with the leech line gains +3000 EHP while the option is on."""
+
+    def evaluate(self, pob_xml: str, swaps: Sequence[Swap] = (), *args: Any, **kw: Any) -> Any:
+        overrides = kw.get("config_overrides") or {}
+        result = super().evaluate(pob_xml, swaps, *args, **kw)
+        leech = overrides.get("conditionLeeching", "conditionLeeching' boolean='true'" in pob_xml)
+        if leech and swaps and "while Leeching" in swaps[0].item_text:
+            stats = dict(result.stats)
+            stats["TotalEHP"] = float(stats["TotalEHP"] or 0) + 3000.0
+            return dataclasses.replace(result, stats=stats)
+        return result
+
+
+def test_option_the_player_set_in_pob_counts_as_confirmed(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An explicit default-OFF option is ON in every evaluation: ranked by its on value, still
+    listed with both values and marked as set in the player's PoB."""
+    engine = LeechEngine()
+    plan = _make_plan(conn, engine, LEECH_XML)
+    monkeypatch.setitem(pf._LEVER_FUNCS, "rolls", _cond_lever([("cond", COND_HELMET)]))
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine))
+    assert run is not None and run.status == "done", run
+    data, value_u = _variant_json(conn, "cond")
+    by_var = {n["config_var"]: n for n in data["needs"]}
+    leech = by_var["conditionLeeching"]
+    assert leech["origin"] == "pob" and leech["confirmed"] is True
+    assert "set in your PoB" in leech["source"]
+    assert leech["value_on"] > leech["value_off"] + 0.005  # the flip to off was measured
+    # the companion option is still only assumed (forced off): ranked by the off value
+    comp = by_var["companionInPresence"]
+    assert comp["origin"] == "" and comp["confirmed"] is False
+    assert comp["value_off"] == pytest.approx(leech["value_on"])
+    assert comp["value_off"] == pytest.approx(value_u)
+    assert run.base["confirmed_on"] == []  # only the plan owner's options are listed there
+
+
+def test_flipped_rescoring_does_not_duplicate_dropped_keys(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A variant that breaks a hard rule only under the flipped option is not reported as
+    dropped (it was kept under the run's config)."""
+
+    class BreakingEngine(ConditionEngine):
+        def evaluate(self, pob_xml: str, swaps: Sequence[Swap] = (), *a: Any, **kw: Any) -> Any:
+            result = super().evaluate(pob_xml, swaps, *a, **kw)
+            on = (kw.get("config_overrides") or {}).get("companionInPresence", True)
+            if on and swaps and "Companion is in your Presence" in swaps[0].item_text:
+                return dataclasses.replace(result, stats={**result.stats, "FireResist": 60.0})
+            return result
+
+    engine = BreakingEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    seen: list[pf.Runner] = []
+    lever = _cond_lever([("cond", COND_HELMET)])
+
+    def capture(runner: pf.Runner) -> None:
+        seen.append(runner)
+        lever(runner)
+
+    monkeypatch.setitem(pf._LEVER_FUNCS, "rolls", capture)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine))
+    assert run is not None and run.status == "done", run
+    data, _ = _variant_json(conn, "cond")
+    need = next(n for n in data["needs"] if n["config_var"] == "companionInPresence")
+    assert need["value_on"] is None  # the on-scoring broke the cap rule
+    assert seen[0].dropped == []
+
+
+def test_config_plan_states_and_trade_weight_xml() -> None:
+    """The state covers every check option (an explicit default-OFF one is on); the trade weights
+    get the run's config written into the XML."""
+    from poe2gp import planner_conditions as pc
+    from poe2gp.pob_engine import xmlswap
+
+    plan = pc.build_config(ConditionEngine(), LEECH_XML, ["conditionLeeching"])
+    assert plan.state("conditionLeeching") and plan.origin("conditionLeeching") == "plan"
+    assert not plan.state("companionInPresence")  # forced off
+    plan = pc.build_config(ConditionEngine(), LEECH_XML, [])
+    assert plan.state("conditionLeeching") and plan.origin("conditionLeeching") == "pob"
+    assert plan.overrides == {"companionInPresence": False}
+    assert pc.need_source("", "pob") == "set in your PoB"
+    assert pc.need_source("Pack (from Howl)", "pob") == "Pack (from Howl); set in your PoB"
+    assert pc.need_source("x", "plan") == "x"
+    xml = pc.with_config(FAKE_XML, plan.overrides)
+    assert xmlswap.config_inputs(xml) == {"companionInPresence": False}
+    assert pc.with_config(FAKE_XML, {}) == FAKE_XML

@@ -1,11 +1,35 @@
 {#- Passive tree viewer (T33 / U1), rendered client-side by /static/tree.js.
     version: "0_5"; nodes: allocated node ids; ascendancy / class_name: strings;
     notables: allocated notables/keystones for the aria-label and the no-JS list, each a name
-    string or a mapping {name, keystone (bool), stats (list)} (see poe2gp.tree.allocated_notables). -#}
-{% macro passive_tree(version, nodes, ascendancy, class_name, notables) -%}
+    string or a mapping {name, keystone (bool), stats (list)} (see poe2gp.tree.allocated_notables).
+    changes (optional, planner): {added, removed, focus: node id lists; added_rows, removed_rows:
+    [{name, kind, stats, keystone, quest}]; exact (bool: the added ids include PoB's path)}. It adds
+    data-added / data-removed / data-focus, a legend and the changed passives as a text list. -#}
+{% macro passive_tree(version, nodes, ascendancy, class_name, notables, changes=none) -%}
 {%- set node_list = nodes | list -%}
 {%- set notable_list = notables | default([], true) | list -%}
 {%- set keystones = notable_list | selectattr('keystone') | map(attribute='name') | list -%}
+{%- if changes -%}
+<div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" data-added="{{ changes.added | join(',') }}" data-removed="{{ changes.removed | join(',') }}" data-focus="{{ changes.focus | join(',') }}" aria-label="Passive tree with changes: {{ changes.added | length }} passive{{ 's' if changes.added | length != 1 }} to allocate{% if changes.added_rows %} ({{ changes.added_rows | map(attribute='name') | unique | list | join(', ') }}){% endif %}, {{ changes.removed | length }} to remove{% if changes.removed_rows %} ({{ changes.removed_rows | map(attribute='name') | unique | list | join(', ') }}){% endif %}">Loading passive tree&hellip;</div>
+<ul class="pt-legend" aria-label="Legend">
+  <li><span class="pt-sw pt-sw-add" aria-hidden="true">+</span> Allocate (green{% if changes.exact %}, incl. the path{% endif %})</li>
+  <li><span class="pt-sw pt-sw-rem" aria-hidden="true">&minus;</span> Remove (red, dashed)</li>
+  <li><span class="pt-sw pt-sw-on" aria-hidden="true"></span> Allocated now</li>
+  <li><span class="pt-sw pt-sw-off" aria-hidden="true"></span> Not allocated</li>
+  {% if version == "1_0" %}<li><span class="pt-sw pt-sw-quest" aria-hidden="true"></span> Quest reward (free)</li>{% endif %}
+</ul>
+<details class="pt-fallback pt-changes" open>
+  <summary>Changed passives ({{ changes.added_rows | length }} to allocate, {{ changes.removed_rows | length }} to remove)</summary>
+  {% if not changes.exact %}<p class="muted">The path nodes were not stored for this older result; only the target passives are listed.</p>{% endif %}
+  {% for label, rows, cls in (("Allocate", changes.added_rows, "pt-chg-add"), ("Remove", changes.removed_rows, "pt-chg-rem")) %}
+  {% if rows %}<p><strong>{{ label }}</strong></p>
+  <ul>
+  {% for r in rows %}<li class="{{ cls }}"><span{% if r.keystone %} class="pt-keystone"{% elif r.kind == "Small passive" %} class="pt-small"{% endif %}>{{ r.name }}</span> <span class="muted">({{ r.kind }})</span>{% if r.stats %} <span class="pt-stats">{{ r.stats | join('; ') }}</span>{% endif %}</li>
+  {% endfor %}
+  </ul>{% endif %}
+  {% endfor %}
+</details>
+{%- else -%}
 <div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" aria-label="Passive tree: {{ node_list | length }} allocated passives{% if keystones %}, keystones: {{ keystones | join(', ') }}{% endif %}">Loading passive tree&hellip;</div>
 <details class="pt-fallback">
   <summary>Allocated notables and keystones ({{ notable_list | length }})</summary>
@@ -16,5 +40,6 @@
   {% endfor %}
   </ul>{% else %}<p>No notable passives allocated.</p>{% endif %}
 </details>
+{%- endif %}
 <script src="/static/tree.js" defer></script>
 {%- endmacro %}

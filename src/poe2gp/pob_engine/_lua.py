@@ -146,7 +146,8 @@ local alsoCounts = {
 
 -- JSON text: { sources = {stat = {{src, value, name}}}, info = {...}, warnings = {...} }
 function __p2gp_collect(statList, itemIds)
-  local res = { sources = {}, info = {}, warnings = {}, runes = {} }
+  local res = { sources = {}, info = {}, warnings = {}, runes = {}, conditions = {},
+                condition_errors = {} }
   local modDB = build.calcsTab.mainEnv and build.calcsTab.mainEnv.player
     and build.calcsTab.mainEnv.player.modDB
   if modDB then
@@ -197,6 +198,11 @@ function __p2gp_collect(statList, itemIds)
         if modLine.line and not modLine.disabled then runes[#runes + 1] = tostring(modLine.line) end
       end
       res.runes[tostring(id)] = runes
+      -- lines that only work under a condition (see __p2gp_item_conditions in p2gp_ops.lua)
+      -- a failure here must never fail the calculation: no conditions, and the error is logged
+      local okCond, rows = pcall(__p2gp_item_conditions, item)
+      res.conditions[tostring(id)] = okCond and rows or {}
+      if not okCond then res.condition_errors[tostring(id)] = tostring(rows) end
       for _, listName in ipairs({"enchantModLines", "runeModLines", "implicitModLines",
                                  "explicitModLines"}) do
         for _, modLine in ipairs(item[listName] or {}) do
@@ -232,6 +238,30 @@ def _as_list(value: Any) -> list:
     return value if isinstance(value, list) else []
 
 
+def _condition_rows(rows: Any) -> list[dict]:
+    """Conditional item lines as plain data: {line, kind, range, config_var, conditions: [{type,
+    var, actor?, neg?, any?, config_var?}]}."""
+    out: list[dict] = []
+    for row in _as_list(rows):
+        if not isinstance(row, dict) or not row.get("line"):
+            continue
+        conditions = [
+            {k: (_clean(v) if isinstance(v, str) else v) for k, v in c.items()}
+            for c in _as_list(row.get("conditions"))
+            if isinstance(c, dict)
+        ]
+        item: dict[str, Any] = {
+            "line": _clean(str(row["line"])),
+            "kind": str(row.get("kind") or ""),
+            "range": _num(row.get("range")),
+            "conditions": conditions,
+        }
+        if row.get("config_var"):
+            item["config_var"] = str(row["config_var"])
+        out.append(item)
+    return out
+
+
 # op name (as sent over the pipe) -> PobRuntime method
 OPS: dict[str, str] = {
     "evaluate": "op_evaluate",
@@ -241,6 +271,9 @@ OPS: dict[str, str] = {
     "export_buffs": "op_export_buffs",
     "trade_weights": "op_trade_weights",
     "item_texts_from_trade": "op_item_texts_from_trade",
+    "config_options": "op_config_options",
+    "conditional_lines": "op_conditional_lines",
+    "condition_sources": "op_condition_sources",
 }
 
 
@@ -337,6 +370,41 @@ class PobRuntime:
     def op_rune_names(self) -> list[str]:
         return [str(n) for n in _as_list(self._json("__p2gp_rune_names").get("names"))]
 
+    def op_config_options(self) -> list[dict]:
+        """Every Configuration-tab option: var, type, label, default (bool), conditions (the
+        ``Condition:`` flags its check box sets; ``enemy:`` prefix for enemy ones)."""
+        rows = _as_list(self._json("__p2gp_config_options").get("options"))
+        return [
+            {
+                "var": str(r["var"]),
+                "type": str(r.get("type") or ""),
+                "label": _clean(str(r.get("label") or r["var"])),
+                "default": bool(r.get("default")),
+                "conditions": [str(c) for c in _as_list(r.get("conditions"))],
+            }
+            for r in rows
+            if isinstance(r, dict) and r.get("var")
+        ]
+
+    def op_conditional_lines(self, xml: str, slots: list[str]) -> dict[str, list[dict]]:
+        self._load(xml)
+        data = self._json("__p2gp_conditional_lines", json.dumps(list(slots)))
+        return {
+            str(slot): _condition_rows(rows) for slot, rows in _as_dict(data.get("slots")).items()
+        }
+
+    def op_condition_sources(self, xml: str) -> dict[str, list[dict]]:
+        self._load(xml)
+        data = self._json("__p2gp_condition_sources")
+        return {
+            str(var): [
+                {k: _clean(str(v)) for k, v in row.items() if v is not None}
+                for row in _as_list(rows)
+                if isinstance(row, dict)
+            ]
+            for var, rows in data.items()
+        }
+
     def op_export_buffs(self, xml: str, tree: dict | None = None) -> str:
         self._load(xml)
         if tree:
@@ -419,6 +487,14 @@ class PobRuntime:
         except self._lupa.LuaError as exc:
             raise EngineError(f"PoB error: {_clean(str(exc))[:300]}") from exc
         slot_of, names, sockets = xmlswap.summarize(xml)  # one parse of the XML
+        conditions: list[dict] = []
+        for item_id, err in _as_dict(extra.get("condition_errors")).items():
+            logger.warning(
+                "could not list conditional lines of item %s: %s", item_id, _clean(str(err))
+            )
+        for item_id, rows in _as_dict(extra.get("conditions")).items():
+            for row in _condition_rows(rows):
+                conditions.append({"slot": slot_of.get(item_id, ""), **row})
         for item_id, lines in _as_dict(extra.get("runes")).items():
             slot = slot_of.get(item_id)
             if slot in sockets and _as_list(lines) and not sockets[slot]["runes"]:
@@ -447,6 +523,7 @@ class PobRuntime:
             sockets=sockets,
             info=info,
             warnings=warnings,
+            conditions=conditions,
         )
 
 

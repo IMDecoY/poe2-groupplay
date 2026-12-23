@@ -1,5 +1,7 @@
 {% from "_item_card.html" import card_body %}
-{% from "_planner_macros.html" import check_list %}
+{% from "_planner_macros.html" import check_list, needs_block %}
+{% from "_item_visual.html" import diff_pair, raw_box, item_figure %}
+{% from "_tree.html" import passive_tree %}
 <section class="pl-result pl-adv-result" aria-label="Details of {{ sh.title }}">
   <header class="pl-result-head">
     <p class="pl-result-swap"><span class="pl-slot-tag">{{ sh.slot }}</span>
@@ -11,9 +13,22 @@
     </p>
   </header>
   <p class="muted pl-note">Shown from the stored check: nothing was calculated again.</p>
+  {{ needs_block(sh.needs, sh.loses) }}
   {% if sh.tree %}<p><strong>Passive tree:</strong> {{ sh.tree }}.</p>{% endif %}
-  <div class="pl-result-body">
-    {% if sh.card %}<div class="pl-itemcard">{{ card_body(sh.card, "adv" ~ sh.id) }}</div>{% endif %}
+  {% if sh.tree_view %}
+  <div class="pl-tree-show">
+    {% if sh.tree_view.note %}<p class="muted">{{ sh.tree_view.note }}</p>{% endif %}
+    {{ passive_tree(sh.tree_view.version, sh.tree_view.nodes, sh.tree_view.ascendancy, sh.tree_view.class_name, sh.tree_view.notables, sh.tree_view.changes) }}
+  </div>
+  {% endif %}
+  {% if sh.pair %}
+  <div class="pl-pair">
+    {{ diff_pair(sh.pair, "adv" ~ sh.id) }}
+    {{ raw_box(sh.raw_after, "adv" ~ sh.id) }}
+  </div>
+  {% endif %}
+  <div class="pl-result-body{% if sh.pair %} pl-result-body-pair{% endif %}">
+    {% if sh.card and not sh.pair %}<div class="pl-itemcard">{{ card_body(sh.card, "adv" ~ sh.id) }}</div>{% endif %}
     <div class="pl-delta">
       <div class="table-wrap">
         <table class="pl-table">

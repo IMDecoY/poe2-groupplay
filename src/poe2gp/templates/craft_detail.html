@@ -1,5 +1,5 @@
 {% extends "base.html" %}
-{% from "_craft_actions.html" import item_card, money, div, target_lines, status_tag %}
+{% from "_craft_actions.html" import item_card, shared_card, money, div, status_tag, cur_icon, label_badge %}
 {% block title %}{{ craft.title }} - Craft list - {{ league.name }} - PoE2 Group Play{% endblock %}
 {% block head %}<link rel="stylesheet" href="/static/craft.css">{% endblock %}
 {% block content %}
@@ -10,13 +10,7 @@
 {% if error %}<p class="error" role="alert">{{ error }}</p>{% endif %}
 
 <section class="cd-head">
-  <div class="craft-card">
-    <span class="item-card rarity-rare craft-itemcard">
-      <span class="ic-head"><span class="ic-name">{{ craft.base_name }}</span><span class="ic-base">wanted modifiers</span></span>
-      <span class="ic-req">item level {{ craft.ilvl }} &middot; {{ craft.owner_name }}{% if craft.source == "build" %} &middot; from a build{% endif %}</span>
-      <span class="ic-block ic-explicits">{{ target_lines(target_chips) }}</span>
-    </span>
-  </div>
+  <div><p class="cd-cap muted">Target item &middot; {{ craft.owner_name }}{% if craft.source == "build" %} &middot; from a build{% endif %}</p>{{ shared_card(target_card) }}</div>
   {% if current %}<div><p class="cd-cap muted">Current item (from the last paste)</p>{{ item_card(current) }}</div>{% endif %}
   <div class="cd-summary panel">
     {% if plan_total %}
@@ -43,6 +37,22 @@
   </div>
 </section>
 
+{% if methods_on %}
+<section id="methods" class="panel cd-methods" data-testid="methods-loading" aria-busy="true"
+         hx-get="/l/{{ league.slug }}/crafts/{{ craft.id }}/methods" hx-trigger="load, buy-loaded from:body" hx-swap="outerHTML">
+  <h2>Methods compared</h2>
+  <p class="loading" role="status"><span class="spinner" aria-hidden="true"></span> Comparing methods on live prices&hellip; this takes a few seconds.</p>
+  <noscript><p class="muted">The method comparison needs JavaScript.</p></noscript>
+</section>
+{% endif %}
+{% if buy_on %}
+<section id="buy" class="panel cd-buy" data-testid="buy-loading" aria-busy="true"
+         hx-get="/l/{{ league.slug }}/crafts/{{ craft.id }}/buy" hx-trigger="load delay:200ms" hx-swap="outerHTML">
+  <h2>Buy it finished</h2>
+  <p class="loading" role="status"><span class="spinner" aria-hidden="true"></span> Searching the trade site (instant buyout only)&hellip;</p>
+</section>
+{% endif %}
+
 {% if mode != "none" %}
 <section class="panel cd-path" id="path">
   <h2>{% if mode == "route" %}Craft path{% else %}Next step{% endif %}</h2>
@@ -62,6 +72,7 @@
         <div class="tl-head">
           <strong class="tl-title">{{ a.title }}</strong>
           <span class="cert cert-{{ a.certainty }}">{{ a.certainty }}</span>
+          {% for l in a.labels %}{{ label_badge(l, label_help) }}{% endfor %}
           {% if r.done %}<span class="tl-donetag">done &times;{{ r.done.attempts }}{% if not r.done.unknown %}, {{ money(r.done.cost, epd) }}{% endif %}</span>{% endif %}
         </div>
         {% if a.explanation %}<p class="tl-expl">{{ a.explanation }}</p>{% endif %}
@@ -69,13 +80,14 @@
         {% if a.removal_target %}<p class="muted">Removes: {{ a.removal_target }}</p>{% endif %}
         {% if a.currencies or a.omen %}
         <div class="ca-uses">
-          {% for c in a.currencies %}<span class="chip">{{ c.qty }} &times; {{ c.name }}{% if c.price_div is not none %} <span class="muted">({{ div(c.price_div) }} div)</span>{% endif %}</span>{% endfor %}
-          {% if a.omen %}<span class="chip chip-omen">{{ a.omen }}{% if a.omen_price_div is not none %} <span class="muted">({{ div(a.omen_price_div) }} div)</span>{% endif %}</span>{% endif %}
+          {% for c in a.currencies %}<span class="chip">{{ cur_icon(c.name, images, 20) }}{{ c.qty }} &times; {{ c.name }}{% if c.price_div is not none %} <span class="muted">({{ div(c.price_div) }} div)</span>{% endif %}</span>{% endfor %}
+          {% if a.omen %}<span class="chip chip-omen rule-tip" tabindex="0">{{ cur_icon(a.omen, images, 20) }}{{ a.omen }}{% if a.omen_price_div is not none %} <span class="muted">({{ div(a.omen_price_div) }} div)</span>{% endif %}{% if a.omen_text %}<span class="rule-text" role="tooltip" data-testid="omen-text"><b>{{ a.omen }}</b>: {{ a.omen_text }}</span>{% endif %}</span>{% endif %}
         </div>
         {% endif %}
         <dl class="tl-nums">
           <div><dt>Tries</dt><dd>
-            {% if a.certainty == "certain" and a.tries_est == 1 %}1
+            {% if a.loss_pct is not none %}1 <span class="est" data-testid="loss-chance">{% if a.loss_pct > 0 %}chance to lose a wanted mod: {{ a.loss_pct }}%{% else %}no wanted mod at risk{% endif %}</span>
+            {% elif a.certainty == "certain" and a.tries_est == 1 %}1
             {% elif a.tries_est is not none %}~{{ a.tries_est }} <span class="est">estimate, equal mod odds</span>
             {% else %}<span class="muted">unknown</span>{% if a.estimate_note %} <span class="est">{{ a.estimate_note }}</span>{% endif %}{% endif %}
           </dd></div>

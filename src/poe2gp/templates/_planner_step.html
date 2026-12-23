@@ -1,3 +1,4 @@
+{% from "_item_visual.html" import item_figure %}
 {#- One step card. Context: c (planner_view.step_cards row), can_edit, plan, league, csrf_token, loop index in `num`. -#}
 {% set s = c.step %}
 {% set num = c.num %}
@@ -13,6 +14,7 @@
     </div>
     <h3 class="pl-step-title">{{ s.title }}</h3>
     {% if s.detail %}<p class="pl-prose pl-step-detail">{{ s.detail }}</p>{% endif %}
+    {% if c.item_card %}<div class="pl-step-item">{{ item_figure(c.item_card, "step" ~ s.id, s.item_text) }}</div>{% endif %}
     <div class="pl-step-meta">
       {% if s.est_cost %}<span class="pl-cost" title="Estimated cost">{{ s.est_cost }}</span>{% endif %}
       {% set trade = s.trade_url|trade_href %}{% if trade %}<a class="pl-trade" href="{{ trade }}" target="_blank" rel="noopener noreferrer">Search on trade<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}

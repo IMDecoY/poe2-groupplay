@@ -15,7 +15,7 @@ import multiprocessing
 import os
 import re
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import replace
 from multiprocessing.connection import Connection
 from pathlib import Path
@@ -42,6 +42,8 @@ TRADE_WEIGHTS_TIMEOUT_FACTOR = 4  # weighting a slot tests hundreds of mods (a f
 MAX_TRADE_ITEMS = 10  # listings per item_texts_from_trade call (one fetch page)
 MAX_TRADE_JSON = 400_000
 _STAT_NAME = re.compile(r"^[A-Za-z][A-Za-z0-9_]{0,39}$")
+_CONFIG_NUMBER_TYPES = frozenset({"count", "countAllowZero", "integer", "float"})
+MAX_CONFIG_OVERRIDES = 40
 
 ChildTarget = Callable[[Connection, str], None]
 
@@ -107,6 +109,7 @@ class PobEngine:
         self.max_evaluations = max_evaluations
         self._evaluations = 0
         self._rune_names: frozenset[str] | None = None
+        self._config_options: list[dict] | None = None
         self.timeout = timeout
         self.start_timeout = start_timeout
         self.idle_timeout = idle_timeout
@@ -136,17 +139,21 @@ class PobEngine:
         *,
         tree: dict | None = None,
         imported_buffs: str | None = None,
+        config_overrides: Mapping[str, bool | float] | None = None,
     ) -> EvalResult:
         """Calculate the build with the swaps, custom modifiers, passive tree edit and party
         buffs applied.
 
         ``tree`` = {"alloc": [node ids], "dealloc": [node ids]} (``info["tree_delta"]`` reports
         the change). ``imported_buffs`` = an ``export_buffs`` document: the build then plays the
-        carry that receives those buffs.
+        carry that receives those buffs. ``config_overrides`` = Configuration-tab inputs to set
+        before calculating, {var: bool | number} (names from ``config_options``; unknown or
+        mistyped ones raise ``EngineInputError``).
         """
         # input errors come first: nothing is started for a request that cannot be valid
+        overrides = self._config_overrides(config_overrides)
         xml, new_ids, notes = xmlswap.prepare_with_warnings(
-            pob_xml, swaps, custom_mods, imported_buffs
+            pob_xml, swaps, custom_mods, imported_buffs, overrides
         )
         tree = xmlswap.validate_tree(tree)
         result = self._call(
@@ -174,14 +181,107 @@ class PobEngine:
         custom_mods: Sequence[str] = (),
         *,
         tree: dict | None = None,
+        config_overrides: Mapping[str, bool | float] | None = None,
     ) -> str:
         """The buffs this build exports to a party member, as the document PoB's Party import
         reads (``<PathOfBuilding2><Party><ExportedBuffs name=...>``). Feed it to ``evaluate(...,
-        imported_buffs=...)`` of the carry."""
-        xml, _, _ = xmlswap.prepare_with_warnings(pob_xml, swaps, custom_mods)
+        imported_buffs=...)`` of the carry. ``config_overrides`` as for ``evaluate``."""
+        overrides = self._config_overrides(config_overrides)
+        xml, _, _ = xmlswap.prepare_with_warnings(pob_xml, swaps, custom_mods, None, overrides)
         tree = xmlswap.validate_tree(tree)
         out = self._call("export_buffs", {"xml": xml, "tree": tree}, self.timeout)
         xmlswap.parse_buffs(out)  # sanity: what PoB gave us must be valid for the import
+        return out
+
+    # -- configuration options and conditions ----------------------------------------------
+
+    def config_options(self) -> list[dict]:
+        """PoB's Configuration-tab options (cached): [{var, type, label, default, conditions}].
+        ``default`` is the checkbox default; ``conditions`` the ``Condition:`` flags it sets
+        (``enemy:`` prefix for enemy conditions)."""
+        if self._config_options is None:
+            self._config_options = self._call("config_options", {}, self.timeout)
+        return self._config_options
+
+    def default_on_config(self, pob_xml: str) -> list[dict]:
+        """The check-box options PoB switches ON for every new build (``defaultState = true``),
+        and whether this build's export sets them: [{var, label, explicit, value}].
+
+        PoB's export only writes an input when it differs from the default, so ``explicit`` is
+        True for an option the export names (``value`` is then what it says); otherwise the
+        option is on only because PoB assumes so (``value`` True). Such an assumption can inflate
+        a recommendation (e.g. "while your Companion is in your Presence").
+        """
+        set_inputs = xmlswap.config_inputs(pob_xml)
+        out: list[dict] = []
+        for opt in self.config_options():
+            if opt["type"] != "check" or not opt["default"]:
+                continue
+            explicit = opt["var"] in set_inputs
+            value = bool(set_inputs[opt["var"]]) if explicit else True
+            out.append(
+                {"var": opt["var"], "label": opt["label"], "explicit": explicit, "value": value}
+            )
+        return out
+
+    def conditional_lines(
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        slots: Sequence[str] | None = None,
+    ) -> dict[str, list[dict]]:
+        """Item lines that only work under a condition, per slot, after the swaps.
+
+        ``slots`` defaults to the slots the swaps touch (every slot when there are no swaps).
+        Each row: {line, kind (the item list: "runeModLines", "explicitModLines", ...),
+        range, conditions: [{type: Condition | ActorCondition, var, actor?, neg?, any?,
+        config_var?}], config_var?}. ``config_var`` names the Configuration-tab option that
+        sets the (first positive) condition, when one exists. Only lines with a condition
+        tag are listed; disabled variant lines and unparsed lines are skipped.
+        """
+        xml = xmlswap.prepare(pob_xml, swaps)[0]
+        if slots is None:
+            known = xmlswap.list_slots(pob_xml)
+            slots = [sw.slot for sw in swaps] if swaps else known
+        wanted = list(dict.fromkeys(str(x) for x in slots))
+        return self._call("conditional_lines", {"xml": xml, "slots": wanted}, self.timeout)
+
+    def condition_sources(self, pob_xml: str) -> dict[str, list[dict]]:
+        """What grants a conditional option in this build: {config var: [{skill, item?, slot?}]}.
+        Only ``companionInPresence`` (skills that create a companion, e.g. Werewolf Pack from
+        Alpha's Howl) is known; other options have no entry."""
+        xml = xmlswap.prepare(pob_xml)[0]
+        return self._call("condition_sources", {"xml": xml}, self.timeout)
+
+    def _config_overrides(
+        self, overrides: Mapping[str, bool | float] | None
+    ) -> dict[str, bool | float] | None:
+        """Validated copy of ``overrides`` (names against PoB's option list, value types)."""
+        if not overrides:
+            return None
+        if not isinstance(overrides, Mapping) or len(overrides) > MAX_CONFIG_OVERRIDES:
+            raise EngineInputError("config_overrides must be a small mapping")
+        for name, value in overrides.items():
+            if not isinstance(name, str) or not _STAT_NAME.match(name):
+                raise EngineInputError(f"invalid config option name {name!r}")
+            if not isinstance(value, (bool, int, float)) or (
+                not isinstance(value, bool) and not math.isfinite(value)
+            ):
+                raise EngineInputError(f"config option {name} needs a boolean or a number")
+        catalog = {o["var"]: o for o in self.config_options()}
+        out: dict[str, bool | float] = {}
+        for name, value in overrides.items():
+            opt = catalog.get(name)
+            if opt is None:
+                raise EngineInputError(f"unknown config option {name!r}")
+            if opt["type"] == "check" and isinstance(value, bool):
+                out[name] = value
+            elif opt["type"] in _CONFIG_NUMBER_TYPES and not isinstance(value, bool):
+                out[name] = float(value)
+            else:
+                raise EngineInputError(
+                    f"config option {name} ({opt['type']}) cannot take {value!r}"
+                )
         return out
 
     def tree_info(self, pob_xml: str, max_points: int = 6) -> dict:
@@ -499,9 +599,15 @@ def evaluate(
     *,
     tree: dict | None = None,
     imported_buffs: str | None = None,
+    config_overrides: Mapping[str, bool | float] | None = None,
 ) -> EvalResult:
     return get_engine().evaluate(
-        pob_xml, swaps, custom_mods, tree=tree, imported_buffs=imported_buffs
+        pob_xml,
+        swaps,
+        custom_mods,
+        tree=tree,
+        imported_buffs=imported_buffs,
+        config_overrides=config_overrides,
     )
 
 
@@ -523,8 +629,29 @@ def export_buffs(
     custom_mods: Sequence[str] = (),
     *,
     tree: dict | None = None,
+    config_overrides: Mapping[str, bool | float] | None = None,
 ) -> str:
-    return get_engine().export_buffs(pob_xml, swaps, custom_mods, tree=tree)
+    return get_engine().export_buffs(
+        pob_xml, swaps, custom_mods, tree=tree, config_overrides=config_overrides
+    )
+
+
+def config_options() -> list[dict]:
+    return get_engine().config_options()
+
+
+def default_on_config(pob_xml: str) -> list[dict]:
+    return get_engine().default_on_config(pob_xml)
+
+
+def conditional_lines(
+    pob_xml: str, swaps: Sequence[Swap] = (), slots: Sequence[str] | None = None
+) -> dict[str, list[dict]]:
+    return get_engine().conditional_lines(pob_xml, swaps, slots)
+
+
+def condition_sources(pob_xml: str) -> dict[str, list[dict]]:
+    return get_engine().condition_sources(pob_xml)
 
 
 def tree_info(pob_xml: str, max_points: int = 6) -> dict:

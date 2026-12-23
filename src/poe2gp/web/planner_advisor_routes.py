@@ -17,7 +17,7 @@ from typing import Any
 from fastapi import APIRouter, Depends, Form, HTTPException, Request
 from fastapi.responses import HTMLResponse, Response
 
-from poe2gp import db, planner, planner_checks, planner_finder
+from poe2gp import db, gear_view, planner, planner_checks, planner_finder
 from poe2gp.auth import User, csrf_protect, require_user
 from poe2gp.pob_engine.types import (
     Engine,
@@ -27,6 +27,7 @@ from poe2gp.pob_engine.types import (
 )
 from poe2gp.web import planner_advisor_view as adv
 from poe2gp.web import planner_view as pv
+from poe2gp.web import planner_visuals
 from poe2gp.web.deps import get_conn, league_dep
 from poe2gp.web.planner_routes import (
     EVAL_LIMIT,
@@ -270,6 +271,50 @@ def advisor_carry_unlink(
     return _redirect(_plan_url(league, plan.id, notice=notice, anchor="advisor"))
 
 
+# --------------------------------------------------------------------------- conditions
+
+BAD_CONDITIONS = "Those conditions were not understood."
+TOO_MANY_CONDITIONS = (
+    f"At most {planner.MAX_CONFIRMED_CONDITIONS} conditions can be confirmed for one plan."
+)
+
+
+@router.post("/l/{slug}/planner/{plan_id}/conditions")
+def advisor_conditions(
+    request: Request,
+    plan_id: int,
+    vars: list[str] = Form([], max_length=2000),  # noqa: A002 (form field name)
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    engine: Engine = Depends(planner_engine),
+    start: FinderStart = Depends(finder_start),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """Owner form "conditions I keep up" (e.g. a summoned companion): the advisor ranks options
+    that need them with the condition on, then a new check starts."""
+    plan = _owned_plan(conn, league, plan_id, user)
+    chosen = list(dict.fromkeys(v.strip() for v in vars if v.strip()))
+    # the same rules as the setter, so the message is ours and the setter never disagrees
+    if len(chosen) > planner.MAX_CONFIRMED_CONDITIONS:
+        return _fail(request, conn, league, user, engine, plan, TOO_MANY_CONDITIONS, 400)
+    if not all(planner._CONDITION_VAR.match(v) for v in chosen):
+        return _fail(request, conn, league, user, engine, plan, BAD_CONDITIONS, 400)
+    try:
+        planner.set_confirmed_conditions(conn, plan.id, user, chosen)
+    except PermissionError:
+        raise HTTPException(
+            status_code=403, detail="Only the owner of a plan can change it"
+        ) from None
+    except KeyError:
+        raise HTTPException(status_code=404, detail="Plan not found") from None
+    except ValueError:
+        return _fail(request, conn, league, user, engine, plan, BAD_CONDITIONS, 400)
+    started = _kick_limited(conn, user, plan, "manual", start, engine)
+    notice = "conditions_saved" if started else "conditions_saved_nocheck"
+    return _redirect(_plan_url(league, plan.id, notice=notice, anchor="advisor"))
+
+
 # --------------------------------------------------------------------------- one suggestion
 
 
@@ -324,6 +369,19 @@ def _show_view(
         raise HTTPException(status_code=404, detail="Plan has no current build")
     swap = adv.swap_of(sug)
     card = pv.paste_card(str(swap["item_text"])) if swap else None
+    pair = None
+    if swap:
+        catalog = gear_view.get_catalog()
+        old_name = before.slots.get(sug.slot, "")
+        pair = planner_visuals.diff_pair(
+            planner_visuals.equipped_texts(before.pob_code).get(sug.slot),
+            str(swap["item_text"]),
+            catalog,
+            now_fallback=gear_view.item_card(old_name, catalog=catalog) if old_name else None,
+        )
+    tree_view = (
+        planner_visuals.tree_view(before.pob_code, sug.variant) if sug.lever == "tree" else None
+    )
     name = card["name"] if card else ""
     after = _after_result(sug, name)
     targets = _targets(conn, plan.id)
@@ -342,6 +400,11 @@ def _show_view(
         "old_name": before.slots.get(sug.slot, "") if swap else "",
         "new_name": name,
         "card": card,
+        "pair": pair if pair and pair["after"] else None,
+        "raw_after": str(swap["item_text"]) if swap else "",
+        "tree_view": tree_view,
+        "needs": row["needs"],
+        "loses": row["loses"],
         "ehp": pv.ehp_headline(before.stats, sug.stats),
         "rows": key_rows,
         "other_rows": other_rows,

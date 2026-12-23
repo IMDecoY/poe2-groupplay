@@ -367,6 +367,70 @@ def test_seed_size_and_tiers(tmp_path: Path) -> None:
     assert desecrated["AlliesInPresenceAllDamage"].tiers[0].mod.level == 97
 
 
+# --------------------------------------------------------------------------- K-1 (1.0.0.5.3)
+
+
+def test_desecrated_pools_built() -> None:
+    """Desecrated prefix/suffix mods grouped by league spawn tag, item-class
+    eligibility read from the weight-1 spawn tags (the group tag itself excluded)."""
+    mods, bases = _repoe()
+    data = build_craft_data(mods, bases, _pages())
+    pools = data["desecrated"]
+    assert set(pools) == {"ulaman_mod", "amanamu_mod", "kurgal_mod", "breach_desecration"}
+    amanamu = {row["id"]: row for row in pools["amanamu_mod"]}
+    assert amanamu["AbyssModAmuletAmanamuSuffixAuraMagnitude"]["classes"] == ["amulet"]
+    assert pools["kurgal_mod"] == []  # no fixture mod with that tag
+    ulaman = {row["id"]: row for row in pools["ulaman_mod"]}
+    row = ulaman["DesecratedIncreasedManaUlaman"]
+    assert row["side"] == "prefix"
+    assert row["classes"] == ["ring", "sceptre"]  # weight-1 tags, group tag excluded
+    breach = {row["id"]: row for row in pools["breach_desecration"]}
+    assert breach["DesecratedBreachSuffix"]["side"] == "suffix"
+    assert breach["DesecratedBreachSuffix"]["classes"] == ["sceptre"]
+
+
+def test_desecrated_mods_kept_in_mods(tmp_path: Path) -> None:
+    """League desecrated mods stay resolvable by id even when no in-scope base tag
+    matches their spawn list (breach_desecration only)."""
+    mods, bases = _repoe()
+    data = build_craft_data(mods, bases, _pages())
+    assert data["mods"]["DesecratedBreachSuffix"]["domain"] == "desecrated"
+    assert data["mods"]["DesecratedIncreasedManaUlaman"]["domain"] == "desecrated"
+    p = tmp_path / "cd_desec.json"
+    save_craft_data(p, data)
+    cd = load_craft_data(p)
+    assert {m.id for m in cd.desecrated["ulaman_mod"]} == {"DesecratedIncreasedManaUlaman"}
+    assert cd.desecrated["breach_desecration"][0].id == "DesecratedBreachSuffix"
+    assert all(m.domain == "desecrated" for m in cd.desecrated["ulaman_mod"])
+
+
+def test_forgemark_bone_descriptions_kept() -> None:
+    """Forgemark materials, Upgrading Forgemark, Bloodvials and Cranium bones keep
+    their base_items description (markup kept) alongside every currency/omen."""
+    mods, bases = _repoe()
+    data = build_craft_data(mods, bases, _pages())
+    cur = data["currencies"]
+    assert "[Forgemark]" in cur["Crimson Iron"]
+    assert "UpgradingForgemark" in cur["Sanguar Resin"]
+    assert "[Bloodmark]" in cur["Bloodvial of Komaki"]
+    assert cur["Preserved Cranium"] == "[Abyssalify|Desecrates] a [ItemRarity|Rare] [Jewel]"
+    assert "Omen of Whittling" in cur and "Gnawed Jawbone" in cur
+
+
+def test_version_stored(tmp_path: Path) -> None:
+    """The fetch stores the RePoE index version; a pure build has none."""
+    mods, bases = _repoe()
+    assert "version" not in build_craft_data(mods, bases, _pages())  # fetch adds it
+    data, failures, skipped = fetch_craft_data(
+        _craft_client(ROBOTS_ALLOW, []), sleep=lambda _s: None
+    )
+    assert failures == [] and skipped == []
+    assert data["version"] == "1.0.0.2.8"  # the fixture index page version
+    p = tmp_path / "cd.json"
+    save_craft_data(p, data)
+    assert load_craft_data(p).version == "1.0.0.2.8"
+
+
 # --------------------------------------------------------------------------- CLI
 
 
@@ -417,3 +481,36 @@ def test_cli_refresh_over_existing_seed(tmp_path: Path, capsys: pytest.CaptureFi
     out3 = capsys.readouterr().out
     assert "refusing to save 0 effects" in out3
     assert load_craft_data(out).base_by_name("Clasped Sceptre") is not None  # seed intact
+
+
+def test_currency_whitelist_keeps_tiers_and_unmodelled_crafting_items() -> None:
+    """R3/R9: Greater/Perfect Transmutation and Regal, catalysts, fluxes and Orbs of
+    Sacrifice are kept (rules or the 'not modelled' list need them); the plain "Gold"
+    currency (a suffix match for the Forgemark materials) and unrelated currency are not."""
+    mods, bases = _repoe()
+    cur = build_craft_data(mods, bases, _pages())["currencies"]
+    for name in (
+        "Greater Orb of Transmutation",
+        "Perfect Orb of Transmutation",
+        "Greater Regal Orb",
+        "Perfect Regal Orb",
+        "Flesh Catalyst",
+        "Blazing Flux",
+        "Yaomac's Orb of Sacrifice",
+    ):
+        assert name in cur, name
+    assert "Gold" not in cur  # exact Forgemark names only, no suffix match
+    assert "Blacksmith's Whetstone" not in cur
+    assert "Thaumaturgic Flux (Level 1)" not in cur  # upgrades gems, not items
+    assert "Crimson Iron" in cur  # a real Forgemark material still matches
+
+
+def test_bundled_seed_holds_the_tiers_and_not_gold() -> None:
+    cur = load_craft_data().currencies
+    for name in (
+        "Greater Orb of Transmutation",
+        "Perfect Orb of Augmentation",
+        "Perfect Regal Orb",
+    ):
+        assert name in cur, name
+    assert "Gold" not in cur and "Flesh Catalyst" in cur

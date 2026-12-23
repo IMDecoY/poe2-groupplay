@@ -1,4 +1,5 @@
 {% from "_item_card.html" import card_body %}
+{% from "_item_visual.html" import raw_box %}
 {% set r = result %}
 <section class="pl-result" aria-label="Result for {{ r.new_name }}">
   <header class="pl-result-head">
@@ -63,6 +64,8 @@
       {% endif %}
     </div>
   </div>
+
+  {% if r.card and r.item_text %}{{ raw_box(r.item_text, "result") }}{% endif %}
 
   <div class="pl-result-checks">
     <h3>Checks after the swap</h3>

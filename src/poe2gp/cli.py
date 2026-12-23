@@ -497,6 +497,10 @@ def _cmd_craft_data(cfg: Settings, args: argparse.Namespace, factory: ClientFact
                 ),
                 len(current.essences),
             ),
+            "desecrated": (
+                sum(len(v) for v in data["desecrated"].values()),
+                sum(len(v) for v in current.desecrated.values()),
+            ),
         }
         for key, (new, before) in counts.items():
             if not new or new < before // 2:
@@ -508,7 +512,8 @@ def _cmd_craft_data(cfg: Settings, args: argparse.Namespace, factory: ClientFact
     _out(
         f"craft data saved (version {data['version']}): {len(data['bases'])} bases, "
         f"{len(data['mods'])} mods, {len(data['essences'])} essences, "
-        f"{len(data['alloys'])} alloys, {len(data['currencies'])} currencies; "
+        f"{len(data['alloys'])} alloys, {len(data['currencies'])} currencies, "
+        f"{sum(len(v) for v in data['desecrated'].values())} desecrated; "
         f"{size_mb:.2f} MB -> {out}"
     )
     return 0
@@ -1281,6 +1286,16 @@ def _add_planner_parser(sub: Any) -> None:
     p.add_argument("plan_id", type=int)
     p.add_argument("budget", metavar="DIV|none", help="divines, or 'none' for no limit")
 
+    p = ps.add_parser(
+        "conditions",
+        help="Show or set the PoB config conditions the owner confirms (e.g. companionInPresence)",
+    )
+    p.add_argument("plan_id", type=int)
+    p.add_argument("--confirm", action="append", default=[], metavar="VAR", help="confirm one")
+    p.add_argument("--unconfirm", action="append", default=[], metavar="VAR", help="drop one")
+    p.add_argument("--clear", action="store_true", help="drop every confirmed condition")
+    p.add_argument("--force", action="store_true", help="confirm names PoB does not list")
+
     p = ps.add_parser("find", help="Run the upgrade advisor now and print its rankings")
     p.add_argument("plan_id", type=int)
     p.add_argument("--json", action="store_true", help="the advisor section as JSON")
@@ -1308,6 +1323,7 @@ def _cmd_planner(conn: sqlite3.Connection, cfg: Settings, args: argparse.Namespa
         "eval": _pl_eval,
         "carry": _pl_carry,
         "budget": _pl_budget,
+        "conditions": _pl_conditions,
         "find": _pl_find,
     }
     handler = handlers.get(args.planner_command or "")
@@ -1990,6 +2006,43 @@ def _pl_budget(ctx: _PlannerCtx, args: argparse.Namespace) -> int:
         f"plan {plan.id}: budget "
         f"{'none' if updated.budget_div is None else f'{updated.budget_div:g} div'}"
     )
+    return 0
+
+
+def _check_condition_names(ctx: _PlannerCtx, names: list[str]) -> None:
+    """Refuse a name that is not a PoB check-box option (a typo would never match). Skipped when
+    the engine cannot list the options (not installed, a stand-in without the API)."""
+    from poe2gp.pob_engine import EngineError
+
+    try:
+        engine = ctx.engine()
+        listing = getattr(engine, "config_options", None)
+        if listing is None:
+            return
+        known = {o["var"] for o in listing() if o.get("type") == "check"}
+    except (_CliError, EngineError):
+        _err("planner: could not list PoB config options; names not checked")
+        return
+    unknown = [n for n in names if n not in known]
+    if unknown:
+        raise _CliError(
+            f"unknown PoB config option(s): {', '.join(unknown)} (use --force to confirm anyway)",
+            2,
+        )
+
+
+def _pl_conditions(ctx: _PlannerCtx, args: argparse.Namespace) -> int:
+    from poe2gp import planner
+
+    plan, user = ctx.user_for(args.plan_id)
+    current = [] if args.clear else list(plan.confirmed_conditions)
+    current = [v for v in current if v not in args.unconfirm]
+    if args.confirm and not args.force:
+        _check_condition_names(ctx, args.confirm)
+    current += [v for v in args.confirm if v not in current]
+    if args.clear or args.confirm or args.unconfirm:
+        plan = planner.set_confirmed_conditions(ctx.conn, plan.id, user, current)
+    _out(f"plan {plan.id}: confirmed conditions: {', '.join(plan.confirmed_conditions) or 'none'}")
     return 0
 
 

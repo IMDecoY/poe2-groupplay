@@ -1,5 +1,5 @@
 {#- Upgrade advisor panel. Served inside planner.html and alone by GET .../advisor (htmx polling). -#}
-{% from "_planner_macros.html" import csrf %}
+{% from "_planner_macros.html" import csrf, needs_block %}
 {% set plan_url = "/l/" ~ league.slug ~ "/planner/" ~ plan.id %}
 {% macro option_row(row, suffix="", with_actions=true) %}
 {% set sug = row.sug %}
@@ -15,6 +15,7 @@
     {% for c in row.chips %}<li class="pl-chip pl-d-{{ c.cls }}"><span class="pl-chip-label">{{ c.label }}</span> {% if c.arrow %}<span aria-hidden="true">{{ c.arrow }}</span> {% endif %}<strong>{{ c.text }}</strong><span class="visually-hidden"> ({{ c.word }})</span></li>{% endfor %}
   </ul>
   {% else %}<p class="muted pl-adv-detail">No change in the tracked stats.</p>{% endif %}
+  {{ needs_block(row.needs, row.loses) }}
   {% if row.fixes %}<p class="pl-adv-fixes"><span class="muted">Fixes:</span> {{ row.fixes|join(", ") }}</p>{% endif %}
   <p class="pl-adv-cost">
     <strong class="pl-price">{{ row.cost.text }}</strong>
@@ -96,6 +97,28 @@
       </form>
       {% endif %}
     </div>
+  </details>
+  {% endif %}
+
+  {% if adv.conditions.forced %}<p class="pl-adv-forced muted">Checked like a fresh character, without: {% for f in adv.conditions.forced %}{{ f.text }}{{ ", " if not loop.last }}{% endfor %}. Both sides of every comparison use the same conditions.</p>{% endif %}
+  {% if adv.conditions.options %}
+  <details class="pl-adv-conditions"{% if adv.conditions.options|length and not adv.conditions.confirmed %} open{% endif %}>
+    <summary>Conditions you keep up ({{ adv.conditions.confirmed|length }} confirmed)</summary>
+    {% if can_edit %}
+    <form method="post" action="{{ plan_url }}/conditions" class="stack pl-form">
+      {{ csrf(csrf_token) }}
+      <fieldset>
+        <legend>Tick what is true for you. Options that need it then count with it on.</legend>
+        {% for o in adv.conditions.options %}
+        {% if o.pob %}<p class="pl-check-label"><span aria-hidden="true">&#10003;</span> {{ o.text }}{% if o.source %} <span class="muted">({{ o.source }})</span>{% endif %} <span class="muted">set in your PoB</span>{% if o.on %}<input type="hidden" name="vars" value="{{ o.var }}">{% endif %}</p>
+        {% else %}<label class="pl-check-label"><input type="checkbox" name="vars" value="{{ o.var }}"{% if o.on %} checked{% endif %}> {{ o.text }}{% if o.source %} <span class="muted">({{ o.source }})</span>{% endif %}</label>{% endif %}
+        {% endfor %}
+      </fieldset>
+      <div class="pl-row"><button type="submit">Save conditions</button><span class="muted">Starts a new check.</span></div>
+    </form>
+    {% else %}
+    <ul>{% for o in adv.conditions.options %}<li>{{ o.text }}: {{ "confirmed" if o.on else "not confirmed" }}</li>{% endfor %}</ul>
+    {% endif %}
   </details>
   {% endif %}
 

@@ -6,6 +6,7 @@ text and a symbol as well as colour (arrows, words for screen readers).
 
 from __future__ import annotations
 
+import json
 import logging
 import sqlite3
 from datetime import UTC, datetime
@@ -217,6 +218,107 @@ def _sentence(text: str) -> str:
     return text[:1].upper() + text[1:]
 
 
+def _value_text(value: Any) -> str:
+    """A ranking value (fractional gain) as a signed percentage, or "?"."""
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return "?" if value in (None, "") else str(value)
+    return pct(float(value)) or "0%"
+
+
+def needs_view(variant: dict[str, Any]) -> list[dict[str, Any]]:
+    """The conditions a variant needs (``needs`` of the stored variant, may be absent)."""
+    out: list[dict[str, Any]] = []
+    for entry in variant.get("needs") or []:
+        if not isinstance(entry, dict) or not entry.get("text"):
+            continue
+        text = str(entry["text"])
+        source = str(entry.get("source") or "")
+        confirmed = bool(entry.get("confirmed"))
+        out.append(
+            {
+                "var": str(entry.get("config_var") or ""),
+                "text": text,
+                "source": source,
+                "line": f"needs: {text}" + (f" ({source})" if source else ""),
+                "on": _value_text(entry.get("value_on")),
+                "off": _value_text(entry.get("value_off")),
+                "confirmed": confirmed,
+                "origin": str(entry.get("origin") or ""),
+            }
+        )
+    return out
+
+
+def loses_view(variant: dict[str, Any]) -> list[str]:
+    """What the change takes away (``loses`` of the stored variant, may be absent)."""
+    return [str(x) for x in variant.get("loses") or [] if str(x).strip()]
+
+
+def idea_slots(conn: sqlite3.Connection, plan_id: int, limit: int = 8) -> dict[str, list[dict]]:
+    """Slot -> the top suggestions that change it (marks the tiles of the paper doll)."""
+    out: dict[str, list[dict[str, Any]]] = {}
+    try:
+        rows = planner_finder.list_suggestions(conn, plan_id, "best")[:limit]
+    except Exception:
+        logger.exception("planner advisor: could not read the top options of plan %s", plan_id)
+        return out
+    for sug in rows:
+        if sug.lever == "tree" or not sug.slot:
+            continue
+        out.setdefault(sug.slot, []).append({"id": sug.id, "title": sug.title})
+    return out
+
+
+def _confirmed(plan: planner.Plan) -> list[str]:
+    raw = getattr(plan, "confirmed_conditions", None) or []
+    if isinstance(raw, str):
+        try:
+            raw = json.loads(raw)
+        except ValueError:
+            raw = []
+    return [str(v) for v in raw] if isinstance(raw, list | tuple) else []
+
+
+def _forced_off(base: dict[str, Any]) -> list[dict[str, str]]:
+    """The default-on conditions the base was evaluated without (``forced_off`` of the run)."""
+    out: list[dict[str, str]] = []
+    for entry in base.get("forced_off") or []:
+        if isinstance(entry, dict):
+            var = str(entry.get("config_var") or entry.get("var") or "")
+            text = str(entry.get("text") or entry.get("label") or var)
+        else:
+            var = text = str(entry)
+        if var:
+            out.append({"var": var, "text": text})
+    return out
+
+
+def conditions_context(
+    plan: planner.Plan, base: dict[str, Any], rows: list[dict[str, Any]]
+) -> dict[str, Any]:
+    """Data of the owner's "conditions I keep up" form: every condition the shown options
+    need or the base was checked without, with the plan's confirmed ones ticked."""
+    confirmed = _confirmed(plan)
+    options: dict[str, dict[str, Any]] = {}
+    for item in _forced_off(base):
+        options[item["var"]] = {"var": item["var"], "text": item["text"], "source": ""}
+    for row in rows:
+        for need in row["needs"]:
+            if need["var"]:
+                options[need["var"]] = {
+                    "var": need["var"],
+                    "text": need["text"],
+                    "source": need["source"],
+                    "pob": need["origin"] == "pob",  # ticked in the user's PoB: not ours to toggle
+                }
+    for var in confirmed:
+        options.setdefault(var, {"var": var, "text": var, "source": ""})
+    for opt in options.values():
+        opt["on"] = opt["var"] in confirmed
+        opt.setdefault("pob", False)
+    return {"options": list(options.values()), "forced": _forced_off(base), "confirmed": confirmed}
+
+
 def row_view(
     sug: planner_finder.Suggestion, *, carry: bool, conn: sqlite3.Connection | None = None
 ) -> dict[str, Any]:
@@ -235,6 +337,8 @@ def row_view(
         "fixes": [str(g.get("label", g.get("key", ""))) for g in sug.gaps],
         "can_keep": swap_of(sug) is not None,
         "tree": tree_text(sug) if sug.lever == "tree" else "",
+        "needs": needs_view(sug.variant),
+        "loses": loses_view(sug.variant),
     }
 
 
@@ -313,6 +417,7 @@ def advisor_context(
         "link_hint": LINK_CARRY_HINT,
         "has_current": has_current,
         "active": False,
+        "conditions": {"options": [], "forced": [], "confirmed": []},
     }
     if not has_current:
         return ctx
@@ -365,6 +470,8 @@ def advisor_context(
             "dps": base.get("dps"),
             "has_damage": bool(base.get("has_damage")),
         }
+        shown_rows = ctx["rows"] or [r for g in ctx["gaps"] for r in g["rows"]]
+        ctx["conditions"] = conditions_context(plan, base, shown_rows)
     except Exception:
         logger.exception("planner advisor: could not read the stored results of plan %s", plan.id)
         ctx["rows"] = []

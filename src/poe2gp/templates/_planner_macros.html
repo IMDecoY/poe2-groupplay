@@ -30,3 +30,14 @@
 {%- endmacro %}
 
 {% macro csrf(token) -%}<input type="hidden" name="csrf_token" value="{{ token }}">{%- endmacro %}
+
+{#- "needs: <condition> (<source>)" with both values, and "loses: ...". Shown when the stored variant has them. -#}
+{% macro needs_block(needs, loses) -%}
+{% if needs or loses %}
+<ul class="pl-needs" aria-label="Conditions">
+  {% for n in needs %}<li class="pl-need{% if n.confirmed %} pl-need-ok{% endif %}"><span class="pl-badge pl-badge-warn"><span aria-hidden="true">&#9888;</span> {{ n.line }}</span>
+    <span class="pl-need-vals">with it <strong>{{ n.on }}</strong> &middot; without it <strong>{{ n.off }}</strong>{% if n.confirmed %} &middot; <span class="pl-need-yes"><span aria-hidden="true">&#10003;</span> you confirmed it</span>{% else %} <span class="muted">(ranked by the value without it until you confirm it)</span>{% endif %}</span></li>{% endfor %}
+  {% for l in loses %}<li class="pl-lose"><span class="pl-badge pl-badge-warn"><span aria-hidden="true">&minus;</span> loses: {{ l }}</span></li>{% endfor %}
+</ul>
+{% endif %}
+{%- endmacro %}

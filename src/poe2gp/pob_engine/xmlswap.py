@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import re
 import xml.etree.ElementTree as ET
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 
 from .types import (
     MAX_CUSTOM_MOD_CHARS,
@@ -597,6 +597,42 @@ def _active_config_set(root: ET.Element) -> ET.Element:
     return cfg
 
 
+def config_inputs(xml: str) -> dict[str, bool | float | str]:
+    """The explicit ``<Input>`` values of the build's active config set (PoB writes an input
+    only when it differs from the option's default, so absent means "default")."""
+    cfg = _active_config_set(parse(xml))
+    out: dict[str, bool | float | str] = {}
+    for node in cfg.findall("Input"):
+        name = node.get("name")
+        if not name:
+            continue
+        if node.get("boolean") is not None:
+            out[name] = node.get("boolean") == "true"
+        elif node.get("number") is not None:
+            try:
+                out[name] = float(node.get("number", ""))
+            except ValueError:
+                continue
+        elif node.get("string") is not None:
+            out[name] = node.get("string", "")
+    return out
+
+
+def _apply_config(root: ET.Element, overrides: Mapping[str, bool | float]) -> None:
+    """Write the overrides as ``<Input>`` elements of the active config set, which PoB's
+    ``ConfigTab:Load`` reads like any saved setting (the build then recalculates as if the user
+    had changed the option)."""
+    cfg = _active_config_set(root)
+    for name, value in overrides.items():
+        for old in [i for i in cfg.findall("Input") if i.get("name") == name]:
+            cfg.remove(old)
+        if isinstance(value, bool):
+            attrs = {"name": name, "boolean": "true" if value else "false"}
+        else:
+            attrs = {"name": name, "number": f"{float(value):g}"}
+        cfg.insert(0, ET.Element("Input", attrs))
+
+
 def _apply_custom(root: ET.Element, mods: Sequence[str]) -> None:
     cfg = _active_config_set(root)
     blocks = cfg.findall("CustomModifierBlock")
@@ -706,10 +742,12 @@ def prepare_with_warnings(
     swaps: Sequence[Swap] = (),
     custom_mods: Sequence[str] = (),
     imported_buffs: str | None = None,
+    config_overrides: Mapping[str, bool | float] | None = None,
 ) -> tuple[str, list[int], list[str]]:
     """Validate, then (build XML with swaps, custom modifiers and party buffs applied, new item
     ids, notes). ``imported_buffs`` is an ``export_buffs`` document that replaces the build's
-    Party ``ImportedBuffs`` (the build then plays the carry)."""
+    Party ``ImportedBuffs`` (the build then plays the carry). ``config_overrides`` (already
+    validated against PoB's option list) set Configuration-tab inputs."""
     validate(swaps, custom_mods)
     blocks = parse_buffs(imported_buffs) if imported_buffs is not None else None
     root = parse(xml)
@@ -720,6 +758,8 @@ def prepare_with_warnings(
         _apply_imported_buffs(root, blocks)
     if mods:
         _apply_custom(root, mods)
+    if config_overrides:
+        _apply_config(root, config_overrides)
     return _serialize(root), new_ids, warnings
 
 
@@ -728,9 +768,10 @@ def prepare(
     swaps: Sequence[Swap] = (),
     custom_mods: Sequence[str] = (),
     imported_buffs: str | None = None,
+    config_overrides: Mapping[str, bool | float] | None = None,
 ) -> tuple[str, list[int]]:
     """Like ``prepare_with_warnings`` without the notes."""
-    out, ids, _ = prepare_with_warnings(xml, swaps, custom_mods, imported_buffs)
+    out, ids, _ = prepare_with_warnings(xml, swaps, custom_mods, imported_buffs, config_overrides)
     return out, ids
 
 

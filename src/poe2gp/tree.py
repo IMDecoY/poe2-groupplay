@@ -6,9 +6,12 @@ The compact files ship in `static/tree/<ver>.json` and are rendered client-side 
 Compact format (all coordinates are rounded integers in tree units, y grows downwards):
   v        version string ("0_5")
   bounds   [minx, miny, maxx, maxy] of the main (non-ascendancy) tree
-  nodes    [[id, x, y, type, name, stats, asc], ...]
+  nodes    [[id, x, y, type, name, stats, asc, extra?], ...]
              type: 0 small, 1 notable, 2 keystone, 3 jewel socket, 4 class start, 5 ascendancy start
              asc:  index into `ascs` (ascendancy nodes) or -1 (main tree)
+             extra (only on some nodes, 8th element): {"q": true} quest reward (free, unconnected,
+             never offered as a removal) and/or {"options": [{name, stats}]} multiple-choice
+             variants (PoB `<VariantOverride effectId nodeId>`); the viewer styles/uses them
   ascs     [{"name", "bounds", "classes"}]  ascendancy clusters at their true position
   edges    [[a, b] | [a, b, r], ...]  straight line, or SVG arc of radius |r| (r > 0: sweep flag 1)
   starts   {class name: node id}
@@ -38,6 +41,24 @@ _VERSION_RE = re.compile(r"^\d{1,3}_\d{1,3}$")
 _NO_CURVE = 2147483647  # PoB marks "no curve" connections with INT_MAX
 
 T_SMALL, T_NOTABLE, T_KEYSTONE, T_JEWEL, T_START, T_ASC_START = range(6)
+
+
+def _extra(node: dict[str, Any]) -> dict[str, Any] | None:
+    """The optional 8th element of a compact node: quest-reward flag and multiple-choice
+    options. Returns None for plain nodes so the compact files stay small."""
+    extra: dict[str, Any] = {}
+    if node.get("isQuestReward"):  # free ascendancy notables (isFreeAllocate only) stay normal
+        extra["q"] = True
+    options = node.get("options")
+    if isinstance(options, list):
+        opts = [
+            {"name": str(o.get("name", "")), "stats": list(o.get("stats") or [])}
+            for o in options
+            if isinstance(o, dict)
+        ]
+        if opts:
+            extra["options"] = opts
+    return extra or None
 
 
 class TreeError(Exception):
@@ -150,9 +171,19 @@ def convert_tree(raw: dict[str, Any], version: str = "") -> dict[str, Any]:
             for cls in node["classesStart"]:
                 starts[cls] = nid
             name = " / ".join(node["classesStart"])
-        nodes.append(
-            [nid, round(x), round(y), ntype, name, node.get("stats") or [], asc_index.get(asc, -1)]
-        )
+        row: list[Any] = [
+            nid,
+            round(x),
+            round(y),
+            ntype,
+            name,
+            node.get("stats") or [],
+            asc_index.get(asc, -1),
+        ]
+        extra = _extra(node)
+        if extra is not None:
+            row.append(extra)
+        nodes.append(row)
         (asc_pts[asc] if asc else main_pts).append((x, y))
 
     edges: list[list[int]] = []
@@ -162,6 +193,9 @@ def convert_tree(raw: dict[str, Any], version: str = "") -> dict[str, Any]:
             tid = conn.get("id")
             other = kept.get(tid) if isinstance(tid, int) else None
             if other is None or tid == nid:
+                continue
+            # quest rewards are free, unconnected: never draw a line to them
+            if node.get("isQuestReward") or other.get("isQuestReward"):
                 continue
             if node.get("ascendancyName") != other.get("ascendancyName"):
                 continue

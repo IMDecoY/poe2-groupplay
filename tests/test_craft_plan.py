@@ -335,6 +335,8 @@ def test_no_probabilities() -> None:
     assert len(acts) > 20
     for a in acts:
         for s in _prose(a):
+            # "LIKELY" is the rules registry's confidence label (K-2), not a probability
+            s = s.replace("rule label LIKELY", "rule label")
             assert not _PROB_WORDS.search(s) and not _PROB_PCT.search(s), (a.kind, s)
         if a.pool_count:
             assert re.fullmatch(
@@ -1049,3 +1051,98 @@ def test_whittling_unknown_level_with_group_blocker_does_not_crash() -> None:
     state = _state(_mod(ALL_DMG, tier=5), replace(_mod(CRIT), level=None))
     acts = _acts(state, [Target("AlliesInPresenceAllDamage", "prefix", 2), REGEN])
     assert all(a.kind != "whittle" for a in acts)
+
+
+# --------------------------------------------------------------------------- K-6 rewire
+
+
+def test_omen_tables_are_gone() -> None:
+    """Omen/currency effects come from craft_rules (K-2): no hard-coded omen names or
+    side-word table left in the planner source."""
+    from pathlib import Path
+
+    import poe2gp.craft_plan as module
+
+    src = Path(module.__file__).read_text(encoding="utf-8")
+    assert "_SIDE_OMEN" not in src and "_omen_name" not in src
+    assert "Omen of " not in src
+    assert "Sinistral" not in src and "Dextral" not in src
+
+
+def test_action_omen_text_is_the_game_text() -> None:
+    from poe2gp.craft_rules import RULE_BY_NAME, normalize_text
+
+    states = [
+        _state(_mod(COLD), _mod(REGEN)),  # both sides open -> Sinistral Exaltation
+        _entropy_1(),  # Perfect Essence + Crystallisation
+        _state(_mod(REGEN), _mod(ATK_SPEED)),  # Necromancy
+    ]
+    seen = set()
+    for st in states:
+        for a in _acts(st, SCEPTRE_TARGETS):
+            if not a.omen:
+                continue
+            seen.add(a.omen)
+            data_text = normalize_text(DATA.currencies[a.omen])
+            assert a.omen_text == data_text, a.omen
+            assert normalize_text(RULE_BY_NAME[a.omen].game_text) == data_text, a.omen
+    assert {"Omen of Sinistral Exaltation", "Omen of Sinistral Crystallisation"} <= seen
+
+
+def test_changed_game_text_marks_the_step_unverified() -> None:
+    changed = replace(
+        DATA,
+        currencies={**DATA.currencies, "Omen of Sinistral Exaltation": "Does something else"},
+    )
+    state = _state(_mod(COLD), _mod(REGEN))
+    top = next_actions(state, [ALL_DMG, REGEN], {}, changed)[0]
+    assert top.omen == "Omen of Sinistral Exaltation"
+    assert "UNVERIFIED" in top.labels
+    ok = next_actions(state, [ALL_DMG, REGEN], {}, DATA)[0]
+    assert "UNVERIFIED" not in ok.labels and ok.labels == ("GAME",)
+
+
+def test_sceptre_with_only_prefixes_open_uses_prefix_only_effects() -> None:
+    """2026-12-12 regression: 3 suffixes (two T2 + the crafted essence suffix) and one T7
+    prefix, 2 open prefixes. Every suggested add must land a prefix, and an omen, if any,
+    is a Sinistral one whose text is the game text."""
+    from poe2gp import craft_sim
+    from poe2gp.craft_effects import effective_rule
+    from poe2gp.craft_plan import _make_ctx, sim_inputs
+    from poe2gp.craft_rules import RULE_BY_NAME, normalize_text
+
+    state = _fixture_state("entropy_3_exalt.txt")
+    assert [m.side for m in state.mods].count("suffix") == 3
+    acts = next_actions(state, SCEPTRE_TARGETS, {}, DATA)
+    adds = [a for a in acts if a.kind in {"exalt", "desecrate"}]
+    assert adds
+    ctx = _make_ctx(BASE, ILVL, DATA)
+    sim, _goal = sim_inputs(ctx, state, SCEPTRE_TARGETS)
+    for a in adds:
+        assert a.omen is None or "Sinistral" in a.omen, a.omen
+        assert "suffixes full" in a.omen_reason
+        if a.omen:
+            assert a.omen_text == normalize_text(DATA.currencies[a.omen])
+    # the simulator agrees: with the suffix side full an Exalted Orb can only add a prefix
+    outs = craft_sim.outcomes(sim, RULE_BY_NAME["Exalted Orb"], DATA)
+    assert outs and all(
+        st.mods[-1].side == "prefix" and len(st.mods) == len(sim.mods) + 1 for _, st in outs
+    )
+    # no removal is suggested: the junk prefix blocks nothing while prefix room is left
+    assert not {"annul", "chaos", "whittle"} & {a.kind for a in acts}
+    # the same item with the Sinistral omen from the registry gives the identical pool
+    omen = craft_sim.outcomes(
+        sim,
+        effective_rule(
+            RULE_BY_NAME["Exalted Orb"], (RULE_BY_NAME["Omen of Sinistral Exaltation"],)
+        ),
+        DATA,
+    )
+    assert len(omen) == len(outs)
+
+
+def test_desecration_rule_label_is_unverified() -> None:
+    des = next(
+        a for a in _acts(_state(_mod(REGEN), _mod(ATK_SPEED)), [ALL_DMG]) if a.kind == "desecrate"
+    )
+    assert des.labels[0] == "UNVERIFIED"  # the 3-option reveal is a code assumption

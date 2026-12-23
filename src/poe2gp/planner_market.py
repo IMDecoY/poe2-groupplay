@@ -19,6 +19,7 @@ import math
 from collections.abc import Callable, Mapping, Sequence
 from typing import TYPE_CHECKING, Any
 
+from . import planner_conditions as conds
 from . import planner_costs as costs
 from . import planner_value as pv
 from . import prices
@@ -288,8 +289,12 @@ def sweep(runner: Runner, only: Sequence[str] | None = None) -> None:
             item = ctx.items[slot]
             try:
                 runner.spend(1)
+                # weigh mods under the run's config, not PoB's default-ON assumptions
                 weights = runner.engine.trade_weights(
-                    ctx.xml, slot, stat_weights(runner), WEIGHT_MODS
+                    conds.with_config(ctx.xml, ctx.config.overrides),
+                    slot,
+                    stat_weights(runner),
+                    WEIGHT_MODS,
                 )
             except (EngineError, EngineInputError) as exc:
                 log.info("market: no trade weights for %s (%s)", slot, exc)

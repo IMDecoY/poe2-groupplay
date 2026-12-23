@@ -1,0 +1,30 @@
+{% from "_craft_actions.html" import money %}
+<section id="buy" class="panel cd-buy" data-testid="buy">
+  <h2>Buy it finished</h2>
+  {% if unavailable %}
+  <p class="muted">The trade search is not available for this craft (no trade league or buy search installed).</p>
+  {% elif error %}
+  <p class="error" role="alert">{{ error }}</p>
+  {% else %}
+  <p class="muted">Cheapest real listings with instant buyout, by price. The cheapest ones also appear in the method table above.</p>
+  {% for sec in sections %}
+  <h3>{{ sec.label }}</h3>
+  {% if sec.unmapped %}<p class="muted">Not in the search (no trade filter for them): {{ sec.unmapped|join("; ") }}. Results may lack these mods.</p>{% endif %}
+  {% if sec.note %}<p class="muted" role="status">{{ sec.note }}</p>{% endif %}
+  {% if sec.listings and not sec.complete %}<p class="muted" data-testid="not-ranked">These are not finished items for this craft, so they are shown here but not ranked in the methods table.</p>{% endif %}
+  {% if sec.listings %}
+  <ul class="buy-list">
+    {% for x in sec.listings %}
+    <li class="buy-item">
+      <span class="buy-price">{% if x.price_div is not none %}{{ money(x.price_div, epd) }}{% else %}<span class="price-unknown">price unknown</span>{% endif %}
+        {% if x.price_text %}<span class="est">{{ x.price_text }}</span>{% endif %}</span>
+      <span class="buy-name">{{ x.name }}
+        {% if x.mods %}<span class="est">{{ x.mods|join(" / ") }}</span>{% endif %}</span>
+      {% if x.url %}<a href="{{ x.url }}" target="_blank" rel="noopener noreferrer">open on trade</a>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% else %}<p class="muted">No instant-buyout listings found.</p>{% endif %}
+  {% else %}<p class="muted">Nothing to search for.</p>{% endfor %}
+  {% endif %}
+</section>
