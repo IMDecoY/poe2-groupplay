@@ -1,0 +1,10 @@
+{#- The status line of the advisor. While a run is active it polls itself (only this piece, so
+    forms and open "Show" boxes stay put); the final answer asks the whole panel to refresh once. -#}
+<div id="adv-status"
+  {%- if adv.active %} hx-get="{{ "/l/" ~ league.slug ~ "/planner/" ~ plan.id }}/advisor?part=status&amp;tab={{ adv.tab }}" hx-trigger="every 3s" hx-target="this" hx-swap="outerHTML"{% endif %}>
+  <p class="pl-adv-status pl-adv-{{ adv.run.state }}" role="status">
+    {% if adv.run.state in ("running", "queued") %}<span class="pl-spin" aria-hidden="true"></span>{% elif adv.run.state in ("failed", "interrupted", "stale") %}<span aria-hidden="true">&#9888;</span>{% elif adv.run.state in ("done", "partial") %}<span aria-hidden="true">&#10003;</span>{% endif %}
+    {{ adv.run.text }}
+  </p>
+  {% if adv.run.state == "running" and adv.run.max %}<progress class="pl-adv-progress" max="{{ adv.run.max }}" value="{{ adv.run.evals }}">{{ adv.run.evals }}/{{ adv.run.max }}</progress>{% endif %}
+</div>

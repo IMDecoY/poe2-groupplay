@@ -1,0 +1,71 @@
+{% extends "base.html" %}
+{% block title %}Build planner - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/planner.css">{% endblock %}
+{% block content %}
+<h1>Build planner <span class="muted">- {{ league.name }}</span></h1>
+<p class="pl-lead muted">Import a character, keep an ordered list of upgrades, and paste items before you buy them to see what they do to your defences.</p>
+
+{% if not engine_ok %}
+<p class="pl-alert pl-alert-warn" role="status"><strong>PoB engine not installed.</strong> New plans and item calculations are switched off on this server; existing plans stay readable.</p>
+{% endif %}
+{% if error %}<p class="pl-alert pl-alert-error" role="alert">{{ error }}</p>{% endif %}
+
+<div class="pl-bar-row">
+  <div class="pl-tabs" role="navigation" aria-label="Plans">
+    <a href="/l/{{ league.slug }}/planner"{% if tab == "mine" %} class="active" aria-current="page"{% endif %}>Mine</a>
+    <a href="/l/{{ league.slug }}/planner?tab=group"{% if tab == "group" %} class="active" aria-current="page"{% endif %}>Group</a>
+  </div>
+  <a class="pl-btn" href="#new-plan">New plan</a>
+</div>
+
+{% if cards %}
+<ul class="pl-plan-grid">
+  {% for c in cards %}
+  <li class="pl-plan-card">
+    <a class="pl-plan-link" href="/l/{{ league.slug }}/planner/{{ c.plan.id }}">
+      <span class="pl-plan-title">{{ c.plan.title }}</span>
+      <span class="pl-plan-sub">
+        {% if c.plan.char_name %}{{ c.plan.char_name }}{% endif %}
+        {% if c.info.get("ascendancy") or c.info.get("class") %} &middot; {{ c.info.get("ascendancy") or c.info.get("class") }}{% endif %}
+        {% if c.info.get("level") %} &middot; level {{ c.info.level }}{% endif %}
+      </span>
+      {% if c.info.get("main_skill") %}<span class="pl-plan-skill">{{ c.info.main_skill }}</span>{% endif %}
+      <span class="pl-plan-stats">
+        {% if c.ehp %}<span><b>{{ c.ehp }}</b> EHP</span>{% endif %}
+        <span><b>{{ c.open }}</b> open step{{ "s" if c.open != 1 }}</span>
+        {% if c.done %}<span><b>{{ c.done }}</b> done</span>{% endif %}
+      </span>
+      {% if c.next %}<span class="pl-plan-next"><span class="muted">Next</span> {{ c.next.title }}</span>{% endif %}
+      <span class="pl-plan-foot muted">{% if tab == "group" %}{{ c.owner }}{% if c.mine %} (you){% endif %} &middot; {% endif %}updated {{ c.updated }}</span>
+    </a>
+  </li>
+  {% endfor %}
+</ul>
+{% else %}
+<section class="panel pl-empty-panel">
+  {% if tab == "mine" %}
+  <h2>No plan yet</h2>
+  <p class="muted">Create one from your character below. You can check what the group is working on in the Group tab.</p>
+  {% else %}
+  <h2>Nobody has made a plan yet</h2>
+  <p class="muted">Plans from the group show up here, read only.</p>
+  {% endif %}
+</section>
+{% endif %}
+
+<section class="panel pl-new" id="new-plan" aria-labelledby="new-h">
+  <h2 id="new-h">New plan</h2>
+  <form method="post" action="/l/{{ league.slug }}/planner" class="stack pl-form">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <div class="pl-row">
+      <label>Title <input type="text" name="title" value="{{ form.title }}" maxlength="200" required placeholder="e.g. Chronomancer tank"></label>
+      <label>Character name <span class="muted">(optional)</span> <input type="text" name="char_name" value="{{ form.char_name }}" maxlength="200"></label>
+    </div>
+    <label>pobb.in link or PoB code
+      <textarea name="source" rows="4" class="pl-mono" required maxlength="250000" placeholder="https://pobb.in/... or the code from Path of Building">{{ form.source }}</textarea>
+    </label>
+    <p class="muted">Only pobb.in links of the form https://pobb.in/&lt;id&gt; are opened. For anything else, paste the PoB code.</p>
+    <div class="pl-row"><button type="submit"{% if not engine_ok %} disabled{% endif %}>Create plan</button></div>
+  </form>
+</section>
+{% endblock %}

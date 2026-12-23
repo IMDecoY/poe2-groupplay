@@ -17,6 +17,7 @@ from pydantic import ValidationError
 
 from poe2gp import db, kb, leagues
 from poe2gp.config import Settings
+from poe2gp.research import characters as characters_mod
 from poe2gp.research import gear as gear_mod
 from poe2gp.research import plan as plan_mod
 from poe2gp.research import rank as rank_mod
@@ -52,6 +53,7 @@ MAX_ERROR_MESSAGES = 50
 AFTER_LEAGUE_DAYS = 7
 BEFORE_LEAGUE_DAYS = 30
 STALE_AFTER = timedelta(minutes=30)
+MAX_SEED_URLS = 10
 TOPICS_PER_SESSION = 5
 AGENT_FETCH_STAGE = "fetch"
 YOUTUBE_PASS_MAX_QUERIES = 12  # hybrid recall: YouTube queries per pass (each one spawns yt-dlp)
@@ -117,27 +119,57 @@ def start_run(
     mode: str = "normal",
     backend: str = "local",
     trigger: str = "cli",
+    seed_urls: Sequence[str] = (),
 ) -> int:
-    """Insert a run as queued, then flip it to running (one running run at a time)."""
+    """Insert a run as queued, then flip it to running (one running run at a time).
+
+    `seed_urls` marks a link run: only those URLs are researched (no search). They must be
+    http(s), at most MAX_SEED_URLS, and are deduped by canonical_url (first form kept)."""
     league = leagues.get_league(conn, league_slug)
     if league is None:
         raise LeagueNotFound(f"unknown league {league_slug!r}")
     if mode not in MODES or backend not in BACKENDS or trigger not in TRIGGERS:
         raise ValueError(f"invalid mode/backend/trigger: {mode!r}/{backend!r}/{trigger!r}")
+    seeds = _validate_seed_urls(seed_urls)
     try:
         with db.transaction(conn):
             sweep_stale_runs(conn)
             cur = conn.execute(
-                "INSERT INTO research_runs (league_id, mode, backend, trigger, status) "
-                "VALUES (?, ?, ?, ?, 'queued')",
-                (league["id"], mode, backend, trigger),
+                "INSERT INTO research_runs (league_id, mode, backend, trigger, status, "
+                "seed_urls_json) VALUES (?, ?, ?, ?, 'queued', ?)",
+                (league["id"], mode, backend, trigger, json.dumps(seeds)),
             )
             run_id = int(cur.lastrowid or 0)
             _mark_running(conn, run_id)
     except sqlite3.IntegrityError as exc:
         raise RunInProgress(_in_progress_message(conn)) from exc
-    logger.info("research run %d started for %s (%s/%s)", run_id, league_slug, mode, backend)
+    logger.info(
+        "research run %d started for %s (%s/%s)%s",
+        run_id,
+        league_slug,
+        mode,
+        backend,
+        f" ({len(seeds)} seed URLs)" if seeds else "",
+    )
     return run_id
+
+
+def _validate_seed_urls(seed_urls: Sequence[str]) -> list[str]:
+    """Link-run seed URLs: strip, require http(s), dedupe by canonical_url, cap at 10."""
+    out: list[str] = []
+    seen: set[str] = set()
+    for raw in seed_urls:
+        url = raw.strip()
+        scheme = urlsplit(url).scheme.lower()
+        if scheme not in ("http", "https"):
+            raise ValueError(f"seed URL must be http(s), got {url!r}")
+        canon = canonical_url(url)
+        if canon not in seen:
+            seen.add(canon)
+            out.append(url)
+    if len(out) > MAX_SEED_URLS:  # counted after dedupe
+        raise ValueError(f"at most {MAX_SEED_URLS} seed URLs, got {len(out)}")
+    return out
 
 
 def sweep_stale_runs(conn: sqlite3.Connection, *, max_age: timedelta = STALE_AFTER) -> list[int]:
@@ -255,6 +287,7 @@ class _Run:
     windows: list[Window] = field(default_factory=list)  # backtest mode: date-targeted windows
     fetch_budget: dict[str, int] = field(default_factory=dict)
     only_sources: frozenset[str] | None = None  # plan queries for these search sources only
+    seeds: list[str] = field(default_factory=list)  # link run: research exactly these URLs
     parent: _Run | None = None  # hybrid pass: stats are persisted through the parent run
     event_prefix: str = ""
 
@@ -452,7 +485,8 @@ def execute_run(
     `sources_only` restricts the plan to those search sources (a supplement run); it is recorded
     in the run's stats as `sources_only`."""
     row = conn.execute(
-        "SELECT r.status, r.mode, r.backend, r.league_id FROM research_runs r WHERE r.id = ?",
+        "SELECT r.status, r.mode, r.backend, r.league_id, r.seed_urls_json "
+        "FROM research_runs r WHERE r.id = ?",
         (run_id,),
     ).fetchone()
     if row is None:
@@ -471,7 +505,15 @@ def execute_run(
         league = conn.execute("SELECT * FROM leagues WHERE id = ?", (row["league_id"],)).fetchone()
         if league is None:
             raise ValueError(f"league {row['league_id']} of run {run_id} not found")
+        seeds = json.loads(row["seed_urls_json"] or "[]")
+        if seeds:  # link run: the fetch budget is exactly the seed count
+            settings = replace(
+                settings, research_max_fetches=len(seeds), research_general_fetches=0
+            )
         run = _Run(conn, run_id, deps, settings, league, row["mode"], row["backend"])
+        run.seeds = seeds
+        if run.seeds:
+            run.stats["seed_urls"] = len(run.seeds)
         _snapshot_scores(run, "before")
         if sources_only:
             run.only_sources = frozenset(sources_only)
@@ -479,7 +521,9 @@ def execute_run(
             run.refresh_llm_budget()  # only_sources is set after __post_init__
         run.others = rank_mod.other_league_names(conn, run.league_id)
         run.check_cancel()
-        if run.backend == "local":
+        if run.seeds:
+            _run_seeds(run)
+        elif run.backend == "local":
             _run_local(run)
         else:
             _run_agent(run)
@@ -495,8 +539,15 @@ def execute_run(
         status, error = "failed", f"{type(exc).__name__}: {exc}"
         _run_event(conn, run, run_id, "run", "error", error)
 
-    if run is not None and run.mode == "normal" and status in ("done", "budget_exhausted"):
+    if (
+        run is not None
+        and run.mode == "normal"
+        and not run.seeds
+        and status in ("done", "budget_exhausted")
+    ):
         status = _gear_stage(run, status)
+    if run is not None and run.mode == "normal" and status in ("done", "budget_exhausted"):
+        status = _character_stage(run, status)
     if run is not None:
         try:
             n = score_mod.rescore_league(conn, run.league_id, now=run.now)
@@ -556,6 +607,42 @@ def _gear_stage(run: _Run, status: str) -> str:
     except Exception as exc:  # noqa: BLE001 - the stage is best-effort, never fails the run
         logger.exception("gear stage failed for run %d", run.run_id)
         run.error(gear_mod.STAGE, f"gear stage failed: {type(exc).__name__}: {exc}")
+    run.save_stats()
+    return status
+
+
+def _character_stage(run: _Run, status: str) -> str:
+    """Read poe.ninja example characters after the gear stage (spec E3), every run kind.
+
+    Own fetch cap; never fails the run; a cancel request still ends it as cancelled.
+    """
+    summary = characters_mod.CharacterSummary()
+
+    def _event(kind: str, msg: str) -> None:
+        run.event("characters", msg)
+
+    try:
+        summary = characters_mod.character_pass(
+            run.conn,
+            run.deps.fetcher,
+            run.league_id,
+            now=run.now,
+            on_event=_event,
+            check=run.check_cancel,
+        )
+    except _Stop as stop:
+        if stop.status == "cancelled":
+            run.event("run", "stopped: cancelled")
+            return "cancelled"
+        run.event("characters", f"character stage stopped: {stop.status}")
+    except Exception as exc:  # noqa: BLE001 - best-effort, never fails the run
+        logger.exception("character stage failed for run %d", run.run_id)
+        run.error("characters", f"character stage failed: {type(exc).__name__}: {exc}")
+    run.stats["characters_read"] = summary.read
+    run.event(
+        "characters",
+        f"characters: read {summary.read}, failed {summary.failed}, skipped {summary.skipped}",
+    )
     run.save_stats()
     return status
 
@@ -686,6 +773,34 @@ def _run_local(run: _Run) -> None:
     results = _search(run, queries)
     ranked = _rank(run, results)
     _process_documents(run, _with_site_watch(run, ranked))
+
+
+def _run_seeds(run: _Run) -> None:
+    """Link run: fetch/extract/merge exactly the seed URLs - no planning, no search, no site
+    watch, no gear/YouTube supplement. Seeds bypass the known-URL and unchanged-content skips
+    (they behave as `--reprocess`), so a hand-given link is always processed."""
+    if run.deps.llm is None:
+        raise BackendUnavailable("a link run needs an LLM (Qwen) but none is configured")
+    run.event("plan", f"link run: researching {len(run.seeds)} seed URL(s), no search")
+    _process_documents(run, _seed_candidates(run))
+
+
+def _seed_candidates(run: _Run) -> list[rank_mod.RankedResult]:
+    return [
+        rank_mod.RankedResult(
+            SearchResult(
+                url=url,
+                title="",
+                snippet="",
+                published_at=None,
+                kind=classify_kind(url),
+                engine="seed",
+                extra={"family": "seed"},
+            ),
+            0.0,
+        )
+        for url in run.seeds
+    ]
 
 
 def _with_site_watch(
@@ -926,9 +1041,9 @@ def _process_documents(run: _Run, ranked: Sequence[rank_mod.RankedResult]) -> No
             run.event("fetch", f"skipping non-public URL {hit.url}", "warn")
             continue
         is_video = (hit.kind or classify_kind(hit.url)) == "youtube"
-        if is_video and run.stats["videos"] >= max_videos:
+        if is_video and not run.seeds and run.stats["videos"] >= max_videos:
             videos_skipped += 1
-            continue
+            continue  # a link run fetches exactly its seeds, video budget never drops one
         is_general = hit.extra.get("family") == "farm"
         if is_general and run.stats["fetched_general"] >= max_general:
             if not general_budget_logged:
@@ -956,8 +1071,8 @@ def _process_documents(run: _Run, ranked: Sequence[rank_mod.RankedResult]) -> No
             run.wstat(window)["fetched"] += 1
         if doc is None:
             continue
-        if doc.links:
-            _enqueue_board_links(run, doc, hit, queue, queued)
+        if doc.links and not run.seeds:
+            _enqueue_board_links(run, doc, hit, queue, queued)  # a link run stays on its seeds
         if window is not None and doc.status in ("ok", "snippet") and doc.text.strip():
             published = _norm_ts(doc.published_at) or _norm_ts(hit.published_at)
             if not run.window_allows(window, published, doc.url):
@@ -1021,7 +1136,7 @@ def _handle_document(run: _Run, doc: FetchedDoc, hit: SearchResult) -> None:
         return
     if doc.kind == "pob":
         return  # a PoB page is decoded by the gear stage, never sent to the LLM
-    if doc.status == "ok" and not run.deps.reprocess:
+    if doc.status == "ok" and not run.deps.reprocess and not run.seeds:
         same_as_before = prev is not None and prev["content_hash"] == doc.content_hash
         if (same_as_before and _has_claims(conn, source_id, run.league_id)) or _was_processed(
             conn, run.league_id, doc.content_hash
@@ -1121,7 +1236,9 @@ Return JSON matching the schema, one item per source page you actually read:
 - relevant=false (empty lists) for pages without concrete PoE2 farming or group-play content
 - league_or_patch: the league/patch the page says it applies to, else null
 - methods (ANY farm strategy, solo or party, with roles/party size/atlas setup/profit, plus
-  tablets, map_types and waystone_mods as exact in-game names), builds (party archetypes: role,
+  tablets (each {{name, count: how many per map/tower/setup or null, mods: modifiers as
+  written (max 8), note: count context or null}}), map_types and waystone_mods as exact
+  in-game names), builds (party archetypes: role,
   class/ascendancy, key skills and unique items, plus playstyle, budget_tier low|mid|high,
   party_size_min/max and pob_url = the Path of Building link exactly as written on the page),
   mechanics (party-only: party scaling, party loot/rarity/quantity, aura/presence sharing:
@@ -1178,10 +1295,12 @@ Return JSON matching the schema, one item per source page you actually read:
   upload date, article date. REQUIRED for every item. If the page shows no publish date, or the
   date is outside the window, SKIP the page entirely (do not return it). Never guess a date.
   Skip evergreen guides/wiki pages that are edited in place and republished over time.
-- relevant=false (empty lists) for pages without concrete PoE2 group-play content
+- relevant=false (empty lists) for pages without concrete PoE2 farming or group-play content
 - league_or_patch: the league/patch the page says it applies to, else null
-- methods (party farm strategies with roles/party size/atlas setup/profit, plus tablets,
-  map_types and waystone_mods as exact in-game names), builds (party archetypes: role,
+- methods (ANY farm strategy, solo or party, with roles/party size/atlas setup/profit, plus
+  tablets (each {{name, count: how many per map/tower/setup or null, mods: modifiers as
+  written (max 8), note: count context or null}}), map_types and waystone_mods as exact
+  in-game names), builds (party archetypes: role,
   class/ascendancy, key skills and unique items, plus playstyle, budget_tier low|mid|high,
   party_size_min/max and pob_url = the Path of Building link exactly as written on the page),
   mechanics (party-only: party scaling, party loot/rarity/quantity, aura/presence sharing:

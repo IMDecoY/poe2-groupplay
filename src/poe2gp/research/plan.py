@@ -88,6 +88,22 @@ VIDEO_TOPICS: tuple[str, ...] = (
     "group play",
     "best group farm",
 )
+# Creators often title videos by game version, not league name ("Party Builds for POE2 1.0"),
+# so these video queries lead with the patch instead of the league name.
+VIDEO_PATCH_TOPICS: tuple[str, ...] = (
+    "party builds",
+    "group builds",
+    "party setup",
+    "support builds",
+)
+# Build-defining uniques (D2): support tech built around one unique (Doryani's Prototype
+# resistance shred), on the general web, videos and YouTube - league-scoped like other families.
+DEFINING_TOPICS: tuple[str, ...] = (
+    "Doryani's Prototype support",
+    "negative lightning resistance party",
+    "resistance shred bot",
+    "Sacred Flame Doryani",
+)
 PATCH_TOPICS: tuple[str, ...] = (
     "group play farming",
     "party farm",
@@ -98,16 +114,23 @@ PATCH_TOPICS: tuple[str, ...] = (
     "duo farm",
 )
 # General (solo or party) farm-strategy topics: the A4 planner family, on top of group play (D3).
+# Tablet-setup topics (D6) sit early: a capped general run only reaches the head of this
+# family, and at least two of them must survive the default budget (A7).
 FARM_TOPICS: tuple[str, ...] = (
     "best farming strategy",
+    "tablet setup",
+    "best tablet mods",
     "currency farming strategy",
     "atlas strategy",
     "profit per hour farm",
     "endgame farming guide",
+    "precursor tablet strategy",
     "league start farming",
 )
 FARM_VIDEO_TOPICS: tuple[str, ...] = ("farming strategy", "atlas strategy")
+# Tablet-setup CN topic (D6) first: a capped general run only reaches the head of this family.
 FARM_CN_TOPICS: tuple[str, ...] = (
+    "流放之路2 石板 词缀 配置",
     "流放之路2 搬砖 攻略",
     "流放之路2 刷图 策略",
     "流亡黯道2 搬磚 攻略",
@@ -131,6 +154,8 @@ CN_TOPICS: tuple[str, ...] = (
     "光环辅助 组队 BD",
     "带刷 组队",
     "组队 掉宝 稀有度 机制",
+    "负抗 辅助",
+    "抗性 削减 辅助",
 )
 # caimogu.cc (踩蘑菇) carries long server-rendered build/farm guides for the China realm
 CN_SITES: tuple[str, ...] = ("bilibili.com", "tieba.baidu.com", "caimogu.cc")
@@ -140,6 +165,8 @@ CN_TW_TOPICS: tuple[str, ...] = (
     "詛咒輔助 褻瀆 組隊",
     "光環輔助 組隊",
     "流亡黯道2 輔助 組隊",
+    "負抗 輔助",
+    "抗性 削減 輔助",
 )
 # forum.gamer.com.tw (Bahamut) is the TW forum; searched with the Traditional topics only
 CN_TW_SITES: tuple[str, ...] = ("forum.gamer.com.tw",)
@@ -298,6 +325,22 @@ def plan_queries(
     family([PlannedQuery(q(t), GENERAL, "template") for t in TEMPLATES])
     family([PlannedQuery(q(t), VIDEOS, "video") for t in VIDEO_TOPICS])
     family([PlannedQuery(q(t), YOUTUBE, "youtube") for t in VIDEO_TOPICS])
+    if patch:
+        family(
+            [
+                # legacy/backtest: "0.4 patch" keeps the hint unambiguous next to the year
+                PlannedQuery(q(t, f"{patch} patch" if legacy else patch), src, "video-patch")
+                for t in VIDEO_PATCH_TOPICS
+                for src in (YOUTUBE, VIDEOS)
+            ]
+        )
+    family(
+        [
+            PlannedQuery(q(t), src, "defining")
+            for t in DEFINING_TOPICS
+            for src in (YOUTUBE, VIDEOS, GENERAL)
+        ]
+    )
     reddit = [PlannedQuery(t, REDDIT, "reddit", reddit_range) for t in REDDIT_TERMS]
     reddit += [
         PlannedQuery(f"{name} {t}", REDDIT, "reddit", reddit_range) for t in REDDIT_TERMS[:3]

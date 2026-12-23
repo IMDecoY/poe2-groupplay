@@ -1,0 +1,30 @@
+Rarity: UNIQUE
+Nightfall
+Glacial Fortress
+Armour: 1244
+Unique ID: f22112f992853fccaf34113c172559641c35e44ad356bc90a5783a7f82354537
+Item Level: 82
+Quality: 20
+Sockets: S
+Rune: Greater Robust Rune
+LevelReq: 70
+Implicits: 5
+{enchant}{rune}Bonded: +20 to maximum Life
+{enchant}{rune}Bonded: +20 to maximum Mana
+{enchant}{rune}+12 to Strength
+Grants Skill: Raise Shield
+Grants Skill: Level 19 Soaring Midnight
++150 Strength Requirement
+{tags:block}{range:0.3}(10-20)% increased Block chance
+{tags:defences,armour}{range:0.15}(350-450)% increased Armour
+{tags:cold_resistance,elemental_resistance,elemental,cold,resistance}{range:1}+(30-40)% to Cold Resistance
+{range:0.2}(10-20)% of Fire damage taken as Cold damage
+{range:0.9}(10-20)% of Lightning damage taken as Cold damage
+			<ModRange id="4" range="0.5"/>
+			<ModRange id="5" range="0.5"/>
+			<ModRange id="6" range="0.5"/>
+			<ModRange id="7" range="0.3"/>
+			<ModRange id="8" range="0.15"/>
+			<ModRange id="9" range="1"/>
+			<ModRange id="10" range="0.2"/>
+			<ModRange id="11" range="0.9"/>

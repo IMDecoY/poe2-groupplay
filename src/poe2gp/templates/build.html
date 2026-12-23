@@ -82,6 +82,43 @@
     {% if trade_url %}<a class="btn-link" href="{{ trade_url }}" rel="noopener">Trade search</a>{% endif %}
     {% if user.is_admin %}<a class="btn-link btn-ghost" href="/l/{{ league.slug }}/builds/{{ build.id }}/edit">Edit</a>{% endif %}
   </div>
+  {% if characters or char_links %}
+  <p class="bh-characters muted">Example characters (poe.ninja):</p>
+  {% for ch in characters %}
+  <div class="char-card panel">
+    <p class="char-card-head">
+      <a href="{{ ch.url|safe_href }}" target="_blank" rel="noopener noreferrer">{{ ch.name or ch.url }}</a>
+      {% if ch.level %}<span class="muted">Level {{ ch.level }}{% if ch.ascendancy %} {{ ch.ascendancy }}{% endif %}</span>{% endif %}
+      {% if ch.fetched_at %}<span class="muted">read {{ ch.fetched_at[:10] }}</span>{% endif %}
+    </p>
+    {% if ch.main_skills %}<p class="muted">Main skills: {{ ch.main_skills | join(", ") }}</p>{% endif %}
+    {% if ch.skills %}
+    <ul class="char-skills muted">
+      {%- for s in ch.skills %}
+      <li>{{ s.gem }}{% if s.supports %} ({{ s.supports | join(", ") }}){% endif %}</li>
+      {%- endfor %}
+    </ul>
+    {% endif %}
+    {% if ch.keystones %}<p class="muted">Keystones: {{ ch.keystones | join(", ") }}</p>{% endif %}
+    {% if ch.ascendancy_nodes %}<p class="muted">Ascendancy: {{ ch.ascendancy_nodes | join(", ") }}</p>{% endif %}
+    {% if ch.uniques or ch.uniques_unmatched %}
+    <p class="muted">Uniques:
+      {%- for u in ch.uniques %} {{ u }}{{ ", " if not loop.last }}{%- endfor %}
+      {%- for u in ch.uniques_unmatched %}{{ " " if ch.uniques or not loop.first }}<span title="name guessed from the item icon">~{{ u }}</span>{{ ", " if not loop.last }}{%- endfor %}
+    </p>
+    {% endif %}
+    {% if ch.stats %}
+    <p class="muted">Life {{ ch.stats.life }} &middot; ES {{ ch.stats.energy_shield }} &middot; Mana {{ ch.stats.mana }} &middot; Spirit {{ ch.stats.spirit }} &middot; Res {{ ch.stats.resistances }}</p>
+    {% endif %}
+  </div>
+  {% endfor %}
+  {% if char_links %}
+  <p class="bh-characters muted">
+    {%- for cl in char_links %}
+    <a href="{{ cl.url }}" target="_blank" rel="noopener noreferrer">{{ cl.name }}</a>{{ ", " if not loop.last }}
+    {%- endfor %}</p>
+  {% endif %}
+  {% endif %}
 </header>
 {{ stance_warning(claims, "build") }}
 

@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.7",
     "trafilatura>=2.4.0",
     "yt-dlp>=2026.12.6",
+    "lupa>=2.9,<3",
 ]
 
 [project.scripts]

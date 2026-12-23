@@ -36,6 +36,46 @@ _NEGATION = re.compile(
     re.IGNORECASE,
 )
 _VERSION = re.compile(r"\d+\.\d+")
+_NON_ALNUM = re.compile(r"[^a-z0-9]+")
+
+
+def _norm_text(value: str) -> str:
+    """Lower-cased with non-alphanumerics stripped (for league name/slug matching)."""
+    return _NON_ALNUM.sub("", str(value or "").lower())
+
+
+def _tokens(value: str) -> list[str]:
+    return re.findall(r"[a-z0-9]+", str(value or "").lower())
+
+
+def _names_league(text: str, name: str, slug: str) -> bool:
+    """True when `text` names the league by whole words, not as a substring of a word.
+
+    Matches the name's words as a contiguous run ("Conquerors of Wraeclast"), the slug as
+    one token, or the slug spelled as a contiguous run of words ("conquerors of wraeclast"
+    for slug "conquerorsofwraeclast"). "Standard" must not match "nonstandard".
+    """
+    words = _tokens(text)
+    if not words:
+        return False
+    targets = [t for t in (_tokens(name), _tokens(slug)) if t]
+    for target in targets:
+        n = len(target)
+        if any(words[i : i + n] == target for i in range(len(words) - n + 1)):
+            return True
+    flat = _norm_text(slug) or _norm_text(name)
+    if flat:
+        for i in range(len(words)):
+            run = ""
+            for w in words[i:]:
+                run += w
+                if run == flat:
+                    return True
+                if len(run) >= len(flat) or not flat.startswith(run):
+                    break
+    return False
+
+
 _TYPE_ORDER = {"build": 0, "method": 1, "mechanic": 2}
 
 _SAME_SYSTEM = (
@@ -243,6 +283,49 @@ def classify_setup_item(kind: str, name: str) -> tuple[str, str] | None:
     return (kind, cleaned)
 
 
+def _spec_count(value: object) -> int | None:
+    ok = isinstance(value, int) and not isinstance(value, bool) and 1 <= value <= 20
+    return int(value) if ok else None  # type: ignore[arg-type]
+
+
+def _spec_mods(value: object) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    mods = [" ".join(m.split())[:120] for m in value if isinstance(m, str) and m.strip()]
+    return kb.union_mods([], mods, 8)
+
+
+def _tablet_spec(entry: object) -> dict[str, Any] | None:
+    """A tablet claim entry (plain name or {name, count, mods, note}) as a spec, else None."""
+    if isinstance(entry, str):
+        entry = {"name": entry}
+    if not isinstance(entry, dict) or not isinstance(entry.get("name"), str):
+        return None
+    note = entry.get("note")
+    return {
+        "name": entry["name"],
+        "count": _spec_count(entry.get("count")),
+        "mods": _spec_mods(entry.get("mods")),
+        "note": " ".join(note.split())[:200] if isinstance(note, str) and note.strip() else None,
+    }
+
+
+def _setup_specs(kind: str, raw: object) -> list[dict[str, Any]]:
+    """Classified setup items of one claim field, as insertable dicts (kind, name, priority,
+    source, count, mods, note); entries that classify to nothing are skipped."""
+    entries = raw if isinstance(raw, list) else []
+    out: list[dict[str, Any]] = []
+    for entry in entries:
+        spec = _tablet_spec(entry)
+        classified = classify_setup_item(kind, spec["name"]) if spec else None
+        if spec is None or classified is None:
+            continue
+        item_kind, name = classified
+        out.append({**spec, "kind": item_kind, "name": name, "priority": "core",
+                    "source": "research"})  # fmt: skip
+    return out
+
+
 class Merger:
     """Merges extracted items of one league into the KB (call inside a transaction)."""
 
@@ -268,7 +351,32 @@ class Merger:
         self._on_call = on_call
         self._after_league = after_league
         self._before_league = before_league
+        self._league_info: tuple[str, str, str | None] | None = None  # cached (name, slug, patch)
         self.llm_calls = 0
+
+    def _confirms_current_league(self, league_or_patch: str) -> bool:
+        """True when a claim's league_or_patch names this league (name/slug) or its patch.
+
+        The name/slug check runs on normalized text (lower-cased, non-alphanumerics stripped);
+        the patch check matches the league's major.minor as a whole version token, so patch
+        "1.0" does not match "11.05" or "0.1.0x". Hotfix versions of the same patch
+        ("1.0.2") do match on purpose: they are the same league.
+        """
+        if self._league_info is None:
+            row = self.conn.execute(
+                "SELECT name, slug, patch FROM leagues WHERE id = ?", (self.league_id,)
+            ).fetchone()
+            self._league_info = (
+                (row["name"], row["slug"], row["patch"]) if row is not None else ("", "", None)
+            )
+        name, slug, patch = self._league_info
+        if _names_league(league_or_patch, name, slug):
+            return True
+        if patch:
+            m = re.search(r"(\d+)\.(\d+)", str(patch))
+            if m and re.search(rf"(?<![\d.]){m.group(1)}\.{m.group(2)}(?![\d])", league_or_patch):
+                return True
+        return False
 
     # --- LLM helpers (tiny yes/no calls; any failure means "no") ------------------------
 
@@ -334,7 +442,12 @@ class Merger:
         if self._after_league is not None and pub is not None and pub > self._after_league:
             data["after_league"] = True  # kept for the record, ignored by scoring/backtest
         if self._before_league is not None and pub is not None and pub < self._before_league:
-            data["before_league"] = True  # older content, shown separately
+            if item.league_or_patch and self._confirms_current_league(item.league_or_patch):
+                # pre-league, but its own league_or_patch names this league (D3): counts at
+                # half weight instead of being excluded
+                data["before_league_confirmed"] = True
+            else:
+                data["before_league"] = True  # older content, shown separately
         kb.add_claim(
             self.conn,
             source_id=source_id,
@@ -385,7 +498,12 @@ class Merger:
         if main_skill and kb.normalize_name(main_skill) not in _norm_names(skills):
             skills = [main_skill, *skills]
         keyed = taxonomy.build_key(
-            d.get("role"), d.get("ascendancy"), d.get("class_name"), main_skill, item.name
+            d.get("role"),
+            d.get("ascendancy"),
+            d.get("class_name"),
+            main_skill,
+            item.name,
+            key_items=items,
         )
         created_canonical = False
         if keyed is not None:
@@ -409,6 +527,7 @@ class Merger:
             kb.add_alias(self.conn, self.league_id, "build", existing, item.name)
             self._set_build_children(existing, skills, items)
             self._fill_build_extras(existing, d)
+            self._merge_character_urls(existing, d)
             return existing, True
         if existing is None:
             fields: dict[str, Any] = {
@@ -426,6 +545,7 @@ class Merger:
             kb.add_alias(self.conn, self.league_id, "build", bid, item.name)
             self._set_build_children(bid, skills, items)
             self._fill_build_extras(bid, d)
+            self._merge_character_urls(bid, d)
             return bid, True
         kb.add_alias(self.conn, self.league_id, "build", existing, item.name)
         row = kb.get_build(self.conn, existing)
@@ -449,6 +569,7 @@ class Merger:
                 kb.update_build(self.conn, existing, **updates)
             self._set_build_children(existing, skills, items, row)
             self._fill_build_extras(existing, d)
+        self._merge_character_urls(existing, d)
         return existing, False
 
     def _fill_build_extras(self, build_id: int, d: dict[str, Any]) -> None:
@@ -475,6 +596,12 @@ class Merger:
         updates = {k: v for k, v in candidates.items() if v and not row[k]}
         if updates:
             kb.update_build(self.conn, build_id, **updates)
+
+    def _merge_character_urls(self, build_id: int, d: dict[str, Any]) -> None:
+        """Union the extraction's character_urls into builds.character_urls_json (kb helper)."""
+        urls = d.get("character_urls")
+        if isinstance(urls, list) and urls:
+            kb.add_character_urls(self.conn, build_id, urls)
 
     def _set_build_children(
         self,
@@ -617,25 +744,25 @@ class Merger:
         return mid, created
 
     def _merge_method_setup(self, method_id: int, d: dict[str, Any]) -> None:
-        """Add-only tablets / map types / waystone mods, and est_div_per_hour from a clear rate."""
-        have = {
-            (r["kind"], kb.normalize_name(r["name"]))
+        """Add-only tablets / map types / waystone mods (tablets with count, mods and note;
+        an existing tablet gains a missing count / note and unions mods), and
+        est_div_per_hour from a clear rate."""
+        rows = {
+            (r["kind"], kb.normalize_name(r["name"])): r
             for r in kb.get_method_items(self.conn, method_id)
         }
         new: list[dict[str, Any]] = []
         for kind, key in _ITEM_KINDS:
-            for raw in _clean(d.get(key)):
-                classified = classify_setup_item(kind, raw)
-                if classified is None:
+            for spec in _setup_specs(kind, d.get(key)):
+                sig = (spec["kind"], kb.normalize_name(spec["name"]))
+                if not sig[1]:
                     continue
-                item_kind, name = classified
-                sig = (item_kind, kb.normalize_name(name))
-                if not sig[1] or sig in have:
-                    continue
-                have.add(sig)
-                new.append(
-                    {"kind": item_kind, "name": name, "priority": "core", "source": "research"}
-                )
+                row = rows.get(sig)
+                if row is None:
+                    rows[sig] = spec
+                    new.append(spec)
+                else:
+                    self._apply_details(row, kb.item_detail_changes(row, spec))
         if new:
             kb.add_method_items(self.conn, method_id, new)
         row = self.conn.execute(
@@ -645,6 +772,14 @@ class Merger:
             rate = parse_div_per_hour(row["profit_claim"])
             if rate is not None:
                 kb.update_method(self.conn, method_id, est_div_per_hour=rate)
+
+    def _apply_details(self, row: dict[str, Any], changes: dict[str, Any]) -> None:
+        """Apply count / mods / note changes to a row (in memory; stored rows also in the DB)."""
+        if not changes:
+            return
+        if "id" in row:
+            kb.update_method_item_details(self.conn, row["id"], **changes)
+        row.update(changes)
 
     def _find_build(self, hint: str | None) -> int | None:
         if not hint or not kb.normalize_name(hint):

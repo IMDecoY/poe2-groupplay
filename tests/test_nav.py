@@ -29,3 +29,13 @@ def test_nav_links_member_and_admin(member_client: TestClient, admin_client: Tes
     admin_html = admin_client.get("/l/navleague/emerging").text
     assert 'href="/l/navleague/research"' in admin_html
     assert 'href="/admin/users"' in admin_html
+
+
+def test_nav_shows_planner(member_client: TestClient) -> None:
+    _league(member_client)
+    html = member_client.get("/l/navleague/emerging").text
+    assert 'href="/l/navleague/planner"' in html and ">Planner</a>" in html
+    # it sits right after Craft
+    assert html.index('href="/l/navleague/craft"') < html.index('href="/l/navleague/planner"')
+    planner = member_client.get("/l/navleague/planner").text
+    assert 'href="/l/navleague/planner" class="active"' in planner

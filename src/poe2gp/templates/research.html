@@ -56,6 +56,17 @@
   </form>
   <p class="muted">Only one run can be active at a time. Backtest mode only reads sources published before the league.</p>
 </details>
+<section class="panel" aria-labelledby="h-links">
+  <h2 id="h-links">Research specific links</h2>
+  <form method="post" action="/l/{{ league.slug }}/research/links">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Links
+      <textarea name="urls" rows="4"
+        placeholder="https://www.youtube.com/watch?v=…  one link per line, max 10"></textarea>
+    </label>
+    <button type="submit">Research these links</button>
+  </form>
+</section>
 <div class="panel">
   <h2>Runs</h2>
   <div class="table-wrap"><table>

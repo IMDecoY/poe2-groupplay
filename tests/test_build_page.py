@@ -376,3 +376,115 @@ def test_plain_gem_groups_main_is_first_text_skill() -> None:
         ("Spark", False),
     ]
     assert not any(g["main"] for g in build_view.plain_gem_groups(skills[:1]))
+
+
+def test_character_links_render(member_client: TestClient, league_id: int) -> None:
+    conn = _conn(member_client)
+    try:
+        bid = _make(member_client, league_id, None)
+        assert kb.add_character_urls(
+            conn,
+            bid,
+            [
+                "https://poe.ninja/poe2/characters/Spark%20Aurabot",
+                "https://poe.ninja/poe2/characters/x",
+            ],
+        )
+    finally:
+        conn.close()
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "Example characters (poe.ninja)" in page
+    assert 'target="_blank" rel="noopener noreferrer"' in page
+    assert "Spark Aurabot" in page  # URL-decoded last path segment
+    assert "https://poe.ninja/poe2/characters/Spark%20Aurabot" in page
+
+
+def test_char_link_name_drops_fragment() -> None:
+    from poe2gp.web.builds_routes import _char_links
+
+    url = (
+        "https://poe.ninja/poe2/builds/conquerorsofwraeclast/character/"
+        "itsmitchyo-1500/Mitch_help#i=5&search=name%3D_help"
+    )
+    assert _char_links([url]) == [{"url": url, "name": "Mitch_help"}]
+
+
+SNAP_CHAR: dict[str, Any] = {
+    "url": "https://poe.ninja/poe2/builds/rites/character/acct/Snap_help",
+    "name": "Snap_help",
+    "account": "acct",
+    "level": 97,
+    "ascendancy": "Blood Mage",
+    "main_skills": ["Bonestorm", "Bone Cage"],
+    "skills": [
+        {
+            "gem": "Elemental Weakness",
+            "level": "20",
+            "supports": ["Focused Curse", "Cursed Ground"],
+        },
+        {"gem": "Bonestorm", "level": "20", "supports": []},
+    ],
+    "keystones": ["Whispers of Doom"],
+    "ascendancy_nodes": ["Crimson Power"],
+    "uniques": ["Guiding Palm of the Heart"],
+    "uniques_unmatched": ["Kaoms Roots"],
+    "stats": {
+        "life": "9,326",
+        "energy_shield": "0",
+        "mana": "200",
+        "spirit": "100",
+        "resistances": "75/75/75/30",
+        "movement_speed": "120",
+    },
+    "fetched_at": "2026-12-21T10:00:00+00:00",
+}
+OFFSITE_CHAR = {**SNAP_CHAR, "url": "https://example.com/x/Nope", "name": "Nope"}
+
+
+def _snapshot_pages(member_client: TestClient, league_id: int) -> int:
+    conn = _conn(member_client)
+    try:
+        bid = _make(member_client, league_id, None)
+        assert kb.add_character_urls(conn, bid, [SNAP_CHAR["url"], OFFSITE_CHAR["url"]])
+    finally:
+        conn.close()
+    return bid
+
+
+def test_character_snapshot_card_render(
+    member_client: TestClient, league_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    bid = _snapshot_pages(member_client, league_id)
+    monkeypatch.setattr(
+        kb,
+        "get_build_characters",
+        lambda conn, build_id: [dict(SNAP_CHAR), dict(OFFSITE_CHAR)],
+        raising=False,
+    )
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "Level 97 Blood Mage" in page
+    assert "Elemental Weakness (Focused Curse" in page
+    assert "Whispers of Doom" in page
+    assert "~Kaoms Roots" in page
+    assert "Life 9,326" in page
+    assert "read 2026-12-21" in page
+    assert 'title="name guessed from the item icon"' in page
+    assert "Nope" not in page  # non-poe.ninja url in the snapshot list is dropped
+
+
+def test_character_without_snapshot_stays_plain_link(
+    member_client: TestClient, league_id: int, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    conn = _conn(member_client)
+    try:
+        bid = _make(member_client, league_id, None)
+        assert kb.add_character_urls(
+            conn, bid, ["https://poe.ninja/poe2/characters/Spark%20Aurabot"]
+        )
+    finally:
+        conn.close()
+    monkeypatch.setattr(kb, "get_build_characters", lambda conn, build_id: [], raising=False)
+    page = member_client.get(f"/l/rites/builds/{bid}").text
+    assert "Spark Aurabot" in page
+    assert 'href="https://poe.ninja/poe2/characters/Spark%20Aurabot" target="_blank"' in page
+    assert "char-card" not in page

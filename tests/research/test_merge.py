@@ -15,6 +15,7 @@ from poe2gp.research.merge import (
     canonical_item_name,
     parse_div_per_hour,
 )
+from poe2gp.research.schemas import MethodItem
 
 from .helpers import FakeLlm, add_source, item, league_id
 
@@ -289,6 +290,43 @@ def test_before_league_flag(conn: sqlite3.Connection) -> None:
     assert "before_league" not in new_claim["data"]
 
 
+def test_before_league_confirmed_by_league_name_or_patch(conn: sqlite3.Connection) -> None:
+    """D3: a pre-league claim whose league_or_patch names this league is flagged confirmed."""
+    from datetime import datetime
+
+    conn.execute(
+        "INSERT INTO leagues (slug, name, patch, start_at, status) VALUES "
+        "('conquerors', 'Conquerors of Wraeclast', '1.0.2', '2026-05-01T00:00:00Z', 'current')"
+    )
+    cid = int(conn.execute("SELECT id FROM leagues WHERE slug = 'conquerors'").fetchone()["id"])
+    before = datetime(2026, 5, 1, tzinfo=UTC)
+    m = Merger(conn, cid, None, None, now=NOW, before_league=before)
+    cases = {
+        # names the league (and its 1.0 patch) -> confirmed, not before_league
+        "works": ("Works in 1.0 Conquerors of Wraeclast", True),
+        "slug": ("conquerors-league build", True),
+        # other patch / near-miss version / no statement -> plain before_league
+        "oldpatch": ("0.4", False),
+        "eleven": ("11.0", False),  # "1.0" must not match inside "11.0"
+        "none": (None, False),
+    }
+    for tag, (lop, confirmed) in cases.items():
+        src = add_source(conn, f"https://r/{tag}", published="2026-04-01T10:00:00Z")
+        stats = m.merge_document(
+            [item("mechanic", f"M {tag}", "old quote", statement=tag, league=lop)],
+            src,
+            "2026-04-01T10:00:00Z",
+        )
+        mid = next(iter(stats.new["mechanic"]))
+        data = _claims(conn, "mechanic", mid)[0]["data"]
+        if confirmed:
+            assert data.get("before_league_confirmed") is True, tag
+            assert "before_league" not in data, tag
+        else:
+            assert data.get("before_league") is True, tag
+            assert "before_league_confirmed" not in data, tag
+
+
 # --- T32: setup details, tablets/maps, est_div_per_hour -----------------------------------
 
 
@@ -404,6 +442,78 @@ def test_method_setup_items_add_only_and_normalized(conn: sqlite3.Connection) ->
     assert "Mine" in names and "New Tablet" not in names
 
 
+def _tablets(conn: sqlite3.Connection, mid: int) -> dict[str, dict]:
+    return {i["name"]: i for i in kb.get_method_items(conn, mid) if i["kind"] == "tablet"}
+
+
+def test_tablet_count_and_mods_stored_then_unioned(conn: sqlite3.Connection) -> None:
+    m = _merger(conn)
+    s1 = add_source(conn, "https://r/1")
+    s2 = add_source(conn, "https://r/2")
+    claim = MethodItem.model_validate(  # A4: schema output (model_dump) goes straight to merge
+        {
+            "name": "Ritualist Aurabot Duo",
+            "evidence_quote": Q1,
+            "tablets": [
+                "Breach Tablet",
+                {"name": "Precursor Tablet", "count": 4, "mods": ["Map has 2 additional Breaches"]},
+            ],
+        }
+    ).model_dump()
+    stats = m.merge_document(
+        [item("method", "Ritualist Aurabot Duo", Q1, party_size_min=2, tablets=claim["tablets"])],
+        s1,
+        None,
+    )
+    mid = next(iter(stats.new["method"]))
+    got = _tablets(conn, mid)
+    assert got["Breach Tablet"]["count"] is None and got["Breach Tablet"]["mods"] == []
+    assert got["Precursor Tablet"]["count"] == 4
+    assert got["Precursor Tablet"]["mods"] == ["Map has 2 additional Breaches"]
+    # A5: a later claim unions mods (case-insensitive), keeps the first count, fills gaps
+    m.merge_document(
+        [
+            item(
+                "method", "Ritualist Aurabot Duo", Q1, party_size_min=2,
+                tablets=[
+                    {"name": "precursor tablet", "count": 6, "mods": [
+                        "map has 2 additional breaches", "Rare monsters +30%"]},
+                    {"name": "Breach Tablet", "count": 3, "mods": ["Breach splits"], "note": "x3"},
+                    {"name": "Breach Tablet", "mods": ["Breach splits", "More Breaches"]},
+                ],
+            )
+        ],
+        s2,
+        None,
+    )  # fmt: skip
+    got = _tablets(conn, mid)
+    pre = got["Precursor Tablet"]
+    assert pre["count"] == 4 and pre["mods"] == [
+        "Map has 2 additional Breaches",
+        "Rare monsters +30%",
+    ]
+    assert pre["note"] == "also seen with x6"
+    br = got["Breach Tablet"]
+    assert br["count"] == 3 and br["note"] == "x3"
+    assert br["mods"] == ["Breach splits", "More Breaches"]
+    assert len(got) == 2
+
+
+def test_differing_count_note_keeps_hint_and_claim_note(conn: sqlite3.Connection) -> None:
+    m = _merger(conn)
+    s1 = add_source(conn, "https://r/1")
+    s2 = add_source(conn, "https://r/2")
+    name = "Ritualist Aurabot Duo"
+    stats = m.merge_document(
+        [item("method", name, Q1, tablets=[{"name": "T", "count": 2}])], s1, None
+    )
+    mid = next(iter(stats.new["method"]))
+    claim = {"name": "T", "count": 5, "note": "per tower"}
+    m.merge_document([item("method", name, Q1, tablets=[claim])], s2, None)
+    got = _tablets(conn, mid)["T"]
+    assert got["count"] == 2 and got["note"] == "also seen with x5 (per tower)"
+
+
 def test_ambiguous_rate_leaves_est_empty(conn: sqlite3.Connection) -> None:
     m = _merger(conn)
     s1 = add_source(conn, "https://r/1")
@@ -480,3 +590,45 @@ def test_text_skill_collapses_duplicate_pob_rows(conn: sqlite3.Connection) -> No
     kb.add_build_skills(conn, bid, [{"skill_name": "Arc"}])
     rows = [(r["skill_name"], r["origin"], r["note"]) for r in kb.get_build(conn, bid)["skills"]]
     assert rows == [("Other", "pob", None), ("Arc", "text", "kept note")]
+
+
+def test_character_urls_union_capped(conn: sqlite3.Connection) -> None:
+    m = _merger(conn)
+    s1 = add_source(conn, "https://r/1")
+    s2 = add_source(conn, "https://r/2")
+    a = [f"https://poe.ninja/poe2/characters/A{i}" for i in range(3)]
+    stats = m.merge_document([item("build", "Ritualist Aurabot", Q1, character_urls=a)], s1, None)
+    bid = next(iter(stats.new["build"]))
+    assert kb.get_build(conn, bid)["character_urls"] == a
+    # union: existing first, exact duplicates skipped, cap 6
+    b = [f"https://poe.ninja/poe2/characters/B{i}" for i in range(4)]
+    b.append(a[1])
+    m.merge_document([item("build", "Ritualist Aurabot", Q1, character_urls=b)], s2, None)
+    merged = kb.get_build(conn, bid)["character_urls"]
+    assert merged == [*a, b[0], b[1], b[2]]  # a[1] dup skipped; cap 6 cuts b[3]
+    # cap 6: later URLs cannot push older ones out
+    c = [f"https://poe.ninja/poe2/characters/C{i}" for i in range(3)]
+    m.merge_document([item("build", "Ritualist Aurabot", Q1, character_urls=c)], s2, None)
+    assert kb.get_build(conn, bid)["character_urls"] == merged
+    # NULL builds read as []
+    bid2 = next(
+        iter(
+            m.merge_document(
+                [item("build", "Marauder", Q1)], add_source(conn, "https://r/3"), None
+            ).new["build"]
+        )
+    )
+    assert kb.get_build(conn, bid2)["character_urls"] == []
+
+
+def test_names_league_whole_words_only() -> None:
+    from poe2gp.research.merge import _names_league
+
+    n, s = "Conquerors of Wraeclast", "conquerorsofwraeclast"
+    assert _names_league("Conquerors of Wraeclast league", n, s)
+    assert _names_league("conquerorsofwraeclast", n, s)
+    assert _names_league("CONQUERORS-OF-WRAECLAST", n, s)
+    assert not _names_league("Conquerors of the Atlas", n, s)
+    assert not _names_league("nonstandard", "Standard", "standard")
+    assert _names_league("Standard league", "Standard", "standard")
+    assert not _names_league("", n, s)

@@ -37,6 +37,7 @@
           <a href="{{ base }}emerging"{% if section == "emerging" %} class="active" aria-current="page"{% endif %}>Emerging</a>
           <a href="{{ base }}group"{% if section == "group" %} class="active" aria-current="page"{% endif %}>Group</a>
           <a href="{{ base }}craft"{% if section in ("craft", "crafts") %} class="active" aria-current="page"{% endif %}>Craft</a>
+          <a href="{{ base }}planner"{% if section == "planner" %} class="active" aria-current="page"{% endif %}>Planner</a>
         {% endif %}
         {% if nav_league or user.is_admin %}
         <details class="menu more-menu{% if more_active %} active{% endif %}">

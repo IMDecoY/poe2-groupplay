@@ -1,0 +1,55 @@
+{#- Paste box (owner only): item text, slot, optional step, keep-runes. The result lands in #paste-result. -#}
+<section class="panel pl-paste" id="paste" aria-labelledby="paste-h">
+  <h2 id="paste-h">Try an item</h2>
+  <p class="muted">Copy an item in game (Ctrl+C, or Ctrl+Alt+C for the full text), paste it here and see what it does to this build.</p>
+  {% if not engine_ok %}
+  <p class="pl-alert pl-alert-warn" role="status">PoB engine not installed. Items cannot be calculated on this server right now.</p>
+  {% endif %}
+  {% if not current %}
+  <p class="pl-empty">Import the character first.</p>
+  {% else %}
+  <form method="post" action="/l/{{ league.slug }}/planner/{{ plan.id }}/eval" class="stack pl-form" id="paste-form"
+        hx-post="/l/{{ league.slug }}/planner/{{ plan.id }}/eval" hx-target="#paste-result" hx-swap="innerHTML"
+        hx-disabled-elt="find button[type=submit]" hx-indicator="#paste-busy">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <label>Item text
+      <textarea name="item_text" id="item-text" rows="8" maxlength="{{ max_item_text }}" required class="pl-mono" spellcheck="false"
+                placeholder="Item Class: Shields&#10;Rarity: Unique&#10;..." data-slot-map='{{ slot_map|tojson }}'>{{ form.item_text or "" }}</textarea>
+    </label>
+    <div class="pl-row">
+      <label>Slot
+        <select name="slot" id="item-slot">
+          <option value="">Pick the slot...</option>
+          {% set gear_slots = slots|reject("in", jewel_names)|list %}
+          <optgroup label="Equipment">
+            {% for s in gear_slots %}<option value="{{ s }}"{% if form.slot == s %} selected{% endif %}>{{ s }}{% if current.slots.get(s) %} ({{ current.slots[s] }}){% endif %}</option>{% endfor %}
+          </optgroup>
+          {% if jewel_names %}
+          <optgroup label="Jewel sockets in your tree">
+            {% for s, n in jewel_names.items() %}<option value="{{ s }}"{% if form.slot == s %} selected{% endif %}>{{ s|replace("Jewel ", "Socket ") }}{% if n %} ({{ n }}){% endif %}</option>{% endfor %}
+          </optgroup>
+          {% endif %}
+        </select>
+      </label>
+      <label>For which step <span class="muted">(optional)</span>
+        <select name="step_id" id="item-step">
+          <option value="">No step</option>
+          {% for c in steps %}{% if c.open %}<option value="{{ c.step.id }}"{% if (selected_step and selected_step == c.step.id) or (form.step_id|string == c.step.id|string) %} selected{% endif %}>{{ c.num }}. {{ c.step.title }}</option>{% endif %}{% endfor %}
+        </select>
+      </label>
+    </div>
+    <details class="pl-extra"{% if form.custom_mods %} open{% endif %}>
+      <summary>Extra modifier lines <span class="muted">(optional)</span></summary>
+      <label>One per line, for tree nodes or anything else the item does not carry (at most 40 lines)
+        <textarea name="custom_mods" rows="3" class="pl-mono" maxlength="8000" placeholder="+15% of Armour also applies to Lightning Damage">{{ form.custom_mods or "" }}</textarea>
+      </label>
+    </details>
+    <label class="pl-check-label"><input type="checkbox" name="keep_runes" value="1"> Carry the old item's runes into free sockets</label>
+    <div class="pl-row">
+      <button type="submit">Calculate</button>
+      <span id="paste-busy" class="htmx-indicator muted" role="status">Calculating...</span>
+    </div>
+  </form>
+  {% endif %}
+  <div id="paste-result" class="pl-result-wrap" aria-live="polite">{% if result %}{% include "_planner_result.html" %}{% endif %}</div>
+</section>

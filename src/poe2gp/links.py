@@ -17,7 +17,7 @@ def trade_query(
     type_: str | None = None,
     term: str | None = None,
     stats: Sequence[tuple[str, float | None, float | None]] = (),
-    status: str = "any",
+    status: str = "securable",  # instant buyout only; in-person listings are often fake
 ) -> dict:
     query: dict = {"status": {"option": status}}
     if name is not None:

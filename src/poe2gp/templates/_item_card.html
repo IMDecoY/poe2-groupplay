@@ -4,10 +4,12 @@
   <span class="ic-head"><span class="ic-name">{{ card.name }}</span>{% if card.base_type and card.base_type != card.name %}<span class="ic-base">{{ card.base_type }}</span>{% endif %}</span>
   {% if card.requirements %}<span class="ic-req">Requires {{ card.requirements }}</span>{% endif %}
   {% if card.implicits %}<span class="ic-block ic-implicits">{% for m in card.implicits %}<span class="ic-mod">{{ m }}</span>{% endfor %}</span>{% endif %}
-  {% if card.implicits and card.explicits %}<span class="ic-sep"></span>{% endif %}
+  {% if card.runes %}<span class="ic-block ic-runes">{% for m in card.runes %}<span class="ic-mod ic-rune">{{ m }}</span>{% endfor %}</span>{% endif %}
+  {% if (card.implicits or card.runes) and card.explicits %}<span class="ic-sep"></span>{% endif %}
   {% if card.explicits %}<span class="ic-block ic-explicits">{% if card.origin == "rare_summary" %}<span class="ic-sumhead">Common mods</span>{% endif %}{% for m in card.explicits %}<span class="ic-mod">{{ m }}</span>{% endfor %}</span>{% endif %}
+  {% if card.flavour %}<span class="ic-block ic-flavour">{% for f in card.flavour %}{{ f }} {% endfor %}</span>{% endif %}
   {% if card.notes %}<span class="ic-block ic-notes">{% for n in card.notes %}<span class="ic-note">{{ n }}</span>{% endfor %}</span>{% endif %}
-  <span class="ic-foot">{% if card.origin == "rare_summary" %}{{ card.foot }}{% elif card.origin == "pob" %}from PoB (actual rolls){% else %}game data (ranges){% endif %}</span>
+  <span class="ic-foot">{% if card.origin == "rare_summary" %}{{ card.foot }}{% elif card.origin == "pob" %}from PoB (actual rolls){% elif card.origin == "paste" %}as pasted{% else %}game data (ranges){% endif %}</span>
 </span>
 {%- endmacro %}
 {% macro item_tip(card, uid, label=none) -%}

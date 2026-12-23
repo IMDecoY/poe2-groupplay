@@ -17,6 +17,9 @@ engines:
     disabled: false
   - name: duckduckgo
     disabled: true
+  # scrapes youtube.com/results, which YouTube's robots.txt disallows (spec 2026-12-21)
+  - name: youtube
+    disabled: true
   - name: qwant
     disabled: true
   - name: wikidata

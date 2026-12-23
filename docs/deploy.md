@@ -159,11 +159,36 @@ sqlite3 /data/poe2gp.db ".backup '/data/backups/poe2gp-$(date +%F).db'"
 
 Back up the `data/` directory (or its share) and you can restore fully.
 
+## Build planner / PoB engine
+
+The build planner evaluates PoB codes by running the real Path of Exile 2
+calculator headlessly, in a Lua child process (lupa). The PoB source it needs
+ships inside the image at `/opt/pob`: a sparse, stripped clone of
+[PathOfBuilding-PoE2](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2)
+(MIT) containing only `src/` and `runtime/lua/` — no images, only the two
+newest passive-tree data versions — plus a `POB_REF` file recording the pinned
+commit. The engine reads it from `POE2GP_POB_DIR` (default `/opt/pob` in the
+image, `<data_dir>/pob` locally); point it elsewhere to override.
+
+While an evaluation runs, the Lua child holds ~0.5 GB RSS. It starts lazily on
+first use and is stopped after 10 minutes of idleness, so the memory comes back
+when the planner is not in use.
+
+To update PoB, rebuild the image with a new commit:
+
+```bash
+docker build --build-arg POB_REF=<new-commit-sha> -t poe2-groupplay:latest .
+```
+
+The default `POB_REF` is the pin recorded in the Dockerfile; the exact ref the
+running image uses is in `/opt/pob/POB_REF`.
+
 ## Environment variables
 
 | Variable | Purpose |
 | --- | --- |
 | `POE2GP_DATA_DIR` | Data directory (default `./data`; `/data` in Docker) |
+| `POE2GP_POB_DIR` | Path of Building source for the build planner (default `/opt/pob` in Docker, `<data_dir>/pob` locally) |
 | `POE2GP_SECRET_KEY` | Session signing secret (required by the web app) |
 | `POE2GP_ADMIN_USER` / `POE2GP_ADMIN_PASSWORD` | First-run admin account |
 | `POE2GP_CONTACT` | Shown in the footer |

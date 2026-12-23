@@ -274,6 +274,67 @@ def test_method_page_sections(member_client: TestClient) -> None:
     assert "/edit" not in text  # member, not admin
 
 
+def _tablet_section(text: str, label: str) -> str:
+    start = text.index(f"<h3>{label}</h3>")
+    return text[start : text.index("</table>", start)]
+
+
+def test_method_tablet_count_and_mods_columns(member_client: TestClient) -> None:
+    conn = _open(member_client)
+    lid = _league(conn)
+    mid = kb.create_method(conn, lid, name="Tablet Setup", confidence=0.5)
+    kb.add_method_items(
+        conn,
+        mid,
+        [
+            {
+                "kind": "map",
+                "name": "Leyline",
+                "priority": "core",
+            },
+            {
+                "kind": "tablet",
+                "name": "Breach Tablet",
+                "count": 4,
+                "mods": [
+                    "15% increased Expedition Explosive Placement Range in Map",
+                    "Map contains 2 additional Rare Chests",
+                ],
+            },
+            {"kind": "tablet", "name": "Expedition Tablet"},
+            {
+                "kind": "tablet",
+                "name": "Ritual Tablet",
+                "mods": ["Map has 2 additional Breaches", "<script>x</script>"],
+            },
+        ],
+    )
+    conn.close()
+    text = member_client.get(f"/l/{SLUG}/methods/{mid}").text
+
+    tablets = _tablet_section(text, "Tablets")
+    assert "<th>Count</th><th>Mods</th>" in tablets
+    assert "<td>4</td>" in tablets
+    assert 'class="tablet-mods"' in tablets
+    assert "15% increased Expedition Explosive Placement Range in Map" in tablets
+    assert "Map contains 2 additional Rare Chests" in tablets
+    assert "(Suffix)" in tablets  # catalog match for the expedition mod
+    assert "(Prefix)" in tablets  # catalog match for the rare-chests mod
+    assert "Map has 2 additional Breaches" in tablets  # unmatched mod stays plain text
+    rows = tablets.split("<tr>")[2:]  # [0] before the table, [1] the header row
+    expedition_row = next(r for r in rows if 'id="tip-tablet2"' in r)
+    assert expedition_row.count("<td>—</td>") == 2  # no count and no mods
+    assert tablets.count("<td>—</td>") == 3  # + Ritual Tablet's unknown count
+    assert "mod-cat" not in tablets.split("Map has 2 additional Breaches")[1].split("</li>")[0]
+
+    assert "<script>x</script>" not in text  # mods come from web pages: always escaped
+    assert "&lt;script&gt;x&lt;/script&gt;" in tablets
+
+    maps = _tablet_section(text, "Map types")
+    assert "<th>Count</th>" not in maps and "<th>Mods</th>" not in maps
+    assert "Leyline" in maps
+
+
 def test_method_stance_warning_badge_and_escape(member_client: TestClient) -> None:
     conn = _open(member_client)
     lid = _league(conn)

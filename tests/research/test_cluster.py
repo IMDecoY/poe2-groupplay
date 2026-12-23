@@ -85,6 +85,101 @@ def test_taxonomy_loads_and_classifies() -> None:
         assert taxonomy.classify_text([name]) == want, name
 
 
+GENERAL_ARCHETYPES = (
+    "castle-conquest",
+    "citadel-farming",
+    "high-tier-waystones",
+    "ritual-farming",
+    "expedition-farming",
+    "essence-farming",
+    "breach-farming",
+    "delirium-farming",
+    "abyss-farming",
+    "gold-farming",
+)
+
+
+def test_general_archetypes_load_and_are_not_party() -> None:
+    ids = taxonomy.archetype_ids()
+    for needed in GENERAL_ARCHETYPES:
+        assert needed in ids, needed
+        assert needed not in taxonomy.PARTY_ARCHETYPES, needed
+
+
+def test_general_archetype_classification() -> None:
+    cases = {
+        "Faction Castle Conquest": "castle-conquest",
+        "Castle Hunting Grounds": "castle-conquest",
+        "Conquerors Castle Hunting Grounds": "castle-conquest",
+        "Castle Siege Treasury Farming": "castle-conquest",
+        "High-Tier Waystone Maps (T15/T16) for Divine Orbs": "high-tier-waystones",
+        "High-Tier Waystone Maps (Tier 15-16)": "high-tier-waystones",
+        "Breach farming": "breach-farming",
+        "Breach party farming": "breach-party",
+        "Ritual on Every Map": "ritual-farming",
+        "Rite Chains": "ritual-farming",
+        "Ritual party farming": "ritual-party",
+        "6-Man Grand Expedition": "juiced-expedition-party",
+        "Essence farming": "essence-farming",
+    }
+    for name, want in cases.items():
+        assert taxonomy.classify_text([name]) == want, name
+
+
+def test_party_variants_name_existing_party_archetypes() -> None:
+    ids = taxonomy.archetype_ids()
+    variants = [
+        (a.id, a.party_variant)
+        for a in taxonomy.load_taxonomy().archetypes
+        if a.party_variant is not None
+    ]
+    assert variants, "expected general archetypes with a party_variant"
+    for general_id, variant in variants:
+        assert variant in ids, variant
+        assert variant.endswith("-party"), variant
+        assert general_id not in taxonomy.PARTY_ARCHETYPES, general_id
+
+
+def test_party_markers_switch_to_the_party_variant() -> None:
+    cases = {
+        "Party ritual farming": "ritual-party",
+        "Group ritual farming": "ritual-party",
+        "ritual tribute party farming": "ritual-party",
+        "multiplayer ritual tribute party": "ritual-party",
+        "grouped breach splinter farming": "breach-party",
+        "Party breach farming": "breach-party",
+        "Party delirium farming simulacrum": "delirium-party",
+        "Party abyss farming": "abyss-party",
+        "Aldur's Saga grand expedition farming": "juiced-expedition-party",
+    }
+    for name, want in cases.items():
+        assert taxonomy.classify_text([name]) == want, name
+
+
+def test_generic_party_words_stay_in_their_own_archetype() -> None:
+    cases = {
+        "Duo juiced mapping": "duo-mapping",
+        "Aurabot carry T16 juiced mapping": "aurabot-carry-mapping",
+        "Leech party breach": "leech-train",
+        "Duo T16 juiced mapping": "duo-mapping",  # tie with high-tier-waystones (t16)
+        "T16 mapping": "high-tier-waystones",  # no party word: stays general
+        "Solo breach farming (no party needed)": "breach-farming",
+        "Breach farming solo or group": "breach-farming",
+    }
+    for name, want in cases.items():
+        assert taxonomy.classify_text([name]) == want, name
+
+
+def test_general_ids_exist_and_are_not_party() -> None:
+    ids = set(taxonomy.archetype_ids())
+    services = {"leech-train", "trial-carry", "pinnacle-boss-carry"}
+    # every non-party, non-service archetype must be listed, or it loses the party handover
+    assert ids - taxonomy.PARTY_ARCHETYPES - services == set(taxonomy._GENERAL_IDS)
+    for general_id in taxonomy._GENERAL_IDS:
+        assert general_id in ids, general_id
+        assert general_id not in taxonomy.PARTY_ARCHETYPES, general_id
+
+
 def test_schema_archetype_mapping() -> None:
     assert MethodItem(name="x", evidence_quote="q").archetype == "other"
     assert (
@@ -129,6 +224,40 @@ def test_build_key() -> None:
     assert taxonomy.build_key("carry", "Deadeye", None, None) is None  # no main skill
     assert taxonomy.build_key("aurabot", None, None, None, "Aura Bot") is None  # nothing to key on
     assert taxonomy.build_key("flex", "Lich", None, None) is None
+
+
+def test_defining_uniques_load() -> None:
+    assert taxonomy.defining_uniques() == ("Doryani's Prototype", "Sacred Flame")
+
+
+def test_build_key_defining_unique() -> None:
+    unique = "Doryani's Prototype"
+    normed = taxonomy.norm(unique)
+    # support branch: the defining unique joins key and name
+    key, name = taxonomy.build_key(
+        "support", "Tactician", None, None, "Banner Bot", key_items=[unique]
+    )
+    assert key == f"support|tactician|{normed}"  # type: ignore[union-attr]
+    assert name == f"Tactician Support ({unique})"  # type: ignore[union-attr]
+    # without key_items (or with an unrelated one): unchanged
+    assert taxonomy.build_key("support", "Tactician", None, None, "Banner Bot") == (
+        "support|tactician",
+        "Tactician Support",
+    )
+    assert taxonomy.build_key(
+        "support", "Tactician", None, None, "Banner Bot", key_items=["Gravebind"]
+    ) == ("support|tactician", "Tactician Support")
+    # carry branch: same suffix rule
+    assert taxonomy.build_key(
+        "carry", "Deadeye", None, "Eye Shot", None, key_items=["Sacred Flame"]
+    ) == (
+        f"carry|deadeye|eye shot|{taxonomy.norm('Sacred Flame')}",
+        "Deadeye Eye Shot carry (Sacred Flame)",
+    )
+    # first match in taxonomy order wins when several are carried
+    assert taxonomy.build_key(
+        "carry", "Deadeye", None, "Eye Shot", key_items=["Sacred Flame", unique]
+    )[0].endswith(f"|{normed}")
 
 
 # --- merge ------------------------------------------------------------------------------
@@ -529,6 +658,36 @@ def test_recluster_ignores_pob_origin_skill_for_build_key(conn: sqlite3.Connecti
     assert plan.unclustered["build"] == 1  # b has only a PoB skill: not keyable
 
 
+def test_recluster_defining_unique_item_keys_builds(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn, "runesofaldur")
+    a = kb.create_build(
+        conn, lid, name="Tactician Banner Bot", role="support", ascendancy="Tactician"
+    )
+    b = kb.create_build(
+        conn, lid, name="Banner Bot Tactician", role="support", ascendancy="Tactician"
+    )
+    kb.set_build_items(conn, a, [{"item_name": "Doryani's Prototype"}])  # text/research origin
+    kb.set_build_items(
+        conn,
+        b,
+        [
+            {"item_name": "Doryani's Prototype", "source": "pob"},
+            {"item_name": "Doryani's Prototype", "source": "user"},
+        ],
+    )
+    for i, bid in enumerate((a, b)):
+        kb.add_alias(conn, lid, "build", bid, f"Banner build {i}")
+        _claim(conn, lid, "build", bid, f"https://b/{i}", "2026-01-12T00:00:00Z")
+    plan = recluster_league(conn, lid)
+    assert plan.merged_away == 0  # 2 groups: b's PoB / hand-edited items do not join a's key
+    assert cluster.cluster_key_of(conn, "build", a) == "support|tactician|doryani s prototype"
+    assert cluster.cluster_key_of(conn, "build", b) == "support|tactician"
+    # a text-origin item on b too: same key, so they merge into one group
+    kb.set_build_items(conn, b, [{"item_name": "Doryani's Prototype"}])
+    plan = recluster_league(conn, lid)
+    assert plan.merged_away == 1
+
+
 def test_cli_recluster(tmp_path: Path, capsys: pytest.CaptureFixture[str]) -> None:
     cfg = Settings(data_dir=tmp_path)
     db.init_db(cfg)
@@ -701,6 +860,7 @@ def test_classifier_negatives() -> None:
         "Abyssal Lich Aurabot": taxonomy.OTHER,
         "League starter group farming": taxonomy.OTHER,
         "Witch league start": taxonomy.OTHER,
+        # "duo" is a party marker, so the general archetype hands over to abyss-party
         "Abyss farming duo": "abyss-party",
     }
     for name, want in cases.items():

@@ -1,0 +1,4 @@
+<div class="pl-alert pl-alert-error" role="alert" data-status="{{ status_code }}">
+  <strong>{% if status_code == 429 %}Slow down{% elif status_code == 503 %}Cannot calculate right now{% else %}That did not work{% endif %}.</strong>
+  {{ error }}
+</div>

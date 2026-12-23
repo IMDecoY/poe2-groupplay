@@ -7,6 +7,7 @@ import re
 import sqlite3
 from collections.abc import Callable
 from typing import Any
+from urllib.parse import unquote, urlsplit
 
 from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from fastapi.responses import HTMLResponse
@@ -28,6 +29,20 @@ from poe2gp.web.methods_routes import (
 )
 
 logger = logging.getLogger(__name__)
+
+
+def _char_links(urls: Any) -> list[dict[str, str]]:
+    """Character links + display names (URL-decoded last path segment) for build.html."""
+    links: list[dict[str, str]] = []
+    for url in urls if isinstance(urls, list) else []:
+        if not isinstance(url, str) or not url.startswith("https://poe.ninja/"):
+            continue  # extraction only keeps poe.ninja links; never render anything else
+        path = urlsplit(url).path  # drop "#i=5&search=..." fragments and queries
+        name = unquote(path.rstrip("/").rsplit("/", 1)[-1])
+        if name:
+            links.append({"url": url, "name": name})
+    return links
+
 
 router = APIRouter()
 
@@ -265,6 +280,18 @@ def build_page(
         (i["trade_url"] for i in items if i.get("kind") == "unique" and i.get("trade_url")), None
     )
     claims = kb.claims_for(conn, "build", build_id)
+    char_links = _char_links(build.get("character_urls"))
+    get_chars = getattr(kb, "get_build_characters", None)  # lands in E2; page works without it
+    raw_characters = get_chars(conn, build_id) if get_chars else []
+    characters = [
+        c
+        for c in raw_characters
+        if isinstance(c, dict)
+        and isinstance(c.get("url"), str)
+        and c["url"].startswith("https://poe.ninja/")
+    ]
+    snap_urls = {c["url"] for c in characters}
+    char_links = [cl for cl in char_links if cl["url"] not in snap_urls]
     logger.debug(
         "build page league=%s build=%d items=%d claims=%d",
         league["slug"],
@@ -288,6 +315,8 @@ def build_page(
             "ninja_url": ninja_url,
             "time_machine": time_machine,
             "pob": pob,
+            "char_links": char_links,
+            "characters": characters,
             "claims": claims,
             "import_notice": (
                 f"PoB imported: {imp_items or 0} item(s) and {imp_skills or 0} skill(s) "

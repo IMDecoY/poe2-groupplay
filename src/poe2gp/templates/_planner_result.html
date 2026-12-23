@@ -1,0 +1,86 @@
+{% from "_item_card.html" import card_body %}
+{% set r = result %}
+<section class="pl-result" aria-label="Result for {{ r.new_name }}">
+  <header class="pl-result-head">
+    <p class="pl-result-swap"><span class="pl-slot-tag">{{ r.slot }}</span>
+      <span class="muted">{{ r.old_name or "empty" }}</span> <span aria-hidden="true">&rarr;</span><span class="visually-hidden">replaced by</span>
+      <strong>{{ r.new_name or "new item" }}</strong></p>
+    <p class="pl-ehp pl-d-{{ r.ehp.cls }}">
+      <span class="pl-ehp-label">Effective HP</span>
+      <span class="pl-ehp-nums">{{ r.ehp.before }} <span aria-hidden="true">&rarr;</span><span class="visually-hidden">to</span> {{ r.ehp.after }}</span>
+      {% if r.ehp.diff %}<span class="pl-ehp-diff">{{ r.ehp.diff }}{% if r.ehp.pct %} ({{ r.ehp.pct }}){% endif %}</span>{% endif %}
+    </p>
+  </header>
+
+  {% if r.socket %}
+  <div class="pl-alert pl-alert-warn" role="status">
+    <p><strong>Empty sockets.</strong> {{ r.socket.message }}</p>
+    {% if not r.keep_runes %}
+    <form method="post" action="/l/{{ league.slug }}/planner/{{ plan.id }}/eval"
+          hx-post="/l/{{ league.slug }}/planner/{{ plan.id }}/eval" hx-target="#paste-result" hx-swap="innerHTML" hx-disabled-elt="find button">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <input type="hidden" name="slot" value="{{ r.slot }}">
+      <input type="hidden" name="item_text" value="{{ r.item_text }}">
+      <input type="hidden" name="step_id" value="{{ r.step_id }}">
+      <input type="hidden" name="keep_runes" value="1">
+      <input type="hidden" name="custom_mods" value="{{ r.custom_mods }}">
+      <button type="submit" class="secondary">Recalculate with the old runes</button>
+    </form>
+    {% endif %}
+  </div>
+  {% elif r.keep_runes %}
+  <p class="pl-note">Calculated with the old item's runes carried over.</p>
+  {% endif %}
+
+  <div class="pl-result-body">
+    <div class="pl-itemcard">
+      {% if r.card %}{{ card_body(r.card, "result") }}
+      {% else %}<pre class="pl-rawitem">{{ r.item_text }}</pre>{% endif %}
+    </div>
+    <div class="pl-delta">
+      <div class="table-wrap">
+        <table class="pl-table">
+          <caption class="visually-hidden">Stats before and after</caption>
+          <thead><tr><th scope="col">Stat</th><th scope="col" class="num">Before</th><th scope="col" class="num">After</th><th scope="col" class="num">Change</th></tr></thead>
+          <tbody>
+          {% for row in r.rows %}
+            <tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num">{{ row.after }}</td><td class="num pl-chg pl-d-{{ row.cls }}">{% if row.arrow %}<span aria-hidden="true">{{ row.arrow }}</span> {% endif %}{{ row.diff }}{% if row.word %} <span class="visually-hidden">{{ row.word }}</span>{% endif %}</td></tr>
+          {% else %}
+            <tr><td colspan="4" class="muted">No stat changes.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if r.other_rows %}
+      <details class="pl-more">
+        <summary>{{ r.other_rows|length }} more changed stats</summary>
+        <div class="table-wrap"><table class="pl-table"><tbody>
+          {% for row in r.other_rows %}
+            <tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num">{{ row.after }}</td><td class="num pl-chg pl-d-{{ row.cls }}">{% if row.arrow %}<span aria-hidden="true">{{ row.arrow }}</span> {% endif %}{{ row.diff }}{% if row.word %} <span class="visually-hidden">{{ row.word }}</span>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody></table></div>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+
+  <div class="pl-result-checks">
+    <h3>Checks after the swap</h3>
+    {% from "_planner_macros.html" import check_list %}
+    {{ check_list(r.checks, "Nothing to report.") }}
+    {% if r.hints %}<h3>Tweak hints</h3>{{ check_list(r.hints) }}{% endif %}
+    {% for w in r.warnings %}<p class="pl-note">PoB: {{ w }}</p>{% endfor %}
+  </div>
+
+  <form class="pl-actions" method="post" action="/l/{{ league.slug }}/planner/{{ plan.id }}/candidates">
+    <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+    <input type="hidden" name="slot" value="{{ r.slot }}">
+    <input type="hidden" name="item_text" value="{{ r.item_text }}">
+    <input type="hidden" name="step_id" value="{{ r.step_id }}">
+    <input type="hidden" name="keep_runes" value="{% if r.keep_runes %}1{% endif %}">
+    <input type="hidden" name="custom_mods" value="{{ r.custom_mods }}">
+    <button type="submit" formaction="/l/{{ league.slug }}/planner/{{ plan.id }}/buy" class="pl-btn-buy">Bought</button>
+    <button type="submit" class="secondary">Keep as candidate</button>
+    <button type="button" class="secondary" data-pl-dismiss="#paste-result">Discard</button>
+  </form>
+</section>

@@ -14,6 +14,7 @@ from pydantic import (
     Field,
     ValidationError,
     ValidationInfo,
+    model_validator,
 )
 
 from poe2gp.research import taxonomy
@@ -177,6 +178,52 @@ class _Base(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
 
+MAX_TABLET_COUNT = 20
+MAX_TABLET_MODS = 8
+MAX_TABLET_MOD = 120
+MAX_TABLET_NOTE = 200
+MAX_CHARACTER_URLS = 3
+
+
+def _character_urls(value: Any) -> Any:
+    """Up to 3 non-empty strings; a non-list is []. Lenient like _tablet_mods."""
+    if not isinstance(value, list):
+        return []
+    return [v for v in value if isinstance(v, str) and v.strip()][:MAX_CHARACTER_URLS]
+
+
+def _tablet_mods(value: Any) -> Any:
+    """Up to 8 non-empty strings, each cut to 120 characters; anything else is dropped."""
+    if not isinstance(value, list):
+        return []
+    out = [v.strip()[:MAX_TABLET_MOD] for v in value if isinstance(v, str) and v.strip()]
+    return out[:MAX_TABLET_MODS]
+
+
+def _opt_note(value: Any) -> Any:
+    """A usable note is a non-blank string; anything else is None."""
+    return value if isinstance(value, str) and value.strip() else None
+
+
+class TabletSpec(_Base):
+    """One tablet of a method's setup: name, how many, and its modifiers (never guessed)."""
+
+    name: Name
+    count: Annotated[int | None, BeforeValidator(_in_range(1, MAX_TABLET_COUNT, None))] = None
+    mods: Annotated[list[str], BeforeValidator(_tablet_mods)] = Field(default_factory=list)
+    note: Annotated[
+        str | None,
+        BeforeValidator(_opt_note),
+        AfterValidator(lambda v: _trim(MAX_TABLET_NOTE)(v) if v else None),
+    ] = None
+
+    @model_validator(mode="before")
+    @classmethod
+    def _from_string(cls, value: Any) -> Any:
+        """The old extraction form was a plain tablet name."""
+        return {"name": value} if isinstance(value, str) else value
+
+
 class RoleSpec(_Base):
     role: RoleName
     count: Annotated[int, BeforeValidator(_in_range(1, 6, 1))] = Field(default=1, ge=1, le=6)
@@ -199,7 +246,9 @@ class MethodItem(_Base):
     )
     atlas_setup: OptText = None
     profit_claim: OptText = None
-    tablets: NameList = Field(default_factory=list)
+    tablets: Annotated[list[TabletSpec], BeforeValidator(_lenient_list(TabletSpec))] = Field(
+        default_factory=list
+    )
     map_types: NameList = Field(default_factory=list)
     waystone_mods: NameList = Field(default_factory=list)
     league_or_patch: OptName = None
@@ -224,6 +273,9 @@ class BuildItem(_Base):
     party_size_min: PartySize = Field(default=None, ge=1, le=6)
     party_size_max: PartySize = Field(default=None, ge=1, le=6)
     pob_url: OptText = None  # kept only when the URL appears verbatim in the page (extract.py)
+    character_urls: Annotated[list[str], BeforeValidator(_character_urls)] = Field(
+        default_factory=list
+    )  # poe.ninja example characters, verbatim (extract.py checks them the same way)
     group_focus: FocusName = "unknown"
     stance: StanceName = "neutral"
     party_evidence_quote: OptQuote = None

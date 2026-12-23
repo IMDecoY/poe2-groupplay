@@ -93,3 +93,64 @@ def test_setup_fields_are_lenient() -> None:
     assert len(m.tablets) == 20 and m.map_types == ["Vaal"] and m.waystone_mods == ["R"]
     props = inline_json_schema(DocExtraction)["properties"]["builds"]["items"]["properties"]
     assert {"playstyle", "budget_tier", "pob_url", "party_size_min"} <= set(props)
+
+
+def test_method_tablets_normalised_to_specs() -> None:
+    m = MethodItem.model_validate(
+        _method(
+            tablets=[
+                " Breach Tablet ",
+                {
+                    "name": "Precursor Tablet",
+                    "count": 4,
+                    "mods": [" Map has 2 additional Breaches ", "", 5, "x" * 200] + ["m"] * 10,
+                    "note": "per map",
+                },
+                {"name": "Delirium Tablet", "count": 99, "mods": "nope", "note": "n" * 300},
+                {"count": 2},  # no name -> dropped
+                42,  # junk -> dropped
+            ]
+        )
+    )
+    first, second, third = m.tablets
+    assert (first.name, first.count, first.mods, first.note) == ("Breach Tablet", None, [], None)
+    assert second.count == 4 and second.note == "per map"
+    assert second.mods[0] == "Map has 2 additional Breaches"
+    assert len(second.mods) == 8 and len(second.mods[1]) == 120
+    assert third.count is None and third.mods == [] and len(third.note or "") == 200
+    assert len(m.tablets) == 3
+
+
+def test_method_tablets_dump_roundtrip() -> None:
+    m = MethodItem.model_validate(_method(tablets=["A", {"name": "B", "count": 2}]))
+    again = MethodItem.model_validate(m.model_dump())
+    assert [(t.name, t.count) for t in again.tablets] == [("A", None), ("B", 2)]
+
+
+def test_tablet_note_non_string_or_blank_is_none() -> None:
+    m = MethodItem.model_validate(
+        _method(
+            tablets=[
+                {"name": "A", "note": 5},
+                {"name": "B", "note": "   "},
+                {"name": "C", "note": " per map "},
+            ]
+        )
+    )
+    assert [(t.name, t.note) for t in m.tablets] == [("A", None), ("B", None), ("C", "per map")]
+
+
+def test_build_character_urls_lenient_and_capped() -> None:
+    from poe2gp.research.schemas import BuildItem
+
+    assert BuildItem.model_validate(_build()).character_urls == []
+    assert BuildItem.model_validate(_build(character_urls="nope")).character_urls == []
+    assert BuildItem.model_validate(_build(character_urls=None)).character_urls == []
+    b = BuildItem.model_validate(
+        _build(character_urls=["https://poe.ninja/poe2/characters/A", 5, None, "  "])
+    )
+    assert b.character_urls == ["https://poe.ninja/poe2/characters/A"]
+    cap = BuildItem.model_validate(
+        _build(character_urls=[f"https://poe.ninja/poe2/character/{i}" for i in range(6)])
+    )
+    assert len(cap.character_urls) == 3

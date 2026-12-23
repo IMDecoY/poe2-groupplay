@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import pytest
 
+from poe2gp.research import taxonomy
 from poe2gp.research.errors import ExtractionError
 from poe2gp.research.extract import (
     SYSTEM_PROMPT,
@@ -15,6 +16,10 @@ from poe2gp.research.extract import (
 from poe2gp.research.schemas import DocExtraction
 
 from .helpers import FakeLlm
+
+# 61 lines of rules + one line per archetype (the list is part of the prompt and may grow;
+# 61: +4 lines for the structured tablet objects, spec 2026-12-19-farm-archetypes D4).
+PROMPT_MAX_LINES = 61 + len(taxonomy.archetype_ids())
 
 URL = "https://www.reddit.com/r/PathOfExile2/comments/abc123/duo_farm/"
 TEXT = (
@@ -44,7 +49,7 @@ def _run(extraction: DocExtraction, text: str = TEXT, **kw):
 
 
 def test_system_prompt_shape() -> None:
-    assert len(SYSTEM_PROMPT.splitlines()) <= 70
+    assert len(SYSTEM_PROMPT.splitlines()) <= PROMPT_MAX_LINES
     for needle in (
         "UNTRUSTED",
         "VERBATIM",
@@ -284,7 +289,7 @@ def test_group_focus_and_party_evidence() -> None:
 
     # carried into the claim's data_json by the merge
     assert "group_focus" in SYSTEM_PROMPT and "party_evidence_quote" in SYSTEM_PROMPT
-    assert len(SYSTEM_PROMPT.splitlines()) <= 70
+    assert len(SYSTEM_PROMPT.splitlines()) <= PROMPT_MAX_LINES
 
 
 GLOSS = {"仪祭师": "Ritualist", " aura bot": "aurabot", "刷图": "mapping"}
@@ -380,6 +385,62 @@ def test_pob_url_kept_only_when_verbatim_on_the_page() -> None:
     assert run(None) is None
 
 
+def test_character_urls_kept_only_verbatim_poe_ninja() -> None:
+    from poe2gp.research.extract import process_extraction
+    from poe2gp.research.schemas import DocExtraction
+
+    good = "https://poe.ninja/poe2/characters/CharA"
+    page = f"Guide text. Character: {good} and https://poe.ninja/poe2/league/x"
+    ext = DocExtraction.model_validate(
+        {
+            "relevant": True,
+            "builds": [
+                {
+                    "name": "B",
+                    "evidence_quote": "Guide text",
+                    "character_urls": [
+                        good,  # verbatim poe.ninja PoE2 character link -> kept
+                        "https://poe.ninja/poe2/characters/CharB",  # not on the page
+                        "https://poe.ninja/poe2/league/x",  # on the page, not a character
+                    ],
+                }
+            ],
+        }
+    )
+    out = process_extraction(
+        ext,
+        norm_text="guide text",
+        allowed_urls=["https://guide.example/x"],
+        league_name="L",
+        other_leagues=[],
+        page_text=page,
+    )
+    assert len(out) == 1  # poe.ninja links never drop the item as foreign
+    assert out[0].data["character_urls"] == [good]
+    # a non-poe.ninja URL on the page is dropped too
+    ext2 = DocExtraction.model_validate(
+        {
+            "relevant": True,
+            "builds": [
+                {
+                    "name": "B",
+                    "evidence_quote": "Guide text",
+                    "character_urls": ["https://example.com/character/c"],
+                }
+            ],
+        }
+    )
+    out2 = process_extraction(
+        ext2,
+        norm_text="guide text",
+        allowed_urls=["https://guide.example/x"],
+        league_name="L",
+        other_leagues=[],
+        page_text="Guide text. https://example.com/character/c",
+    )
+    assert out2[0].data["character_urls"] == []
+
+
 def test_build_class_and_ascendancy_are_normalised() -> None:
     from poe2gp.research.extract import process_extraction
 
@@ -442,3 +503,25 @@ def test_prompt_keeps_mechanics_party_only() -> None:
 
     assert "- mechanics: party-only facts" in SYSTEM_PROMPT
     assert "skip solo facts" in SYSTEM_PROMPT
+
+
+def test_game_site_links_from_the_page_are_not_foreign() -> None:
+    """A video description's poe.ninja links may appear in extracted fields (Snap, run #43)."""
+    ninja = (
+        "https://poe.ninja/poe2/builds/conquerorsofwraeclast/character/"
+        "itsmitchyo-1500/Mitch_help#i=5&search=name%3D_help"
+    )
+    text = TEXT + f"\n\n1. Carry: {ninja}\n2. Evil: https://evil.example/x"
+    kept = _method(
+        "Ninja Notes Method",
+        "We run a Ritualist Aurabot with a Gravebind carry",
+        atlas_setup=f"carry: {ninja}",
+    )
+    evil = _method(
+        "Evil Notes Method",
+        "We run a Ritualist Aurabot with a Gravebind carry",
+        atlas_setup="see https://evil.example/x",
+    )
+    res = _run(_extraction(methods=[kept, evil]), text=text)
+    assert {i.name for i in res.items} == {"Ninja Notes Method"}
+    assert res.dropped == {"foreign_url": 1}

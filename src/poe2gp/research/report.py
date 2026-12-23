@@ -299,6 +299,12 @@ def build_report_md(conn: sqlite3.Connection, run_id: int) -> str:
         "",
     ]
 
+    seeds: list[str] = json.loads(run["seed_urls_json"] or "[]")
+    if seeds:
+        lines += ["## Links researched", ""]
+        lines += [f"- {url}" for url in seeds]
+        lines.append("")
+
     methods, other_methods, low_methods = _partition(conn, "method", kb.list_methods(conn, lid))
     builds, other_builds, low_builds = _partition(conn, "build", kb.list_builds(conn, lid))
     methods, builds = methods[:MAX_METHODS], builds[:MAX_BUILDS]

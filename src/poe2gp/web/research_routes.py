@@ -40,6 +40,14 @@ def _stats(raw: str | None) -> dict[str, Any]:
     return data if isinstance(data, dict) else {}
 
 
+def _parse_seed_urls(raw: str | None) -> list[str]:
+    try:
+        data = json.loads(raw or "[]")
+    except ValueError:
+        return []
+    return data if isinstance(data, list) else []
+
+
 def _run_view(row: sqlite3.Row) -> dict[str, Any]:
     stats = _stats(row["stats_json"])
     return {
@@ -49,6 +57,7 @@ def _run_view(row: sqlite3.Row) -> dict[str, Any]:
         "backend": row["backend"],
         "trigger": row["trigger"],
         "status": row["status"],
+        "seed_urls": _parse_seed_urls(row["seed_urls_json"]),
         "stats": {
             "fetched": stats.get("fetched", 0),
             "relevant": stats.get("docs_relevant", 0),
@@ -203,19 +212,30 @@ def research_run(
         if fetches is not None
         else settings
     )
+    return _launch_local_run(request, run_settings, league, run_id)
+
+
+def _launch_local_run(
+    request: Request, settings: Settings, league: sqlite3.Row, run_id: int
+) -> Response:
+    """Build worker deps for a started local run, start the worker thread, redirect to it."""
     try:
-        run_deps = _make_deps(request, run_settings, backend)
+        run_deps = _make_deps(request, settings, "local")
     except Exception as exc:  # noqa: BLE001 - mark the run failed instead of leaving it running
         logger.exception("could not build deps for research run %d", run_id)
-        conn.execute(
-            "UPDATE research_runs SET status = 'failed', finished_at = strftime("
-            "'%Y-%m-%dT%H:%M:%SZ','now'), error = ? WHERE id = ?",
-            (f"{type(exc).__name__}: {exc}", run_id),
-        )
+        conn = db.connect(settings.db_path)
+        try:
+            conn.execute(
+                "UPDATE research_runs SET status = 'failed', finished_at = strftime("
+                "'%Y-%m-%dT%H:%M:%SZ','now'), error = ? WHERE id = ?",
+                (f"{type(exc).__name__}: {exc}", run_id),
+            )
+        finally:
+            conn.close()
         raise HTTPException(status_code=500, detail="Could not start the research run") from exc
     thread = threading.Thread(
         target=_execute_in_thread,
-        args=(run_settings, run_id, run_deps),
+        args=(settings, run_id, run_deps),
         name=f"research-run-{run_id}",
         daemon=True,
     )
@@ -226,6 +246,48 @@ def research_run(
     threads.append(thread)
     thread.start()
     return RedirectResponse(f"/l/{league['slug']}/research/runs/{run_id}", status_code=303)
+
+
+@router.post("/l/{slug}/research/links", response_model=None)
+def research_links(
+    request: Request,
+    urls: str = Form(""),
+    conn: sqlite3.Connection = Depends(get_conn),
+    user: User = Depends(require_admin),
+    _csrf: None = Depends(csrf_protect),
+    league: sqlite3.Row = Depends(league_dep),
+) -> Response:
+    settings: Settings = request.app.state.settings
+    seeds = [line.strip() for line in urls.splitlines() if line.strip()]
+    status_code = 400
+    if not seeds:
+        error = "Enter at least one link."
+    else:
+        try:
+            run_id = pipeline.start_run(
+                conn,
+                league["slug"],
+                mode="normal",
+                backend="local",
+                trigger="manual",
+                seed_urls=seeds,
+            )
+        except pipeline.RunInProgress as exc:
+            status_code = 409
+            error = str(exc)
+            run_id = 0
+        except ValueError as exc:
+            status_code = 400
+            error = str(exc)
+            run_id = 0
+        else:
+            status_code = 200
+            error = None
+    if error is not None:
+        ctx = _index_ctx(conn, league, settings, error=error)
+        return render(request, "research.html", ctx, status_code=status_code, league=league)
+    logger.info("link run %d queued for worker (%d seed URLs)", run_id, len(seeds))
+    return _launch_local_run(request, settings, league, run_id)
 
 
 def _run_ctx(

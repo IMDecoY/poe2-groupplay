@@ -138,6 +138,10 @@ def _code_from_source(source: str, factory: Callable[[], Any]) -> tuple[str, str
     return codes[0], url
 
 
+# public name for other callers (build planner routes + CLI); same checks, same fetcher rules
+code_from_source = _code_from_source
+
+
 def _no_fetch() -> Any:
     raise ImportProblem("Paste the PoB code here; links are only fetched from the import form.")
 

@@ -1,0 +1,32 @@
+{#- Shared pieces of the planner pages: SVG stat bars, check lists, hidden fields. -#}
+
+{#- One stat bar: label + number + note on top, an SVG track (zones, fill, over-cap, markers), legend. -#}
+{% macro bar(b) -%}
+<div class="pl-bar pl-st-{{ b.status }}">
+  <div class="pl-bar-top">
+    <span class="pl-bar-label">{{ b.label }}</span>
+    <span class="pl-bar-val">{{ b.value_text }}</span>
+    {% if b.note %}<span class="pl-bar-note">{{ b.note }}</span>{% endif %}
+  </div>
+  <svg class="pl-track{% if b.immune %} pl-immune{% endif %}" viewBox="0 0 100 10" preserveAspectRatio="none" role="img" aria-label="{{ b.label }} {{ b.value_text }}{% if b.note %}, {{ b.note }}{% endif %}">
+    <rect class="pl-bg" x="0" y="0" width="100" height="10"/>
+    {% for z in b.zones %}<rect class="pl-zone pl-zone-{{ z.kind }}" x="{{ z.x }}" y="0" width="{{ z.w }}" height="10"/>{% endfor %}
+    <rect class="pl-fill" x="{{ b.fill.x }}" y="1.5" width="{{ b.fill.w }}" height="7"/>
+    {% if b.over %}<rect class="pl-over{% if b.over.warn %} pl-over-warn{% endif %}" x="{{ b.over.x }}" y="1.5" width="{{ b.over.w }}" height="7"/>{% endif %}
+    {% if b.zero %}<line class="pl-zero" x1="{{ b.zero }}" x2="{{ b.zero }}" y1="0" y2="10"/>{% endif %}
+    {% for m in b.markers %}<line class="pl-mark pl-mark-{{ m.kind }}" x1="{{ m.x }}" x2="{{ m.x }}" y1="-1" y2="11"><title>{{ m.text }}</title></line>{% endfor %}
+  </svg>
+  {% if b.legend %}<ul class="pl-legend">{% for l in b.legend %}<li><i class="pl-sw pl-sw-{{ l.kind }}" aria-hidden="true"></i>{{ l.text }}</li>{% endfor %}</ul>{% endif %}
+</div>
+{%- endmacro %}
+
+{#- Check rows with their icon: the icon is not the only signal, the word is in the message. -#}
+{% macro check_list(rows, empty="Nothing to report.") -%}
+{% if rows %}
+<ul class="pl-checks">
+  {% for c in rows %}<li class="pl-check pl-ck-{{ c.status }}"><span class="pl-ck-icon" aria-hidden="true">{{ c.icon }}</span><span>{{ c.message }}</span></li>{% endfor %}
+</ul>
+{% else %}<p class="muted">{{ empty }}</p>{% endif %}
+{%- endmacro %}
+
+{% macro csrf(token) -%}<input type="hidden" name="csrf_token" value="{{ token }}">{%- endmacro %}

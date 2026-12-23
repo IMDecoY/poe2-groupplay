@@ -63,12 +63,19 @@
   {% for g in setup %}
   <h3>{{ g.label }}</h3>
   <div class="table-wrap"><table>
-    <thead><tr><th>Name</th><th>Priority</th><th>Note</th><th>Links</th></tr></thead>
+    <thead><tr><th>Name</th><th>Priority</th>{% if g.show_count_mods %}<th>Count</th><th>Mods</th>{% endif %}<th>Note</th><th>Links</th></tr></thead>
     <tbody>
       {% for r in g.rows %}
       <tr>
         <td>{{ item_tip(r.card, g.kind ~ loop.index, r.name) }}</td>
         <td>{{ r.priority }}</td>
+        {% if g.show_count_mods %}
+        <td>{{ r.count if r.count is not none else "—" }}</td>
+        <td>
+          {%- if r.mods_view %}<ul class="tablet-mods">{% for m in r.mods_view %}<li>{{ m.text }}{% if m.category %} <span class="mod-cat muted">({{ m.category }})</span>{% endif %}</li>{% endfor %}</ul>
+          {%- else %}—{% endif -%}
+        </td>
+        {% endif %}
         <td>{{ r.note or "" }}</td>
         <td>
           {% if r.trade_url %}<a href="{{ r.trade_url }}" rel="noopener">trade</a>{% endif %}

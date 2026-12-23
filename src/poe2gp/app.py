@@ -8,7 +8,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from urllib.parse import quote
+from urllib.parse import quote, urlsplit
 
 import httpx
 from fastapi import FastAPI, Request
@@ -19,7 +19,7 @@ from starlette.middleware.gzip import GZipMiddleware
 from starlette.responses import Response
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from poe2gp import auth, checklists, db
+from poe2gp import auth, checklists, db, planner_finder
 from poe2gp.config import Settings, load_settings
 from poe2gp.db import init_db
 from poe2gp.jobs import make_jobs
@@ -77,6 +77,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
             checklists.seed_default_templates(seed_conn)
             with db.transaction(seed_conn):
                 pipeline.sweep_interrupted_runs(seed_conn)
+                planner_finder.sweep_stale_runs(seed_conn, startup=True)
         finally:
             seed_conn.close()
         cfg: Settings = app.state.settings
@@ -111,6 +112,9 @@ def create_app(settings: Settings | None = None) -> FastAPI:
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+            from poe2gp import pob_engine
+
+            pob_engine.close_default()  # stop the PoB child process (no-op when never started)
 
     app = FastAPI(
         title="poe2gp",
@@ -135,6 +139,22 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         return text if text.lower().startswith(("http://", "https://")) else "#"
 
     app.state.templates.env.filters["safe_href"] = _safe_href
+
+    def _trade_href(value: object) -> str:
+        """Only https://www.pathofexile.com/ links (the trade site); anything else gives no link."""
+        text = str(value or "").strip()
+        parts = urlsplit(text)
+        ok = (
+            parts.scheme == "https"
+            and parts.hostname == "www.pathofexile.com"
+            and parts.port is None
+            and "@" not in parts.netloc
+            and parts.path.startswith("/")
+            and text.isprintable()
+        )
+        return text if ok else ""
+
+    app.state.templates.env.filters["trade_href"] = _trade_href
     from poe2gp import tree as passive_tree_data
 
     # cache-buster of the bundled passive-tree JSON (used by templates/_tree.html)
@@ -180,6 +200,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         league_routes,
         mechanics_routes,
         methods_routes,
+        planner_advisor_routes,
+        planner_routes,
         pob_import_routes,
         research_routes,
         roster_routes,
@@ -204,6 +226,8 @@ def create_app(settings: Settings | None = None) -> FastAPI:
         checklists_routes,
         trends_routes,
         craft_routes,
+        planner_routes,
+        planner_advisor_routes,
     ):
         app.include_router(extra.router)
 

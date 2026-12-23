@@ -1,0 +1,55 @@
+{% from "_item_card.html" import card_body %}
+{% from "_planner_macros.html" import check_list %}
+<section class="pl-result pl-adv-result" aria-label="Details of {{ sh.title }}">
+  <header class="pl-result-head">
+    <p class="pl-result-swap"><span class="pl-slot-tag">{{ sh.slot }}</span>
+      {% if sh.old_name or sh.new_name %}<span class="muted">{{ sh.old_name or "empty" }}</span> <span aria-hidden="true">&rarr;</span><span class="visually-hidden">changes to</span> <strong>{{ sh.new_name or sh.title }}</strong>{% else %}<strong>{{ sh.title }}</strong>{% endif %}</p>
+    <p class="pl-ehp pl-d-{{ sh.ehp.cls }}">
+      <span class="pl-ehp-label">Effective HP</span>
+      <span class="pl-ehp-nums">{{ sh.ehp.before }} <span aria-hidden="true">&rarr;</span><span class="visually-hidden">to</span> {{ sh.ehp.after }}</span>
+      {% if sh.ehp.diff %}<span class="pl-ehp-diff">{{ sh.ehp.diff }}{% if sh.ehp.pct %} ({{ sh.ehp.pct }}){% endif %}</span>{% endif %}
+    </p>
+  </header>
+  <p class="muted pl-note">Shown from the stored check: nothing was calculated again.</p>
+  {% if sh.tree %}<p><strong>Passive tree:</strong> {{ sh.tree }}.</p>{% endif %}
+  <div class="pl-result-body">
+    {% if sh.card %}<div class="pl-itemcard">{{ card_body(sh.card, "adv" ~ sh.id) }}</div>{% endif %}
+    <div class="pl-delta">
+      <div class="table-wrap">
+        <table class="pl-table">
+          <caption class="visually-hidden">Stats before and after</caption>
+          <thead><tr><th scope="col">Stat</th><th scope="col" class="num">Before</th><th scope="col" class="num">After</th><th scope="col" class="num">Change</th></tr></thead>
+          <tbody>
+          {% for row in sh.rows %}
+            <tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num">{{ row.after }}</td><td class="num pl-chg pl-d-{{ row.cls }}">{% if row.arrow %}<span aria-hidden="true">{{ row.arrow }}</span> {% endif %}{{ row.diff }}{% if row.word %} <span class="visually-hidden">{{ row.word }}</span>{% endif %}</td></tr>
+          {% else %}
+            <tr><td colspan="4" class="muted">No stat changes.</td></tr>
+          {% endfor %}
+          </tbody>
+        </table>
+      </div>
+      {% if sh.other_rows %}
+      <details class="pl-more">
+        <summary>{{ sh.other_rows|length }} more changed stats</summary>
+        <div class="table-wrap"><table class="pl-table"><tbody>
+          {% for row in sh.other_rows %}
+            <tr><th scope="row">{{ row.label }}</th><td class="num">{{ row.before }}</td><td class="num">{{ row.after }}</td><td class="num pl-chg pl-d-{{ row.cls }}">{% if row.arrow %}<span aria-hidden="true">{{ row.arrow }}</span> {% endif %}{{ row.diff }}{% if row.word %} <span class="visually-hidden">{{ row.word }}</span>{% endif %}</td></tr>
+          {% endfor %}
+        </tbody></table></div>
+      </details>
+      {% endif %}
+    </div>
+  </div>
+  {% if sh.chips %}
+  <ul class="pl-chips" aria-label="Value breakdown">
+    {% for c in sh.chips %}<li class="pl-chip pl-d-{{ c.cls }}"><span class="pl-chip-label">{{ c.label }}</span> {% if c.arrow %}<span aria-hidden="true">{{ c.arrow }}</span> {% endif %}<strong>{{ c.text }}</strong><span class="visually-hidden"> ({{ c.word }})</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  <p class="pl-adv-cost"><strong class="pl-price">{{ sh.cost.text }}</strong>{% if sh.cost.kind %} <span class="pl-pill pl-pill-kind">{{ sh.cost.kind }}</span>{% endif %}{% if sh.cost.note %} <span class="muted">{{ sh.cost.note }}</span>{% endif %}</p>
+  {% if sh.temporary %}<p class="pl-adv-patch"><span aria-hidden="true">&#9888;</span> {{ sh.temporary }}</p>{% endif %}
+  {% set trade = sh.trade_url|trade_href %}
+  {% if trade %}<p><a class="pl-trade" href="{{ trade }}" target="_blank" rel="noopener noreferrer">Search on trade<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
+  {% if sh.warning %}<p class="pl-alert pl-alert-warn" role="note"><strong>Patch warning.</strong> {{ sh.warning }}</p>{% endif %}
+  {% if sh.checks %}<div class="pl-result-checks"><h3>Checks after the change</h3>{{ check_list(sh.checks, "Nothing to report.") }}</div>{% endif %}
+  <p class="pl-actions"><button type="button" class="secondary" data-pl-dismiss="#{{ sh.box or ("adv-show-" ~ sh.id) }}">Hide</button></p>
+</section>

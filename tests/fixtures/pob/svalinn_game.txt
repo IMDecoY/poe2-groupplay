@@ -1,0 +1,32 @@
+Item Class: Tower Shields
+Rarity: Unique
+Svalinn
+Crucible Tower Shield
+--------
+Quality: +20% (augmented)
+Block chance: 26%
+Armour: 691 (augmented)
+Runic Ward: 92 (augmented)
+--------
+Requires: Level 60, 64 Str
+--------
+Sockets: S 
+--------
+Item Level: 80
+--------
+Grants Skill: Raise Shield
+Grants Skill: Level 18 Cast on Block
+--------
+{ Unique Modifier }
++77(50-100) to maximum Runic Ward
+{ Unique Modifier — Armour }
+297(200-300)% increased Armour
+{ Unique Modifier }
+Chance to Block Damage is Lucky
+{ Unique Modifier }
+You take 2(0-20)% of damage from Blocked Hits
+--------
+The priests found the Great Shield the night it fell to Middengard,
+but it was the smiths who delved into the secrets it held.
+--------
+Corrupted

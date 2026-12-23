@@ -31,6 +31,7 @@ BUILD_FIELDS: tuple[str, ...] = (
     "party_size_min",
     "party_size_max",
     "pob_url",
+    "character_urls_json",
     "status",
     "confidence",
     "evidence_score",
@@ -89,7 +90,15 @@ ITEM_FIELDS: tuple[str, ...] = (
     "seen_in",
 )
 
-METHOD_ITEM_FIELDS: tuple[str, ...] = ("kind", "name", "note", "priority", "source")
+METHOD_ITEM_FIELDS: tuple[str, ...] = (
+    "kind",
+    "name",
+    "note",
+    "priority",
+    "source",
+    "count",
+    "mods",
+)
 
 SKILL_ORIGINS: tuple[str, ...] = ("text", "pob", "import")
 
@@ -289,7 +298,46 @@ def get_build(conn: sqlite3.Connection, build_id: int) -> dict[str, Any] | None:
         )
     ]
     data["ref_pob"] = _parse_ref_pob(data.get("ref_pob_json"))
+    data["character_urls"] = _parse_url_list(data.get("character_urls_json"))
     return data
+
+
+def _parse_url_list(raw: Any) -> list[str]:
+    """Parsed JSON list of strings ([] when NULL / malformed)."""
+    if not isinstance(raw, str) or not raw:
+        return []
+    try:
+        parsed = json.loads(raw)
+    except ValueError:
+        return []
+    return [u for u in parsed if isinstance(u, str)] if isinstance(parsed, list) else []
+
+
+def add_character_urls(conn: sqlite3.Connection, build_id: int, urls: list[str]) -> bool:
+    """Union poe.ninja character URLs into builds.character_urls_json; True when written.
+
+    Existing URLs stay first, exact duplicates are skipped, max 6 (oldest kept). Not subject
+    to the build lock (derived evidence, like ref_pob).
+    """
+    row = conn.execute(
+        "SELECT character_urls_json FROM builds WHERE id = ?", (build_id,)
+    ).fetchone()
+    if row is None:
+        raise ValueError(f"builds {build_id} not found")
+    existing = _parse_url_list(row["character_urls_json"])
+    merged = list(existing)
+    for url in urls:
+        if isinstance(url, str) and url.strip() and url not in merged:
+            merged.append(url)
+    merged = merged[:6]
+    if merged == existing:
+        return False
+    conn.execute(
+        "UPDATE builds SET character_urls_json = ?, updated_at = ? WHERE id = ?",
+        (json.dumps(merged, ensure_ascii=False), now_iso(), build_id),
+    )
+    logger.debug("build %d character_urls -> %d", build_id, len(merged))
+    return True
 
 
 def _parse_ref_pob(raw: Any) -> dict[str, Any] | None:
@@ -321,6 +369,53 @@ def set_build_ref_pob(
         (json.dumps(ref, ensure_ascii=False), now_iso(), build_id),
     )
     return True
+
+
+def save_character_snapshot(
+    conn: sqlite3.Connection, build_id: int, url: str, snapshot: dict[str, Any], now: str
+) -> None:
+    """Upsert a poe.ninja character snapshot for a build (migration 021).
+
+    When the build's ascendancy is empty and the snapshot has one, fill it in (respecting
+    field locks). The snapshot's skills are NOT written to build_skills.
+    """
+    conn.execute(
+        "INSERT INTO build_characters (build_id, url, fetched_at, snapshot_json) "
+        "VALUES (?, ?, ?, ?) "
+        "ON CONFLICT(build_id, url) DO UPDATE SET "
+        "snapshot_json = excluded.snapshot_json, fetched_at = excluded.fetched_at",
+        (build_id, url, now, json.dumps(snapshot, ensure_ascii=False)),
+    )
+    build = get_build(conn, build_id)
+    if build is not None and not (build.get("ascendancy") or "").strip():
+        ascendancy = snapshot.get("ascendancy")
+        if ascendancy:
+            update_build(conn, build_id, ascendancy=ascendancy, respect_lock=True)
+            logger.debug("build %d ascendancy <- %r (character snapshot)", build_id, ascendancy)
+
+
+def get_build_characters(conn: sqlite3.Connection, build_id: int) -> list[dict[str, Any]]:
+    """Stored character snapshots (snapshot keys + 'url' + 'fetched_at'), in character_urls order.
+
+    Snapshots whose URL is no longer in the build's character_urls come last.
+    """
+    rows = conn.execute(
+        "SELECT url, fetched_at, snapshot_json FROM build_characters WHERE build_id = ? "
+        "ORDER BY fetched_at DESC, url",
+        (build_id,),
+    ).fetchall()
+    if not rows:
+        return []
+    by_url = {
+        r["url"]: {"url": r["url"], "fetched_at": r["fetched_at"], **json.loads(r["snapshot_json"])}
+        for r in rows
+    }
+    build = get_build(conn, build_id)
+    order = build["character_urls"] if build else []
+    listed = set(order)
+    out = [by_url[u] for u in order if u in by_url]
+    out += [data for url, data in by_url.items() if url not in listed]
+    return out
 
 
 def snapshot_run_scores(conn: sqlite3.Connection, run_id: int, league_id: int, phase: str) -> int:
@@ -500,10 +595,21 @@ def update_method(
     _update_entity(conn, "farm_methods", method_id, METHOD_FIELDS, fields, respect_lock)
 
 
+def _method_item_dict(row: sqlite3.Row) -> dict[str, Any]:
+    """A method_items row with ``mods`` parsed from mods_json ([] when NULL or invalid)."""
+    out = _row_to_dict(row)
+    try:
+        mods = json.loads(out.get("mods_json") or "[]")
+    except ValueError:
+        mods = []
+    out["mods"] = [m for m in mods if isinstance(m, str)] if isinstance(mods, list) else []
+    return out
+
+
 def get_method_items(conn: sqlite3.Connection, method_id: int) -> list[dict[str, Any]]:
     """Setup items (tablets, maps, waystone mods, ...) of a method, core first."""
     return [
-        _row_to_dict(r)
+        _method_item_dict(r)
         for r in conn.execute(
             "SELECT * FROM method_items WHERE method_id = ? "
             "ORDER BY CASE priority WHEN 'core' THEN 0 ELSE 1 END, "
@@ -524,13 +630,97 @@ def add_method_items(conn: sqlite3.Connection, method_id: int, items: list[dict[
         _check_fields(item, METHOD_ITEM_FIELDS, "method_items")
         if "kind" not in item or not str(item.get("name") or "").strip():
             raise ValueError("method item requires 'kind' and 'name'")
-        cols = ["method_id", *item]
+        row = _method_item_columns(item)
+        cols = ["method_id", *row]
         sql = (
             f"INSERT OR IGNORE INTO method_items ({', '.join(cols)}) "
             f"VALUES ({', '.join('?' * len(cols))})"
         )
-        added += conn.execute(sql, [method_id, *item.values()]).rowcount
+        added += conn.execute(sql, [method_id, *row.values()]).rowcount
     return added
+
+
+def _method_item_columns(item: dict[str, Any]) -> dict[str, Any]:
+    """Column -> value of an item dict: ``mods`` (list) is stored as mods_json (NULL if empty)."""
+    row = {k: v for k, v in item.items() if k != "mods"}
+    if item.get("mods"):
+        row["mods_json"] = json.dumps(list(item["mods"]), ensure_ascii=False)
+    return row
+
+
+def update_method_item_details(
+    conn: sqlite3.Connection,
+    item_id: int,
+    *,
+    count: int | None = None,
+    mods: list[str] | None = None,
+    note: str | None = None,
+) -> None:
+    """Overwrite count / mods / note of one item; an argument left at None is not touched."""
+    sets: dict[str, Any] = {}
+    if count is not None:
+        sets["count"] = count
+    if mods is not None:
+        sets["mods_json"] = json.dumps(mods, ensure_ascii=False) if mods else None
+    if note is not None:
+        sets["note"] = note
+    if sets:
+        assign = ", ".join(f"{col} = ?" for col in sets)
+        conn.execute(f"UPDATE method_items SET {assign} WHERE id = ?", [*sets.values(), item_id])
+
+
+MAX_ITEM_MODS = 12
+
+
+def union_mods(have: list[str], extra: list[str], limit: int = MAX_ITEM_MODS) -> list[str]:
+    """``have`` plus the ``extra`` mods not in it (case-insensitive), at most ``limit`` in all."""
+    out = list(have)
+    seen = {m.casefold() for m in out}
+    for mod in extra:
+        if len(out) >= limit:
+            break
+        if mod.casefold() not in seen:
+            seen.add(mod.casefold())
+            out.append(mod)
+    return out
+
+
+def item_detail_changes(row: dict[str, Any], other: dict[str, Any]) -> dict[str, Any]:
+    """What ``other`` (count / mods / note of a later claim or a dropped duplicate) adds to the
+    item ``row``, add-only: the count when unset, the new mods (union, max 12), the note when
+    unset. A different count is not stored; it goes to the note as "also seen with xN"
+    (followed by the other's own note in parentheses) when the row has no note."""
+    changes: dict[str, Any] = {}
+    count, stored = other.get("count"), row.get("count")
+    if count is not None and stored is None:
+        changes["count"] = count
+    have = list(row.get("mods") or [])
+    mods = union_mods(have, list(other.get("mods") or []))
+    if mods != have:
+        changes["mods"] = mods
+    if not row.get("note"):
+        note = other.get("note")
+        if count is not None and stored is not None and count != stored:
+            note = f"also seen with x{count}" + (f" ({note})" if note else "")
+        if note:
+            changes["note"] = note
+    return changes
+
+
+def merge_method_item_details(conn: sqlite3.Connection, keep_id: int, drop_id: int) -> None:
+    """Fold count / mods / note of the dropped method's items into the kept method's items of
+    the same (kind, normalized name), so a duplicate row cascading away loses nothing. Folded
+    rows are deleted, so a spelling variant ("breach tablet") is not moved over as a second row."""
+    keep = {(r["kind"], normalize_name(r["name"])): r for r in get_method_items(conn, keep_id)}
+    for row in get_method_items(conn, drop_id):
+        target = keep.get((row["kind"], normalize_name(row["name"])))
+        if target is None:
+            continue
+        changes = item_detail_changes(target, row)
+        if changes:
+            update_method_item_details(conn, target["id"], **changes)
+            target.update(changes)
+        conn.execute("DELETE FROM method_items WHERE id = ?", (row["id"],))
 
 
 def tidy_method_items(

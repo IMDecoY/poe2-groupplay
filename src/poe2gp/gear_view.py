@@ -369,12 +369,35 @@ def setup_card(row: dict[str, Any], catalog: Any) -> tuple[dict[str, Any] | None
     return None, None
 
 
+_MOD_RANGE_RE = re.compile(r"\d+(?:\.\d+)?(?:\s*[—–-]\s*\d+(?:\.\d+)?)?")
+
+
+def _mod_key(mod: str) -> str:
+    """Comparison key of a mod line: lowercase, number ranges collapsed to ``#``,
+    everything else non-alphanumeric dropped ("(10—20)% increased Pack Size in Map" and
+    "15% increased Pack Size in Map" share a key)."""
+    return re.sub(r"[^a-z0-9#]+", "", _MOD_RANGE_RE.sub("#", mod.lower()))
+
+
+def _tablet_mod_categories(catalog: Any) -> dict[str, str]:
+    """``{_mod_key(mod): category}`` over the catalog's tablet_mod entries (Prefix/Suffix)."""
+    try:
+        entries = catalog.by_kind("tablet_mod")
+    except AttributeError:
+        return {}
+    return {_mod_key(str(entry.name)): str(entry.category) for entry in entries if entry.category}
+
+
 def setup_groups(
     rows: list[dict[str, Any]], catalog: Any, trade_id: str | None = None
 ) -> list[dict[str, Any]]:
-    """method_items grouped by kind (map, tablet, waystone mod, ...) with cards and links."""
+    """method_items grouped by kind (map, tablet, waystone mod, ...) with cards and links.
+
+    The tablet group carries ``show_count_mods`` and each tablet row a ``mods_view`` list
+    (``{"text", "category"}``, category from the catalog when the mod text matches one)."""
     from poe2gp.links import item_trade_url
 
+    mod_categories = _tablet_mod_categories(catalog)
     groups: list[dict[str, Any]] = []
     for kind, label in SETUP_KINDS:
         members = []
@@ -382,18 +405,24 @@ def setup_groups(
             if row.get("kind") != kind:
                 continue
             card, entry = setup_card(row, catalog)
-            members.append(
-                {
-                    **row,
-                    "card": card,
-                    "info_url": entry.url if entry is not None else None,
-                    "trade_url": (
-                        item_trade_url(trade_id, row["name"], kind="other")
-                        if kind == "tablet" and trade_id
-                        else None
-                    ),
-                }
-            )
+            member = {
+                **row,
+                "card": card,
+                "info_url": entry.url if entry is not None else None,
+                "trade_url": (
+                    item_trade_url(trade_id, row["name"], kind="other")
+                    if kind == "tablet" and trade_id
+                    else None
+                ),
+            }
+            if kind == "tablet":
+                member["mods_view"] = [
+                    {"text": m, "category": mod_categories.get(_mod_key(m))}
+                    for m in row.get("mods") or []
+                ]
+            members.append(member)
         if members:
-            groups.append({"kind": kind, "label": label, "rows": members})
+            groups.append(
+                {"kind": kind, "label": label, "rows": members, "show_count_mods": kind == "tablet"}
+            )
     return groups

@@ -4,7 +4,7 @@ import logging
 from collections.abc import Callable, Sequence
 from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, Protocol
-from urllib.parse import quote_plus, urlsplit
+from urllib.parse import parse_qsl, urlsplit
 
 import httpx
 
@@ -21,8 +21,6 @@ logger = logging.getLogger(__name__)
 DEFAULT_SUBS = ("PathOfExile2", "pathofexile")
 _REDDIT_WINDOWS = {"day": "day", "week": "week", "month": "month", "year": "year"}
 _BLOCK_STATUSES = frozenset({301, 302, 303, 307, 308, 401, 403, 429})
-# YouTube search page sorted by upload date (yt-dlp's `ytsearchdate` prefix no longer exists).
-_YT_SEARCH_URL = "https://www.youtube.com/results?search_query={q}&sp=CAI%253D"
 
 
 class SearchSource(Protocol):
@@ -455,29 +453,6 @@ class RedditSearch:
         return found
 
 
-def _default_ytdlp_search(query: str, limit: int, *, by_date: bool = True) -> list[dict[str, Any]]:
-    import yt_dlp
-    from yt_dlp.utils import YoutubeDLError
-
-    opts = {
-        "quiet": True,
-        "no_warnings": True,
-        "skip_download": True,
-        "extract_flat": True,
-        "playlistend": limit,
-    }
-    url = _YT_SEARCH_URL.format(q=quote_plus(query))
-    if not by_date:  # historical research: relevance order, the upload date is filtered later
-        url = url.split("&sp=")[0]
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(url, download=False)
-    except YoutubeDLError as exc:
-        logger.warning("yt-dlp search failed for %r: %s", query, exc)
-        return []
-    return list((info or {}).get("entries") or [])
-
-
 def _default_ytdlp_info(url: str) -> dict[str, Any]:
     """Full (non-flat) metadata of one video, for its upload date. No download."""
     import yt_dlp
@@ -498,6 +473,31 @@ def _entry_date(entry: dict[str, Any]) -> str | None:
     )
 
 
+def _yt_video_id(url: str) -> str | None:
+    """Video id of a youtube.com/watch?v= or youtu.be/<id> link; None for anything else."""
+    try:
+        parts = urlsplit(url)
+    except ValueError:
+        return None
+    host = (parts.hostname or "").removeprefix("www.").removeprefix("m.")
+    if host == "youtu.be":
+        vid = parts.path.strip("/").split("/")[0]
+    elif host == "youtube.com" and parts.path == "/watch":
+        vid = dict(parse_qsl(parts.query)).get("v", "")
+    else:
+        return None
+    return vid or None
+
+
+def _yyyymmdd(published: str | None) -> str | None:
+    """A SearXNG published date (ISO date/datetime, or already YYYYMMDD) as the YYYYMMDD
+    `upload_date` key that `_entry_date` reads."""
+    if not published:
+        return None
+    compact = published[:10].replace("-", "")
+    return compact if len(compact) == 8 and compact.isdigit() else None
+
+
 def _day_in_range(published: str | None, after: str | None, before: str | None) -> bool:
     """Day-level check of an ISO date against [after, before] (False when undated)."""
     day = (published or "")[:10]
@@ -507,9 +507,11 @@ def _day_in_range(published: str | None, after: str | None, before: str | None) 
 
 
 class YoutubeSearch:
-    """yt-dlp YouTube search. With `after`/`before`, only videos uploaded inside that range are
-    kept: flat search entries usually lack the upload date, so up to `max_probe` candidates per
-    query get one metadata lookup each."""
+    """YouTube search through SearXNG's `videos` category (nothing scrapes youtube.com/results):
+    only youtube.com/watch and youtu.be results survive, mapped to canonical watch URLs. With
+    `after`/`before`, only videos uploaded inside that range are kept: search results often lack
+    the upload date, so up to `max_probe` candidates per query get one yt-dlp metadata lookup
+    each (`info_fn`)."""
 
     def __init__(
         self,
@@ -517,10 +519,52 @@ class YoutubeSearch:
         info_fn: Callable[[str], dict[str, Any]] | None = None,
         *,
         max_probe: int = 15,
+        searx: SearxngSearch | None = None,
     ) -> None:
         self._search_fn = search_fn
+        self._searx = searx
         self._info_fn = info_fn or _default_ytdlp_info
         self._max_probe = max_probe
+        self._no_source_logged = False
+
+    def _searx_entries(
+        self,
+        query: str,
+        limit: int,
+        *,
+        after: str | None,
+        before: str | None,
+        time_range: str | None = None,
+    ) -> list[dict[str, Any]]:
+        """SearXNG video results as yt-dlp-shaped entries: only youtube.com/watch (v=) and
+        youtu.be links, as canonical watch URLs, with the upload date from the result's
+        published date when SearXNG carries one."""
+        if self._searx is None:
+            return []
+        entries: list[dict[str, Any]] = []
+        seen: set[str] = set()
+        found = self._searx.search(  # 2x: non-YouTube video hits are dropped below
+            query,
+            limit=limit * 2,
+            categories="videos",
+            time_range=time_range,
+            after=after,
+            before=before,
+        )
+        for r in found:
+            vid = _yt_video_id(r.url)
+            if vid is None or vid in seen:
+                continue  # not a YouTube watch link, or the same video twice
+            seen.add(vid)
+            entry: dict[str, Any] = {
+                "url": f"https://www.youtube.com/watch?v={vid}",
+                "title": r.title,
+            }
+            upload_date = _yyyymmdd(r.published_at)
+            if upload_date:
+                entry["upload_date"] = upload_date
+            entries.append(entry)
+        return entries
 
     def search(
         self,
@@ -535,11 +579,19 @@ class YoutubeSearch:
         out: list[SearchResult] = []
         probes = 0
         n = min(limit * 4, 40) if windowed else limit
-        entries = (
-            self._search_fn(query, n)
-            if self._search_fn is not None
-            else _default_ytdlp_search(query, n, by_date=not windowed)
-        )
+        if self._search_fn is not None:
+            entries = self._search_fn(query, n)
+        elif self._searx is not None:
+            entries = self._searx_entries(
+                query, n, after=after, before=before, time_range=time_range
+            )[:n]
+        else:
+            if not self._no_source_logged:
+                self._no_source_logged = True
+                logger.warning(
+                    "YoutubeSearch has no search source (search_fn or searx); returning no results"
+                )
+            entries = []
         for entry in entries:
             vid = entry.get("id")
             url = (
@@ -562,7 +614,7 @@ class YoutubeSearch:
                     snippet=(entry.get("description") or "").strip(),
                     published_at=published,
                     kind="youtube",
-                    engine="yt-dlp",
+                    engine="yt-dlp" if self._search_fn is not None else "searxng",
                     extra={
                         "channel": entry.get("channel") or entry.get("uploader"),
                         "duration": entry.get("duration"),

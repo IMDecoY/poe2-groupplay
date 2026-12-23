@@ -1,0 +1,132 @@
+{#- Upgrade advisor panel. Served inside planner.html and alone by GET .../advisor (htmx polling). -#}
+{% from "_planner_macros.html" import csrf %}
+{% set plan_url = "/l/" ~ league.slug ~ "/planner/" ~ plan.id %}
+{% macro option_row(row, suffix="", with_actions=true) %}
+{% set sug = row.sug %}
+<li class="pl-adv-row pl-adv-{{ sug.lever }}{% if row.temporary %} pl-adv-temp{% endif %}" id="sug-{{ sug.id }}{{ suffix }}">
+  <div class="pl-adv-head">
+    <span class="pl-lever">{{ row.lever }}</span>
+    {% if sug.slot and sug.lever != "tree" %}<span class="pl-slot-tag">{{ sug.slot }}</span>{% endif %}
+    <h4 class="pl-adv-title">{{ sug.title }}</h4>
+  </div>
+  {% if row.tree %}<p class="pl-adv-detail">{{ row.tree }}.</p>{% elif sug.detail %}<p class="pl-adv-detail muted">{{ sug.detail }}</p>{% endif %}
+  {% if row.chips %}
+  <ul class="pl-chips" aria-label="What it changes">
+    {% for c in row.chips %}<li class="pl-chip pl-d-{{ c.cls }}"><span class="pl-chip-label">{{ c.label }}</span> {% if c.arrow %}<span aria-hidden="true">{{ c.arrow }}</span> {% endif %}<strong>{{ c.text }}</strong><span class="visually-hidden"> ({{ c.word }})</span></li>{% endfor %}
+  </ul>
+  {% else %}<p class="muted pl-adv-detail">No change in the tracked stats.</p>{% endif %}
+  {% if row.fixes %}<p class="pl-adv-fixes"><span class="muted">Fixes:</span> {{ row.fixes|join(", ") }}</p>{% endif %}
+  <p class="pl-adv-cost">
+    <strong class="pl-price">{{ row.cost.text }}</strong>
+    {% if row.cost.kind %}<span class="pl-pill pl-pill-kind">{{ row.cost.kind }}</span>{% endif %}
+    {% if row.cost.per_div %}<span class="pl-vpd" title="Value score per divine">value {{ row.cost.per_div }} per div</span>{% endif %}
+    {% if row.cost.net and row.temporary %}<span class="muted">net {{ row.cost.net }} div after resale</span>{% endif %}
+  </p>
+  {% if row.cost.note %}<p class="muted pl-adv-note">{{ row.cost.note }}</p>{% endif %}
+  {% if row.temporary %}<p class="pl-adv-patch"><span aria-hidden="true">&#9888;</span> {{ row.temporary }}</p>{% endif %}
+  {% if row.fulfils %}<p class="pl-adv-fulfils"><span aria-hidden="true">&#10003;</span> <strong>Plan fit:</strong> this option {{ row.fulfils }}. It is what that step buys, so it is no patch.</p>{% endif %}
+  {% if row.warning %}<p class="pl-alert pl-alert-warn pl-adv-warning" role="note"><strong>Patch warning.</strong> {{ row.warning }}</p>{% endif %}
+  {% if row.alternatives %}
+  <ul class="pl-adv-alts" aria-label="Cheaper ways to close the same gap">
+    {% for alt in row.alternatives %}<li>{{ alt.title }} <span class="muted">({{ alt.price }}{% if alt.partly %}, partly closes the gap{% endif %})</span></li>{% endfor %}
+  </ul>
+  {% endif %}
+  {% set trade = sug.trade_url|trade_href %}
+  {% if trade %}<p><a class="pl-trade" href="{{ trade }}" target="_blank" rel="noopener noreferrer">Search on trade<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
+  {% if with_actions and can_edit %}
+  <div class="pl-actions pl-adv-actions">
+    <form method="post" action="{{ plan_url }}/suggestions/{{ sug.id }}/show" class="pl-inline"
+          hx-post="{{ plan_url }}/suggestions/{{ sug.id }}/show" hx-target="#adv-show-{{ sug.id }}{{ suffix }}" hx-swap="innerHTML">
+      {{ csrf(csrf_token) }}<input type="hidden" name="box" value="adv-show-{{ sug.id }}{{ suffix }}"><button type="submit" class="secondary">Show</button>
+    </form>
+    {% if row.can_keep %}
+    <form method="post" action="{{ plan_url }}/suggestions/{{ sug.id }}/keep" class="pl-inline">
+      {{ csrf(csrf_token) }}<button type="submit" class="secondary">Keep as candidate</button>
+    </form>
+    {% endif %}
+    <form method="post" action="{{ plan_url }}/suggestions/{{ sug.id }}/step" class="pl-inline">
+      {{ csrf(csrf_token) }}<button type="submit" class="secondary">Add as step</button>
+    </form>
+  </div>
+  {% endif %}
+  <div id="adv-show-{{ sug.id }}{{ suffix }}" class="pl-adv-show" aria-live="polite"></div>
+</li>
+{% endmacro %}
+
+<section class="panel pl-advisor" id="advisor" aria-labelledby="adv-h"
+  hx-get="{{ plan_url }}/advisor?tab={{ adv.tab }}" hx-trigger="advisor-refresh" hx-target="#advisor" hx-swap="outerHTML">
+  <div class="pl-sec-head">
+    <h2 id="adv-h">Upgrade advisor</h2>
+    {% if can_edit and adv.has_current %}
+    <form method="post" action="{{ plan_url }}/advisor/check" class="pl-inline">
+      {{ csrf(csrf_token) }}
+      <button type="submit" class="secondary"{% if adv.active %} disabled aria-disabled="true"{% endif %}>Check again</button>
+    </form>
+    {% endif %}
+  </div>
+  {% include "_planner_advisor_status.html" %}
+
+  {% if adv.carry_line %}<p class="pl-adv-carry">{{ adv.carry_line }}</p>
+  {% elif adv.has_carry %}<p class="pl-adv-carry">Carry: {{ adv.carry_label }}</p>
+  {% elif adv.has_current %}<p class="muted pl-adv-carry">{{ adv.link_hint }}</p>{% endif %}
+  {% if adv.budget is not none %}<p class="pl-adv-budget">Budget: <strong>{{ adv.budget_text }} div</strong> <span class="muted">(filters the market and &ldquo;Biggest upgrades&rdquo;)</span></p>{% endif %}
+
+  {% if can_edit and adv.has_current %}
+  <details class="pl-adv-settings">
+    <summary>Budget and carry build</summary>
+    <div class="pl-manage-body">
+      <form method="post" action="{{ plan_url }}/budget" class="stack pl-form">
+        {{ csrf(csrf_token) }}
+        <label>Budget in divines <span class="muted">(empty = no limit)</span>
+          <input type="number" name="budget" value="{{ adv.budget_text }}" min="0" max="100000" step="any" inputmode="decimal" placeholder="e.g. 30"></label>
+        <div class="pl-row"><button type="submit">Save budget</button></div>
+      </form>
+      <form method="post" action="{{ plan_url }}/carry" class="stack pl-form">
+        {{ csrf(csrf_token) }}
+        <h3>{% if adv.has_carry %}Re-import the carry build{% else %}Link a carry build{% endif %}</h3>
+        {% if adv.has_carry %}<p class="muted">Linked: {{ adv.carry_label }}{% if adv.carry_when %} (imported {{ adv.carry_when }}){% endif %}.</p>{% endif %}
+        <label>pobb.in link or PoB code of the build you support
+          <textarea name="source" rows="3" class="pl-mono" maxlength="250000" required placeholder="https://pobb.in/..."></textarea></label>
+        <label>Label <span class="muted">(optional)</span> <input type="text" name="label" maxlength="200" placeholder="e.g. Oil Barrage Monk"></label>
+        <div class="pl-row"><button type="submit">{% if adv.has_carry %}Re-import{% else %}Link carry{% endif %}</button></div>
+      </form>
+      {% if adv.has_carry %}
+      <form method="post" action="{{ plan_url }}/carry/unlink" class="pl-form">
+        {{ csrf(csrf_token) }}<button type="submit" class="secondary">Unlink the carry build</button>
+      </form>
+      {% endif %}
+    </div>
+  </details>
+  {% endif %}
+
+  {% if adv.show %}<div class="pl-adv-show pl-adv-show-page">{% with sh = adv.show %}{% include "_planner_suggestion_show.html" %}{% endwith %}</div>{% endif %}
+
+  {% if adv.counts %}
+  <nav class="pl-tabs" aria-label="Advisor views">
+    {% for key, label in adv.tabs %}
+    <a href="{{ plan_url }}?tab={{ key }}#advisor" class="pl-tab{% if adv.tab == key %} pl-tab-on{% endif %}"{% if adv.tab == key %} aria-current="page"{% endif %}
+       hx-get="{{ plan_url }}/advisor?tab={{ key }}" hx-target="#advisor" hx-swap="outerHTML">{{ label }}{% if adv.counts and adv.counts.get(key) is not none %} <span class="pl-count">{{ adv.counts[key] }}</span>{% endif %}</a>
+    {% endfor %}
+  </nav>
+  {% if adv.tab == "gaps" %}
+    {% for g in adv.gaps %}{% set gi = loop.index %}
+    <div class="pl-adv-gap">
+      <h3>{{ g.label }}</h3>
+      {% if g.rows %}<ol class="pl-adv-list">{% for row in g.rows %}{{ option_row(row, "-g" ~ gi) }}{% endfor %}</ol>
+      {% else %}<p class="muted">No stored option closes this yet.</p>{% endif %}
+    </div>
+    {% else %}
+    <p class="pl-empty">No failing checks to fix. Nice.</p>
+    {% endfor %}
+  {% else %}
+    {% if adv.rows %}
+    <ol class="pl-adv-list">{% for row in adv.rows %}{{ option_row(row) }}{% endfor %}</ol>
+    {% else %}
+    <p class="pl-empty">{% if adv.tab == "biggest" and adv.budget is not none %}Nothing within the {{ adv.budget_text }} div budget makes a difference.{% else %}No upgrade is worth its price right now.{% endif %}</p>
+    {% endif %}
+  {% endif %}
+  {% elif adv.has_current and adv.active %}
+  <p class="pl-empty">Results appear here when the check finishes.</p>
+  {% endif %}
+  <p class="muted pl-adv-foot">Every option was measured in PoB on one scale: effective HP, the weakest max hit and damage count the same. Prices are live instant-buyout listings, poe.ninja or estimates, labelled as such.</p>
+</section>

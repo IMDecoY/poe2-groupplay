@@ -1,0 +1,81 @@
+{#- One step card. Context: c (planner_view.step_cards row), can_edit, plan, league, csrf_token, loop index in `num`. -#}
+{% set s = c.step %}
+{% set num = c.num %}
+{% set base = "/l/" ~ league.slug ~ "/planner/" ~ plan.id ~ "/steps/" ~ s.id %}
+<li class="pl-step pl-kind-{{ s.kind }} pl-status-{{ s.status }}{% if selected_step == s.id %} pl-selected{% endif %}" id="step-{{ s.id }}">
+  <div class="pl-step-num" aria-hidden="true">{{ num }}</div>
+  <div class="pl-step-main">
+    <div class="pl-step-head">
+      <span class="pl-kind">{{ c.kind_label }}</span>
+      {% if s.slot %}<span class="pl-slot-tag">{{ s.slot }}</span>{% endif %}
+      <span class="pl-pill pl-pill-{{ s.status }}">{{ c.status_label }}</span>
+      {% if s.stale %}<span class="pl-pill pl-pill-stale" title="Calculated against an older version of the build">Out of date</span>{% endif %}
+    </div>
+    <h3 class="pl-step-title">{{ s.title }}</h3>
+    {% if s.detail %}<p class="pl-prose pl-step-detail">{{ s.detail }}</p>{% endif %}
+    <div class="pl-step-meta">
+      {% if s.est_cost %}<span class="pl-cost" title="Estimated cost">{{ s.est_cost }}</span>{% endif %}
+      {% set trade = s.trade_url|trade_href %}{% if trade %}<a class="pl-trade" href="{{ trade }}" target="_blank" rel="noopener noreferrer">Search on trade<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}
+      {% if c.no_numbers %}<span class="pl-nonum">{% if c.wants_item %}No item yet - paste one for this step.{% else %}No numbers yet - add modifier lines to calculate this step.{% endif %}{% if can_edit %} <a class="pl-link" href="?step={{ s.id }}#paste">Paste an item</a>{% endif %}</span>{% endif %}
+      {% for g in c.gains %}<span class="pl-gain pl-g-{{ g.cls }}" title="{{ g.label }} compared with the step before">{{ g.label }} {{ g.text }}</span>{% endfor %}
+      {% if c.ehp_after %}<span class="pl-after muted">EHP after: {{ c.ehp_after }}</span>{% endif %}
+    </div>
+    {% set a = c.audit %}
+    {% if a and (a.value_per_div or a.cheaper or a.patch_until or a.warning) %}
+    <ul class="pl-audit" aria-label="Advisor check of this step">
+      {% if s.cost_div is not none %}<li class="pl-badge">Price {{ "%g"|format(s.cost_div) }} div</li>{% endif %}
+      {% if a.value_per_div %}<li class="pl-badge">Value {{ a.value_per_div }} per div</li>{% endif %}
+      {% if a.patch_until %}<li class="pl-badge pl-badge-warn"><span aria-hidden="true">&#9888;</span> Patch: replaced by step {{ a.patch_until }}{% if a.patch_title %} ({{ a.patch_title }}){% endif %}</li>{% endif %}
+      {% if a.cheaper %}<li class="pl-badge pl-badge-warn"><span aria-hidden="true">&#9888;</span> Cheaper alternative found{% if a.alternative_partly %} (partly closes the gap){% endif %}{% if a.alternative_id %}: <a class="pl-link" href="{{ "/l/" ~ league.slug ~ "/planner/" ~ plan.id }}?tab={{ a.alternative_tab }}{% if a.alternative_tab != "gaps" %}#sug-{{ a.alternative_id }}{% else %}#advisor{% endif %}">see option</a>{% else %}: <a class="pl-link" href="#advisor">see the advisor</a>{% endif %}</li>{% endif %}
+    </ul>
+    {% if a.warning %}<p class="pl-alert pl-alert-warn pl-step-patch" role="note"><strong>Patch warning.</strong> {{ a.warning }}</p>{% endif %}
+    {% elif s.cost_div is not none %}
+    <ul class="pl-audit"><li class="pl-badge">Price {{ "%g"|format(s.cost_div) }} div</li></ul>
+    {% endif %}
+    {% if s.stale and can_edit %}
+    <form class="pl-stale" method="post" action="/l/{{ league.slug }}/planner/{{ plan.id }}/recalc">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <span class="muted">{% if s.stale_reason %}Numbers not recalculated: {{ s.stale_reason }}{% elif s.expected is none %}Not calculated yet.{% else %}These numbers were calculated for an older build.{% endif %}</span>
+      <button type="submit" class="secondary">Recalculate</button>
+    </form>
+    {% elif s.stale %}<p class="muted pl-stale">{% if s.stale_reason %}Numbers not recalculated: {{ s.stale_reason }}{% elif s.expected is none %}Not calculated yet.{% else %}These numbers were calculated for an older build.{% endif %}</p>{% endif %}
+
+    {% if can_edit %}
+    <div class="pl-step-tools">
+      <form method="post" action="{{ base }}/status" class="pl-inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label class="visually-hidden" for="st-{{ s.id }}">Status of {{ s.title }}</label>
+        <select name="status" id="st-{{ s.id }}">{% for st in statuses %}<option value="{{ st }}"{% if st == s.status %} selected{% endif %}>{{ status_labels[st] }}</option>{% endfor %}</select>
+        <button type="submit" class="secondary">Set</button>
+      </form>
+      <span class="pl-move">
+        <form method="post" action="{{ base }}/move" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="direction" value="up"><button type="submit" class="secondary" aria-label="Move {{ s.title }} up"{% if num == 1 %} disabled{% endif %}>&uarr;</button></form>
+        <form method="post" action="{{ base }}/move" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><input type="hidden" name="direction" value="down"><button type="submit" class="secondary" aria-label="Move {{ s.title }} down"{% if num == step_count %} disabled{% endif %}>&darr;</button></form>
+      </span>
+      {% if s.kind == "gear" and s.slot and not c.no_numbers %}<a class="pl-link" href="?step={{ s.id }}#paste">Paste an item for this</a>{% endif %}
+    </div>
+    <details class="pl-step-edit">
+      <summary>Edit step</summary>
+      <form method="post" action="{{ base }}/edit" class="stack pl-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Title <input type="text" name="title" value="{{ s.title }}" maxlength="200" required></label>
+        <div class="pl-row">
+          <label>Kind <select name="kind">{% for k in kinds %}<option value="{{ k }}"{% if k == s.kind %} selected{% endif %}>{{ kind_labels[k] }}</option>{% endfor %}</select></label>
+          <label>Slot <input type="text" name="slot" value="{{ s.slot or '' }}" maxlength="100" placeholder="e.g. Weapon 2"></label>
+          <label>Estimated cost <input type="text" name="est_cost" value="{{ s.est_cost or '' }}" maxlength="60" placeholder="e.g. 18 div"></label>
+          <label>Cost (div) <input type="number" name="cost_div" value="{{ s.cost_div if s.cost_div is not none else '' }}" min="0" max="100000" step="any" inputmode="decimal" placeholder="e.g. 18"></label>
+        </div>
+        <label>Trade link <input type="url" name="trade_url" value="{{ s.trade_url or '' }}" maxlength="2000" placeholder="https://www.pathofexile.com/trade2/..."></label>
+        <label>Detail <textarea name="detail" rows="3" maxlength="4000">{{ s.detail }}</textarea></label>
+        <label>Item text for the calculation <span class="muted">(optional, pasted from the game)</span> <textarea name="item_text" rows="4" maxlength="{{ max_item_text }}" class="pl-mono">{{ s.item_text or '' }}</textarea></label>
+        <label>Extra modifier lines <span class="muted">(one per line, for tree or jewel changes)</span> <textarea name="custom_mods" rows="2" maxlength="8000" class="pl-mono">{{ c.mods_text }}</textarea></label>
+        <div class="pl-row"><button type="submit">Save step</button></div>
+      </form>
+      <form method="post" action="{{ base }}/delete" class="pl-delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="danger">Delete this step</button>
+      </form>
+    </details>
+    {% endif %}
+  </div>
+</li>

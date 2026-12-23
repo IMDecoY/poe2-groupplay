@@ -1,83 +1,28 @@
 {
   "archetypes": [
     {
-      "id": "juiced-expedition-party",
-      "name": "Juiced Grand Expedition party",
-      "description": "Party farms Expedition / Grand Expedition (6-man) with juiced logbooks or atlas nodes.",
+      "id": "leech-train",
+      "name": "XP leech train",
+      "description": "High-level carry leads a large party of leechers gaining experience (leecher train, XP leech party).",
       "keywords": [
-        "grand expedition",
-        "6 man expedition",
-        "six man expedition",
-        "expedition party",
-        "expedition farming",
-        "expedition farm",
-        "logbook farming",
-        "juiced expedition"
+        "leech train",
+        "leecher train",
+        "leeching train",
+        "xp leech",
+        "exp leech",
+        "leecher party",
+        "leechers party",
+        "leeching party",
+        "leech party",
+        "leveling train",
+        "levelling train",
+        "power leveling",
+        "power levelling",
+        "leech group"
       ],
       "mechanics": [
-        "expedition",
-        "logbook"
-      ]
-    },
-    {
-      "id": "breach-party",
-      "name": "Breach party farming",
-      "description": "Party farms Breach (splinters, hands, Genesis Tree) in juiced maps.",
-      "keywords": [
-        "breach",
-        "breachstone",
-        "splinter farming",
-        "genesis tree"
-      ],
-      "mechanics": [
-        "breach"
-      ]
-    },
-    {
-      "id": "ritual-party",
-      "name": "Ritual party farming",
-      "description": "Party farms Ritual altars / tribute with a lead and collector.",
-      "keywords": [
-        "ritual farming",
-        "ritual party",
-        "ritual altar",
-        "ritual farm",
-        "party ritual",
-        "ritual tribute",
-        "ritual strategy"
-      ],
-      "mechanics": [
-        "ritual",
-        "tribute"
-      ]
-    },
-    {
-      "id": "delirium-party",
-      "name": "Delirium party farming",
-      "description": "Party farms Delirium (simulacrum, fog) in juiced maps.",
-      "keywords": [
-        "delirium",
-        "simulacrum",
-        "delirium farming"
-      ],
-      "mechanics": [
-        "delirium",
-        "simulacrum"
-      ]
-    },
-    {
-      "id": "abyss-party",
-      "name": "Abyss party farming",
-      "description": "Party farms Abyss (pits, rifts, jewels) in juiced maps.",
-      "keywords": [
-        "abyss farming",
-        "abyss party",
-        "abyss",
-        "abyssal rift",
-        "abyss pit"
-      ],
-      "mechanics": [
-        "abyss"
+        "leech",
+        "leecher"
       ]
     },
     {
@@ -125,28 +70,80 @@
       ]
     },
     {
-      "id": "leech-train",
-      "name": "XP leech train",
-      "description": "High-level carry leads a large party of leechers gaining experience (leecher train, XP leech party).",
+      "id": "juiced-expedition-party",
+      "name": "Juiced Grand Expedition party",
+      "description": "Party farms Expedition / Grand Expedition (6-man) with juiced logbooks or atlas nodes.",
       "keywords": [
-        "leech train",
-        "leecher train",
-        "leeching train",
-        "xp leech",
-        "exp leech",
-        "leecher party",
-        "leechers party",
-        "leeching party",
-        "leech party",
-        "leveling train",
-        "levelling train",
-        "power leveling",
-        "power levelling",
-        "leech group"
+        "grand expedition",
+        "6 man expedition",
+        "six man expedition",
+        "expedition party",
+        "party expedition",
+        "expedition group",
+        "group expedition",
+        "juiced expedition"
       ],
       "mechanics": [
-        "leech",
-        "leecher"
+        "expedition",
+        "logbook"
+      ]
+    },
+    {
+      "id": "breach-party",
+      "name": "Breach party farming",
+      "description": "Party farms Breach (splinters, hands, Genesis Tree) in juiced maps.",
+      "keywords": [
+        "breach party",
+        "party breach",
+        "breach group",
+        "group breach"
+      ],
+      "mechanics": [
+        "breach"
+      ]
+    },
+    {
+      "id": "ritual-party",
+      "name": "Ritual party farming",
+      "description": "Party farms Ritual altars / tribute with a lead and collector.",
+      "keywords": [
+        "ritual party",
+        "party ritual",
+        "ritual group",
+        "group ritual"
+      ],
+      "mechanics": [
+        "ritual",
+        "tribute"
+      ]
+    },
+    {
+      "id": "delirium-party",
+      "name": "Delirium party farming",
+      "description": "Party farms Delirium (simulacrum, fog) in juiced maps.",
+      "keywords": [
+        "delirium party",
+        "party delirium",
+        "delirium group",
+        "group delirium"
+      ],
+      "mechanics": [
+        "delirium",
+        "simulacrum"
+      ]
+    },
+    {
+      "id": "abyss-party",
+      "name": "Abyss party farming",
+      "description": "Party farms Abyss (pits, rifts, jewels) in juiced maps.",
+      "keywords": [
+        "abyss party",
+        "party abyss",
+        "abyss group",
+        "group abyss"
+      ],
+      "mechanics": [
+        "abyss"
       ]
     },
     {
@@ -240,6 +237,147 @@
       ]
     },
     {
+      "id": "castle-conquest",
+      "name": "Castle conquest / hunting grounds",
+      "description": "Castle content farm (faction castle, castle sieges, hunting grounds, territorial war, treasury) — not specifically as a party.",
+      "keywords": [
+        "castle hunting grounds",
+        "hunting grounds",
+        "castle siege",
+        "castle sieges",
+        "faction castle",
+        "castle conquest",
+        "castle warfare",
+        "territorial war",
+        "treasury",
+        "castle"
+      ],
+      "mechanics": [
+        "castle conquest"
+      ]
+    },
+    {
+      "id": "citadel-farming",
+      "name": "Citadel farming",
+      "description": "Citadel farming — not specifically as a party.",
+      "keywords": [
+        "citadel",
+        "citadels"
+      ],
+      "mechanics": [
+        "citadel"
+      ]
+    },
+    {
+      "id": "high-tier-waystones",
+      "name": "High-tier waystone mapping",
+      "description": "High-tier (T15/T16) juiced waystone mapping for divine-orb value — not specifically as a party.",
+      "keywords": [
+        "t15",
+        "t16",
+        "tier 15",
+        "tier 16",
+        "high tier waystone"
+      ],
+      "mechanics": [
+        "mapping"
+      ]
+    },
+    {
+      "id": "ritual-farming",
+      "name": "Ritual farming",
+      "description": "Ritual farming (altars, tribute, rite chains) — not specifically as a party.",
+      "keywords": [
+        "ritual",
+        "ritual on every map",
+        "rite chains",
+        "ritual reset"
+      ],
+      "mechanics": [
+        "ritual"
+      ],
+      "party_variant": "ritual-party"
+    },
+    {
+      "id": "expedition-farming",
+      "name": "Expedition farming",
+      "description": "Expedition / logbook farming — not specifically as a party.",
+      "keywords": [
+        "expedition",
+        "logbook"
+      ],
+      "mechanics": [
+        "expedition",
+        "logbook"
+      ],
+      "party_variant": "juiced-expedition-party"
+    },
+    {
+      "id": "essence-farming",
+      "name": "Essence farming",
+      "description": "Essence farming — not specifically as a party.",
+      "keywords": [
+        "essence",
+        "essence farming"
+      ],
+      "mechanics": [
+        "essence"
+      ]
+    },
+    {
+      "id": "breach-farming",
+      "name": "Breach farming",
+      "description": "Breach farming (breachstones, splinters, hands, Genesis Tree) — not specifically as a party.",
+      "keywords": [
+        "breach",
+        "breachstone",
+        "splinter farming",
+        "genesis tree"
+      ],
+      "mechanics": [
+        "breach"
+      ],
+      "party_variant": "breach-party"
+    },
+    {
+      "id": "delirium-farming",
+      "name": "Delirium farming",
+      "description": "Delirium farming (fog, simulacrums) — not specifically as a party.",
+      "keywords": [
+        "delirium",
+        "simulacrum"
+      ],
+      "mechanics": [
+        "delirium",
+        "simulacrum"
+      ],
+      "party_variant": "delirium-party"
+    },
+    {
+      "id": "abyss-farming",
+      "name": "Abyss farming",
+      "description": "Abyss farming (pits, rifts, jewels) — not specifically as a party.",
+      "keywords": [
+        "abyss",
+        "abyssal rift",
+        "abyss pit"
+      ],
+      "mechanics": [
+        "abyss"
+      ],
+      "party_variant": "abyss-party"
+    },
+    {
+      "id": "gold-farming",
+      "name": "Gold farming",
+      "description": "Gold farming — not specifically as a party.",
+      "keywords": [
+        "gold farming",
+        "gold farm"
+      ],
+      "mechanics": []
+    },
+    {
       "id": "duo-mapping",
       "name": "Duo mapping",
       "description": "Generic two-player mapping setup (carry + support) not tied to a specific aurabot/culler recipe.",
@@ -290,6 +428,10 @@
     "sorceress",
     "monk",
     "druid"
+  ],
+  "defining_uniques": [
+    "Doryani's Prototype",
+    "Sacred Flame"
   ],
   "mechanics": [
     {

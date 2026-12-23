@@ -14,6 +14,7 @@ from poe2gp.research.search import (
     SearxngSearch,
     YoutubeSearch,
 )
+from poe2gp.research.types import SearchResult
 
 from .conftest import FakeClock
 
@@ -255,6 +256,81 @@ def test_youtube_parse(load_text: Callable[[str], str]) -> None:
     assert doc.status == "ok" and doc.published_at == "2026-12-08"
     assert "What's going on, boys?" in doc.text
     assert doc.text.count("What's going on, boys?") == 1
+
+
+class _FakeSearx:
+    """Stand-in for SearxngSearch that records the kwargs YoutubeSearch passes through."""
+
+    def __init__(self, results: list[SearchResult]) -> None:
+        self._results = results
+        self.calls: list[dict[str, Any]] = []
+
+    def search(self, query: str, **kw: Any) -> list[SearchResult]:
+        self.calls.append({"query": query, **kw})
+        return self._results
+
+
+def _yt_result(url: str, *, published: str | None = None, title: str = "video") -> SearchResult:
+    return SearchResult(
+        url=url, title=title, snippet="", published_at=published, kind="youtube", engine="bing"
+    )
+
+
+def test_youtube_default_search_keeps_watch_and_youtu_be_links() -> None:
+    fake = _FakeSearx(
+        [
+            _yt_result(
+                "https://www.youtube.com/watch?v=PQ2w-4QObMU", published="2026-12-08T00:00:00"
+            ),
+            _yt_result("https://youtu.be/abcdefghijk"),
+            _yt_result("https://m.youtube.com/watch?v=ZZZZZZZZZZZ"),
+        ]
+    )
+    res = YoutubeSearch(searx=fake).search("poe2 party", limit=5)
+    assert [r.url for r in res] == [
+        "https://www.youtube.com/watch?v=PQ2w-4QObMU",
+        "https://www.youtube.com/watch?v=abcdefghijk",
+        "https://www.youtube.com/watch?v=ZZZZZZZZZZZ",
+    ]
+    assert res[0].published_at == "2026-12-08"  # published date -> YYYYMMDD -> ISO upload date
+    assert res[1].published_at is None and res[2].published_at is None
+
+
+def test_youtube_default_search_drops_non_youtube_results() -> None:
+    fake = _FakeSearx(
+        [
+            _yt_result("https://example.com/guide"),
+            _yt_result("https://www.youtube.com/"),
+            _yt_result("https://www.youtube.com/shorts/PQ2w-4QObMU"),
+            _yt_result("https://vimeo.com/123"),
+        ]
+    )
+    assert YoutubeSearch(searx=fake).search("q", limit=5) == []
+
+
+def test_youtube_default_search_passes_window_dates() -> None:
+    fake = _FakeSearx([])
+    res = YoutubeSearch(searx=fake).search("q", limit=3, after="2026-05-01", before="2026-05-31")
+    assert res == []
+    assert fake.calls == [
+        {
+            "query": "q",
+            "limit": 24,  # windowed: min(limit * 4, 40), doubled for the YouTube filter
+            "categories": "videos",
+            "time_range": None,
+            "after": "2026-05-01",
+            "before": "2026-05-31",
+        }
+    ]
+
+
+def test_youtube_without_search_source_returns_empty(caplog: pytest.LogCaptureFixture) -> None:
+    yt = YoutubeSearch()
+    with caplog.at_level("WARNING", logger="poe2gp.research.search"):
+        assert yt.search("q") == []
+        assert yt.search("q") == []  # no network, no crash
+    warnings = [r for r in caplog.records if "no search source" in r.getMessage()]
+    assert len(warnings) == 1  # warned once per instance
 
 
 def test_reddit_blocked_memory(

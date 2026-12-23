@@ -377,3 +377,45 @@ def test_method_items_api_and_copy_forward(conn: sqlite3.Connection) -> None:
     assert new_b["pob_count"] == 3 and new_b["gear_checked_at"] is None  # re-checked there
     item = kb.get_build(conn, new_b["id"])["items"][0]
     assert (item["mods_json"], item["seen_in"], item["source"]) == (row["mods_json"], 2, "pob")
+
+
+def test_method_item_count_mods_roundtrip(conn: sqlite3.Connection) -> None:
+    mid = kb.create_method(conn, 1, name="Tablets", confidence=0.6)
+    kb.add_method_items(
+        conn,
+        mid,
+        [
+            {"kind": "tablet", "name": "A", "count": 3, "mods": ["m1", "m2"]},
+            {"kind": "tablet", "name": "B"},
+        ],
+    )
+    a, b = kb.get_method_items(conn, mid)
+    assert (a["count"], a["mods"]) == (3, ["m1", "m2"])
+    assert (b["count"], b["mods"], b["note"]) == (None, [], None)
+    kb.update_method_item_details(conn, b["id"], count=2, mods=["x"], note="n")
+    kb.update_method_item_details(conn, a["id"])  # nothing to change
+    got = {i["name"]: i for i in kb.get_method_items(conn, mid)}
+    assert (got["B"]["count"], got["B"]["mods"], got["B"]["note"]) == (2, ["x"], "n")
+    assert got["A"]["mods"] == ["m1", "m2"]
+
+
+def test_cluster_merge_folds_dropped_tablet_details(conn: sqlite3.Connection) -> None:
+    from poe2gp.research import cluster
+
+    keep = kb.create_method(conn, 1, name="Tablet Farm A")
+    drop = kb.create_method(conn, 1, name="Tablet Farm B")
+    kb.add_method_items(conn, keep, [{"kind": "tablet", "name": "Breach Tablet"}])
+    kb.add_method_items(
+        conn,
+        drop,
+        [
+            {"kind": "tablet", "name": "breach tablet", "count": 3, "mods": ["A"], "note": "n"},
+            {"kind": "tablet", "name": "Delirium Tablet", "count": 2, "mods": ["B"]},
+        ],
+    )
+    cluster.merge_entities(conn, "method", keep, drop)
+    got = {i["name"]: i for i in kb.get_method_items(conn, keep)}
+    assert (got["Breach Tablet"]["count"], got["Breach Tablet"]["mods"]) == (3, ["A"])
+    assert got["Breach Tablet"]["note"] == "n"
+    assert (got["Delirium Tablet"]["count"], got["Delirium Tablet"]["mods"]) == (2, ["B"])
+    assert len(kb.get_method_items(conn, keep)) == 2  # "breach tablet" folded, not moved too

@@ -1,0 +1,37 @@
+{% from "_planner_macros.html" import bar, check_list %}
+<section class="panel pl-stats" id="stats" aria-labelledby="stats-h">
+  <div class="pl-sec-head">
+    <h2 id="stats-h">Stat board</h2>
+    {% if current %}<p class="muted pl-legend-line">Current build{% if goal %} against the goal build{% endif %}{% if targets %} and your targets{% endif %}.</p>{% endif %}
+  </div>
+
+  {% if not current %}
+  <p class="pl-empty">No build has been imported for this plan yet.{% if can_edit %} Use &ldquo;Update the current build&rdquo; above.{% endif %}</p>
+  {% else %}
+  {% if target_texts %}<p class="pl-targets"><span class="muted">Targets</span> {% for t in target_texts %}<span class="chip">{{ t }}</span>{% endfor %}</p>{% endif %}
+
+  <div class="pl-board">
+    <div class="pl-col">
+      <h3>Defence</h3>
+      {% for b in ehp_bars %}{{ bar(b) }}{% endfor %}
+      <h3 class="pl-sub-h">Biggest hit you survive</h3>
+      {% for b in hit_bars %}{{ bar(b) }}{% endfor %}
+    </div>
+    <div class="pl-col">
+      <h3>Resistances</h3>
+      {% for b in res_bars %}{{ bar(b) }}{% else %}<p class="muted">No resistance data.</p>{% endfor %}
+    </div>
+  </div>
+
+  {% if tiles %}
+  <ul class="pl-tiles" aria-label="Key stats">
+    {% for t in tiles %}<li class="pl-tile"><span class="pl-tile-label">{{ t.label }}</span><span class="pl-tile-val">{{ t.value }}</span>{% if t.goal %}<span class="pl-tile-goal pl-{{ t.cls }}">{{ t.goal }}</span>{% endif %}</li>{% endfor %}
+  </ul>
+  {% endif %}
+
+  <div class="pl-board pl-board-checks">
+    <div class="pl-col"><h3>Checks</h3>{{ check_list(checks, "No checks to show yet.") }}</div>
+    <div class="pl-col"><h3>Tweak hints</h3>{{ check_list(hints, "Nothing to tweak.") }}</div>
+  </div>
+  {% endif %}
+</section>

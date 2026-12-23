@@ -14,7 +14,7 @@ from poe2gp.links import (
 def test_trade_unique() -> None:
     assert (
         trade_url("Standard", name="Gravebind")
-        == "https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%22query%22%3A%7B%22status%22%3A%7B%22option%22%3A%22any%22%7D%2C%22name%22%3A%22Gravebind%22%7D%2C%22sort%22%3A%7B%22price%22%3A%22asc%22%7D%7D"
+        == "https://www.pathofexile.com/trade2/search/poe2/Standard?q=%7B%22query%22%3A%7B%22status%22%3A%7B%22option%22%3A%22securable%22%7D%2C%22name%22%3A%22Gravebind%22%7D%2C%22sort%22%3A%7B%22price%22%3A%22asc%22%7D%7D"
     )
 
 

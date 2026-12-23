@@ -129,7 +129,7 @@ def build_deps(
     search: dict[str, SearchSource] = {
         "searxng-general": searx,
         "searxng-videos": _SearxCategory(searx, "videos"),
-        "youtube": YoutubeSearch(),
+        "youtube": YoutubeSearch(searx=searx),
         "reddit": RedditSearch(
             web,
             searx,

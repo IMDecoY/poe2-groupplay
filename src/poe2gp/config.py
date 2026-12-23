@@ -20,6 +20,8 @@ class ConfigError(Exception):
 @dataclass(frozen=True)
 class Settings:
     data_dir: Path = Path("./data")
+    # Path of Building (PoE2) source for the build planner engine: <pob_dir>/src + runtime/lua.
+    pob_dir: Path = Path("./data/pob")
     secret_key: str = field(default="", repr=False)  # never shown in repr
     admin_user: str | None = None
     admin_password: str | None = field(default=None, repr=False)
@@ -125,9 +127,13 @@ def load_settings(env: Mapping[str, str] | None = None) -> Settings:
         return value
 
     secret = get("SECRET_KEY")
+    data_dir = get_path("DATA_DIR", "./data")
+    image_pob = Path("/opt/pob")  # where the Docker image ships PoB; locally <data_dir>/pob
+    default_pob = str(image_pob if image_pob.is_dir() else data_dir / "pob")
 
     settings = Settings(
-        data_dir=get_path("DATA_DIR", "./data"),
+        data_dir=data_dir,
+        pob_dir=get_path("POB_DIR", default_pob),
         secret_key=secret,
         admin_user=e.get("POE2GP_ADMIN_USER") or None,
         admin_password=e.get("POE2GP_ADMIN_PASSWORD") or None,

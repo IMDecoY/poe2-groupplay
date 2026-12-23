@@ -70,7 +70,7 @@ def test_migration_017_craft_status(tmp_path: Path) -> None:
             " VALUES (1, 'Augment', '[]', 't')"
         )
         conn.commit()
-        assert db.migrate(conn) == [17, 18]
+        assert db.migrate(conn) == [17, 18, 19, 20, 21, 22, 23]
         rows = conn.execute(
             "SELECT id, status, source, build_item_id FROM crafts ORDER BY id"
         ).fetchall()

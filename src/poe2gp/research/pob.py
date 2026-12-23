@@ -214,6 +214,11 @@ def _unzip(code: str) -> bytes:
     return data
 
 
+def unzip_xml(code: str) -> bytes:
+    """Public wrapper: decoded, size-checked, DTD-free XML bytes of a PoB code."""
+    return _unzip(code)
+
+
 def _forbidden(*_args: object) -> None:
     raise PobError("forbidden DTD/entity in PoB export")
 

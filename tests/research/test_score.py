@@ -200,8 +200,13 @@ def test_focus_value_and_group_score() -> None:
     assert sc.focus_value("unknown", None) == 0.3 and sc.focus_value(None, None) == 0.3
     assert sc.focus_value("solo", None) == 0.0 and sc.focus_value("weird", None) == 0.3
     # a verified party quote counts fully regardless of the label; unverified/blocked does not
-    assert sc.focus_value("solo", 1.0) == 1.0
-    assert sc.focus_value("solo", 0.5) == 0.0 and sc.focus_value("unknown", 0.0) == 0.3
+    # (except a "solo" label, which a verified quote does not override: solo mapping quotes)
+    assert sc.focus_value("solo", 1.0) == 0.0
+    assert sc.focus_value("solo", 0.5) == 0.0 and sc.focus_value("unknown", 1.0) == 1.0
+    assert sc.focus_value("unknown", 0.0) == 0.3
+    # party/mixed/unknown/None with a verified quote still count fully
+    assert sc.focus_value("party", 1.0) == 1.0
+    assert sc.focus_value("mixed", 0.99) == 1.0 and sc.focus_value(None, 1.0) == 1.0
 
     def c(sid: int, focus: float, kind: str = "youtube", verified: float = 1.0) -> C:
         return C(sid, kind, verified, AS_OF, focus)
@@ -213,6 +218,16 @@ def test_focus_value_and_group_score() -> None:
     # one source counts once (its best-focused claim), unverified claims weigh 0.25
     assert sc.group_score([c(1, 0.0), c(1, 1.0)], AS_OF) == 1.0
     assert sc.group_score([c(1, 1.0), c(2, 0.0, verified=0.0)], AS_OF) == pytest.approx(1 / 1.25)
+    # no counted claim (all before-league / nerfed-outdated): fall back to ALL non-PoB claims
+    party = C(1, "youtube", 1.0, AS_OF, 1.0, before_league=True)
+    unknown = C(2, "youtube", 1.0, AS_OF, 0.3, stance="nerfed")
+    pob = C(3, "pob", 1.0, AS_OF, 1.0, before_league=True)
+    assert sc.group_score([party], AS_OF) == pytest.approx(1.0)
+    assert sc.group_score([unknown], AS_OF) == pytest.approx(0.3)
+    assert sc.group_score([party, pob], AS_OF) == pytest.approx(1.0)  # PoB never counts
+    assert sc.group_score([pob], AS_OF) == pytest.approx(0.0)
+    # a counted claim wins: no fallback when some claim counts (solo + before-league party)
+    assert sc.group_score([c(1, 0.0), party], AS_OF) == pytest.approx(0.0)
 
 
 def test_rescore_group_score(conn: sqlite3.Connection) -> None:
@@ -225,7 +240,8 @@ def test_rescore_group_score(conn: sqlite3.Connection) -> None:
     ]
     party = kb.create_method(conn, lid, name="Party")
     solo = kb.create_method(conn, lid, name="Solo")
-    verified_party = kb.create_build(conn, lid, name="Label solo but verified party quote")
+    # extractor put a solo-mapping quote in party_evidence_quote: label "solo" stays solo
+    verified_party = kb.create_build(conn, lid, name="Solo label with verified quote")
     seeded = kb.create_method(conn, lid, name="Seeded", group_score=0.9, created_by="seed")
     for sid in srcs[:2]:
         kb.add_claim(conn, source_id=sid, league_id=lid, entity_type="method", entity_id=party,
@@ -240,7 +256,7 @@ def test_rescore_group_score(conn: sqlite3.Connection) -> None:
     sc.rescore_league(conn, lid, now=AS_OF)
     assert kb.get_method(conn, party)["group_score"] == pytest.approx(1.0)
     assert kb.get_method(conn, solo)["group_score"] == 0.0
-    assert kb.get_build(conn, verified_party)["group_score"] == 1.0
+    assert kb.get_build(conn, verified_party)["group_score"] == 0.0
     assert kb.get_method(conn, seeded)["group_score"] == 0.9  # seeds keep max(stored, computed)
 
 
@@ -472,6 +488,68 @@ def test_older_patch_is_not_fresh_evidence() -> None:
     fresh = C(1, "guide", 1.0, days_ago(1), older_patch=False)
     assert sc._recent_verified(old, days_ago(3), AS_OF) is False
     assert sc._recent_verified(fresh, days_ago(3), AS_OF) is True
+
+
+def test_confirmed_old_claim_counts_at_half_weight() -> None:
+    """D3: before_league_confirmed counts (unlike plain before_league) at half weight."""
+
+    def w(**kw: object) -> float:
+        return sc.evidence_score([C(1, "guide", 1.0, AS_OF, **kw)], AS_OF)  # type: ignore[arg-type]
+
+    assert sc.CONFIRMED_OLD_FACTOR == 0.5
+    assert w(before_league_confirmed=True) == pytest.approx(0.5 * w())
+    # a plain before_league claim supports nothing at all
+    assert w(before_league=True) == 0.0
+    assert sc._counts(C(1, "guide", 1.0, AS_OF, before_league_confirmed=True)) is True
+    assert sc._counts(C(1, "guide", 1.0, AS_OF, before_league=True)) is False
+
+    # the fallback (only_counted=False) path applies the factor too
+    def g(conf: bool) -> float:
+        return sc.group_score(
+            [C(1, "guide", 1.0, AS_OF, focus=0.6, before_league_confirmed=conf)], AS_OF
+        )
+
+    assert g(True) == pytest.approx(g(False))  # weighted mean: the factor cancels out
+    assert (
+        sc.evidence_score(
+            [C(1, "guide", 1.0, AS_OF, stance="nerfed", before_league_confirmed=True)], AS_OF
+        )
+        == 0.0
+    )
+
+
+def test_confirmed_old_is_not_fresh_evidence() -> None:
+    conf = C(1, "guide", 1.0, days_ago(1), before_league_confirmed=True)
+    fresh = C(1, "guide", 1.0, days_ago(1))
+    assert sc._recent_verified(conf, days_ago(3), AS_OF) is False
+    assert sc._recent_verified(fresh, days_ago(3), AS_OF) is True
+
+
+def test_load_claims_reads_before_league_confirmed(conn: sqlite3.Connection) -> None:
+    lid = league_id(conn)
+    b = kb.create_build(conn, lid, name="B")
+    for tag, data in (
+        ("conf", {"before_league_confirmed": True}),
+        ("plain", {"before_league": True}),
+    ):
+        s = kb.upsert_source(
+            conn, url=f"https://lc/{tag}", kind="reddit", published_at="2026-06-01T00:00:00Z"
+        )
+        kb.add_claim(
+            conn,
+            source_id=s,
+            league_id=lid,
+            entity_type="build",
+            entity_id=b,
+            quote_verified=1.0,
+            data=data,
+        )
+    url = {s["id"]: s["url"] for s in conn.execute("SELECT id, url FROM sources").fetchall()}
+    got = {
+        url[c.source_id]: (c.before_league, c.before_league_confirmed)
+        for c in sc.load_claims(conn, lid)[("build", b)]
+    }
+    assert got == {"https://lc/conf": (False, True), "https://lc/plain": (True, False)}
 
 
 def test_load_claims_sets_older_patch_from_data_json(conn: sqlite3.Connection) -> None:

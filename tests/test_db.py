@@ -30,6 +30,7 @@ EXPECTED_TABLES = {
     "method_items",
     "crafts",
     "craft_steps",
+    "trade_price_cache",
 }
 
 
@@ -41,7 +42,31 @@ def _tables(conn: sqlite3.Connection) -> set[str]:
 def test_migrate_fresh(tmp_path: Path) -> None:
     conn = connect(tmp_path / "test.db")
     try:
-        assert migrate(conn) == [1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        assert migrate(conn) == [
+            1,
+            2,
+            3,
+            4,
+            5,
+            6,
+            7,
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+        ]
         tables = _tables(conn)
         assert EXPECTED_TABLES <= tables, f"missing: {EXPECTED_TABLES - tables}"
     finally:
@@ -171,7 +196,7 @@ def test_migration_008_keeps_data_and_adds_gear_schema(tmp_path: Path) -> None:
             "INSERT INTO claims (source_id, league_id, entity_type, entity_id, quote)"
             " VALUES (1, 1, 'build', 1, 'q')"
         )
-        assert migrate(conn) == [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        assert migrate(conn) == [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM build_items").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM character_gear").fetchone()[0] == 1
@@ -205,7 +230,7 @@ def test_migration_009_keeps_method_items_and_adds_waystone_tier(tmp_path: Path)
             "VALUES (1, 1, 'map', 'T16', 'core', 'research'), "
             "(2, 1, 'tablet', 'Breach Tablet', 'optional', 'user')"
         )
-        assert migrate(conn) == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18]
+        assert migrate(conn) == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 2
         rows = conn.execute(
             "SELECT id, method_id, kind, name, priority, source FROM method_items ORDER BY id"
@@ -243,7 +268,7 @@ def test_migration_010_adds_ref_pob_column_to_populated_db(tmp_path: Path) -> No
             "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
         )
         conn.execute("INSERT INTO builds (id, league_id, slug, name) VALUES (1, 1, 'b', 'B')")
-        assert migrate(conn) == [10, 11, 12, 13, 14, 15, 16, 17, 18]
+        assert migrate(conn) == [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         row = conn.execute("SELECT name, ref_pob_json FROM builds").fetchone()
         assert (row["name"], row["ref_pob_json"]) == ("B", None)
         conn.execute("UPDATE builds SET ref_pob_json = '{}' WHERE id = 1")
@@ -259,7 +284,7 @@ def test_migration_011_adds_facts_json_default_to_populated_db(tmp_path: Path) -
             "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
         )
         conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
-        assert migrate(conn) == [11, 12, 13, 14, 15, 16, 17, 18]
+        assert migrate(conn) == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23]
         row = conn.execute("SELECT name, facts_json FROM farm_methods").fetchone()
         assert (row["name"], row["facts_json"]) == ("M", "[]")
     finally:
@@ -388,5 +413,20 @@ def test_rebuild_migration_tolerates_unrelated_orphans(tmp_path: Path) -> None:
         conn.execute("DELETE FROM schema_version WHERE version = 7")
         assert migrate(conn) == [7]
         assert conn.execute("PRAGMA foreign_keys").fetchone()[0] == 1
+    finally:
+        conn.close()
+
+
+def test_migration_019_adds_method_item_details(tmp_path: Path) -> None:
+    conn = connect(tmp_path / "t.db")
+    try:
+        _migrate_up_to(conn, 18)
+        conn.execute("INSERT INTO leagues (slug, name, status) VALUES ('l', 'L', 'current')")
+        conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
+        conn.execute("INSERT INTO method_items (method_id, kind, name) VALUES (1, 'tablet', 'T')")
+        conn.commit()
+        assert migrate(conn) == [19, 20, 21, 22, 23]
+        row = conn.execute("SELECT count, mods_json FROM method_items").fetchone()
+        assert (row["count"], row["mods_json"]) == (None, None)
     finally:
         conn.close()

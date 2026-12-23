@@ -12,6 +12,8 @@ from poe2gp.research.plan import (
     CN_TOPICS,
     CN_TW_SITES,
     CN_TW_TOPICS,
+    DEFINING_TOPICS,
+    FARM_CN_TOPICS,
     FARM_TOPICS,
     GENERAL,
     MECHANICS,
@@ -300,6 +302,19 @@ def test_plan_general_queries_capped() -> None:
     assert all(q.category == "farm" for q in capped)
 
 
+def test_plan_general_queries_tablets_survive_default_budget() -> None:
+    # A7/D6: with the default research_general_queries (12) budget, the interleaved families
+    # only reach the head of FARM_TOPICS - at least two tablet queries must survive there.
+    assert load_settings({"POE2GP_SECRET_KEY": "k" * 32}).research_general_queries == 12
+    queries = plan_general_queries(CURRENT, 12)
+    texts = [q.text for q in queries]
+    assert "poe2 Forbidden Rites tablet setup" in texts
+    assert "poe2 Forbidden Rites best tablet mods" in texts
+    # the CN tablet topic sits at the head of FARM_CN_TOPICS, so it is always queried (chinese on)
+    assert FARM_CN_TOPICS[0] == "流放之路2 石板 词缀 配置"
+    assert "流放之路2 石板 词缀 配置 0.5" in texts
+
+
 def test_plan_general_queries_no_chinese_when_disabled() -> None:
     off = plan_general_queries(CURRENT, 300, chinese=False)
     assert off
@@ -331,3 +346,47 @@ def test_general_research_settings() -> None:
         {**env, "POE2GP_RESEARCH_GENERAL_QUERIES": "5", "POE2GP_RESEARCH_GENERAL_FETCHES": "7"}
     )
     assert (s2.research_general_queries, s2.research_general_fetches) == (5, 7)
+
+
+def test_video_queries_also_lead_with_the_patch():
+    """Videos titled by version ("Party Builds for POE2 1.0") need patch-led queries."""
+    lg = {
+        "name": "Conquerors of Wraeclast",
+        "patch": "1.0",
+        "start_at": "2026-12-11T00:00:00Z",
+        "status": "current",
+    }
+    texts = {(x.source, x.text) for x in plan_mod.plan_queries(lg, {}, 400)}
+    assert (plan_mod.YOUTUBE, "poe2 1.0 party builds") in texts
+    assert (plan_mod.VIDEOS, "poe2 1.0 party builds") in texts
+
+
+def test_no_patch_led_video_queries_without_a_patch():
+    lg = {"name": "Standard", "patch": None, "start_at": None, "status": "current"}
+    assert not any(x.category == "video-patch" for x in plan_mod.plan_queries(lg, {}, 400))
+
+
+# --- league-defining mechanics (D2) ----------------------------------------------------------
+
+
+def test_defining_family_covers_all_topics_on_every_web_source() -> None:
+    queries = plan_queries(CURRENT, {}, 400, mode="normal")
+    texts = {(q.source, q.text) for q in queries if q.category == "defining"}
+    for t in DEFINING_TOPICS:
+        assert (YOUTUBE, f"poe2 Forbidden Rites {t}") in texts, t
+        assert (VIDEOS, f"poe2 Forbidden Rites {t}") in texts, t
+        assert (GENERAL, f"poe2 Forbidden Rites {t}") in texts, t
+
+
+def test_defining_family_legacy_league_adds_year() -> None:
+    queries = plan_queries(LEGACY, {}, 400, mode="normal")
+    defining = [q for q in queries if q.category == "defining"]
+    assert defining
+    # legacy pattern: league name + start year as date hint on every query
+    assert all("Runes of Aldur" in q.text and "2026" in q.text for q in defining)
+
+
+def test_chinese_topics_include_resistance_shred() -> None:
+    cn = [q.text for q in plan_queries(CURRENT, {}, 400) if q.source == CHINESE]
+    assert any("负抗 辅助" in t for t in cn)
+    assert any("抗性 削减 辅助" in t for t in cn)

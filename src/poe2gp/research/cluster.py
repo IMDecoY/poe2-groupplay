@@ -255,6 +255,7 @@ def _merge_method_fields(
                 "UPDATE method_roles SET method_id = ? WHERE id = ?", (keep["id"], r["id"])
             )
     if not keep["locked"]:  # add-only; duplicates (same kind+name) stay behind and cascade away
+        kb.merge_method_item_details(conn, int(keep["id"]), int(drop["id"]))
         conn.execute(
             "UPDATE OR IGNORE method_items SET method_id = ? WHERE method_id = ?",
             (keep["id"], drop["id"]),
@@ -447,9 +448,11 @@ class ReclusterPlan:
 
 
 _CLASSIFY_SYSTEM = (
-    "You assign a Path of Exile 2 group-play farm method to ONE canonical strategy archetype. "
+    "You assign a Path of Exile 2 farm method to ONE canonical strategy archetype. "
     "Choose the archetype whose strategy the method clearly is; if none clearly fits answer "
-    "'other'. Archetypes:\n{archetypes}\nReply with ONE JSON object: "
+    "'other'. Pick a '-party' archetype only when the method is played as a party; a solo or "
+    "unspecified farm of that mechanic belongs to the general (non-party) archetype. "
+    "Archetypes:\n{archetypes}\nReply with ONE JSON object: "
     '{{"archetype": "<id or other>"}}.'
 )
 
@@ -606,8 +609,24 @@ def plan_recluster(
             "AND origin IN ('text', 'import') ORDER BY id LIMIT 1",
             (b["id"],),
         ).fetchone()
+        # build_items has no `origin`: only research/seed text items define the key; PoB
+        # imports ('pob') and hand edits ('user') must not move a build to a new key.
+        items = [
+            r["item_name"]
+            for r in conn.execute(
+                "SELECT item_name FROM build_items WHERE build_id = ? "
+                "AND source IN ('research', 'seed') "
+                "ORDER BY id",
+                (b["id"],),
+            ).fetchall()
+        ]
         keyed = taxonomy.build_key(
-            b["role"], b["ascendancy"], b["class_name"], skill[0] if skill else None, b["name"]
+            b["role"],
+            b["ascendancy"],
+            b["class_name"],
+            skill[0] if skill else None,
+            b["name"],
+            key_items=items,
         )
         if keyed is None:
             unclustered += 1

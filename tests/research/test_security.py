@@ -2,8 +2,6 @@
 
 from __future__ import annotations
 
-import sys
-import types
 from typing import Any
 
 import httpx
@@ -358,22 +356,19 @@ def test_shared_throttle_and_host_blocks() -> None:
     assert clock.sleeps  # one clock across both components
 
 
-def test_youtube_query_is_url_encoded(monkeypatch: pytest.MonkeyPatch) -> None:
-    urls: list[str] = []
+def test_youtube_query_is_url_encoded() -> None:
+    seen: list[httpx.Request] = []
 
-    class FakeYDL:
-        def __init__(self, opts: Any) -> None: ...
-        def __enter__(self) -> FakeYDL:
-            return self
+    def handler(req: httpx.Request) -> httpx.Response:
+        seen.append(req)
+        return httpx.Response(200, json={"results": []})
 
-        def __exit__(self, *a: Any) -> None: ...
-        def extract_info(self, url: str, download: bool = False) -> dict[str, Any]:
-            urls.append(url)
-            return {"entries": []}
-
-    monkeypatch.setitem(sys.modules, "yt_dlp", types.SimpleNamespace(YoutubeDL=FakeYDL))
-    YoutubeSearch().search("a&b=c d#e")
-    assert "search_query=a%26b%3Dc+d%23e&" in urls[0]
+    client = httpx.Client(transport=httpx.MockTransport(handler))
+    yt = YoutubeSearch(searx=SearxngSearch(client, "http://searx.test"))
+    assert yt.search("a&b=c d#e") == []
+    # the query survives httpx's percent-encoding unchanged (& and = are not param separators)
+    assert seen[0].url.params["q"] == "a&b=c d#e"
+    assert seen[0].url.params["categories"] == "videos"
 
 
 # --- quote verification & prompt hardening ---------------------------------------------------

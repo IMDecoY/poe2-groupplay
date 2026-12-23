@@ -1,0 +1,242 @@
+{% extends "base.html" %}
+{% from "_item_card.html" import item_tip %}
+{% block title %}{{ plan.title }} - Build planner - {{ league.name }} - PoE2 Group Play{% endblock %}
+{% block head %}<link rel="stylesheet" href="/static/planner.css"><script src="/static/planner.js" defer></script>{% endblock %}
+{% block content %}
+{% set plan_url = "/l/" ~ league.slug ~ "/planner/" ~ plan.id %}
+<p class="crumbs"><a href="/l/{{ league.slug }}/planner">&larr; All plans</a></p>
+
+<header class="panel pl-head">
+  <div class="pl-head-main">
+    <h1>{{ plan.title }}</h1>
+    <p class="pl-sub">
+      {% if plan.char_name %}<strong>{{ plan.char_name }}</strong>{% endif %}
+      {% if info.get("ascendancy") or info.get("class") %}<span>{{ info.get("ascendancy") or info.get("class") }}</span>{% endif %}
+      {% if info.get("level") %}<span>level {{ info.level }}</span>{% endif %}
+      {% if info.get("main_skill") %}<span>{{ info.main_skill }}</span>{% endif %}
+    </p>
+    <p class="muted pl-owner">by {{ owner }}{% if not can_edit %} &middot; <span class="pl-readonly">read only</span>{% endif %}</p>
+  </div>
+  {% if plan.goal_text or (goal and goal.pob_url) %}
+  <div class="pl-goal">
+    <h2>Goal</h2>
+    {% if plan.goal_text %}<p class="pl-prose">{{ plan.goal_text }}</p>{% endif %}
+    {% if goal and goal.pob_url %}<p><a href="{{ goal.pob_url|safe_href }}" target="_blank" rel="noopener noreferrer">Goal build on pobb.in<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
+  </div>
+  {% endif %}
+</header>
+
+{% if notice %}<p class="pl-alert pl-alert-ok" role="status">{{ notice }}</p>{% endif %}
+{% if error %}<p class="pl-alert pl-alert-error" role="alert">{{ error }}</p>{% endif %}
+{% if not engine_ok %}
+<p class="pl-alert pl-alert-warn" role="status"><strong>PoB engine not installed.</strong> {{ no_engine_text }}</p>
+{% endif %}
+{% if stale.steps or stale.candidates %}
+<p class="pl-alert pl-alert-warn" role="status">The build changed after {% if stale.steps %}{{ stale.steps|length }} step{{ "s" if stale.steps|length != 1 }}{% endif %}{% if stale.steps and stale.candidates %} and {% endif %}{% if stale.candidates %}{{ stale.candidates|length }} candidate{{ "s" if stale.candidates|length != 1 }}{% endif %} {{ "were" if (stale.steps|length + stale.candidates|length) != 1 else "was" }} calculated. Recalculate to see current numbers.</p>
+{% endif %}
+
+<nav class="pl-jump" aria-label="On this page">
+  <a href="#stats">Stats</a><a href="#next">Next up</a>{% if can_edit %}<a href="#paste">Try an item</a>{% endif %}<a href="#candidates">Candidates</a><a href="#advisor">Advisor</a><a href="#gear">Gear</a><a href="#history">History</a>
+</nav>
+
+{% if can_edit %}
+<details class="panel pl-manage">
+  <summary>Plan settings</summary>
+  <div class="pl-manage-body">
+    <form method="post" action="{{ plan_url }}/import" class="stack pl-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <h3>Update the current build</h3>
+      <label>pobb.in link or PoB code
+        <textarea name="source" rows="3" class="pl-mono" required placeholder="https://pobb.in/..." maxlength="250000">{{ form.source or "" }}</textarea>
+      </label>
+      <div class="pl-row"><button type="submit">Import</button><span class="muted">The old build stays in the history.</span></div>
+    </form>
+    <form method="post" action="{{ plan_url }}/settings" class="stack pl-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <h3>Details</h3>
+      <label>Title <input type="text" name="title" value="{{ plan.title }}" maxlength="200" required></label>
+      <label>Character name <input type="text" name="char_name" value="{{ plan.char_name }}" maxlength="200"></label>
+      <label>Goal <textarea name="goal_text" rows="4" maxlength="10000">{{ plan.goal_text }}</textarea></label>
+      <label>Warn when a resistance is more than this many points over the cap <input type="number" name="overcap_warn" value="{{ plan.overcap_warn }}" min="0" max="100"></label>
+      <div class="pl-row"><button type="submit">Save</button></div>
+    </form>
+    <div class="pl-targets-form">
+      <h3>Targets</h3>
+      <p class="muted">A target replaces the cap rule of that stat. For example Lightning resistance at most -200 for a build that wants it very negative.</p>
+      {% if target_rows %}
+      <ul class="pl-target-list">
+        {% for t in target_rows %}
+        <li><span>{{ t.text }}{% if t.label %} <span class="muted">({{ t.label }})</span>{% endif %}</span>
+          <form method="post" action="{{ plan_url }}/targets/{{ t.id }}/delete" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="secondary" aria-label="Remove target {{ t.text }}">Remove</button></form></li>
+        {% endfor %}
+      </ul>
+      {% endif %}
+      <form method="post" action="{{ plan_url }}/targets" class="stack pl-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <div class="pl-row">
+          <label>Stat <select name="stat" required>{% for key, name in target_stats %}<option value="{{ key }}"{% if key == "LightningResist" %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
+          <label>Goal <select name="op"><option value="&lt;=">at most</option><option value="&gt;=">at least</option></select></label>
+          <label>Value <input type="number" name="value" step="any" required placeholder="-200"></label>
+        </div>
+        <label>Note <span class="muted">(optional)</span> <input type="text" name="label" maxlength="200" placeholder="e.g. Doryani's Prototype"></label>
+        <div class="pl-row"><button type="submit">Save target</button></div>
+      </form>
+    </div>
+    <form method="post" action="{{ plan_url }}/delete" class="pl-delete">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <h3>Delete the plan</h3>
+      <p class="muted">Removes the plan with its history, steps and candidates. This cannot be undone.</p>
+      <button type="submit" class="danger">Delete plan</button>
+    </form>
+  </div>
+</details>
+{% endif %}
+
+<div class="pl-layout{% if not can_edit %} pl-ro{% endif %}">
+  {% include "_planner_stats.html" %}
+
+  <div class="pl-leftcol">
+  <section class="panel pl-next" id="next" aria-labelledby="next-h">
+    <div class="pl-sec-head">
+      <h2 id="next-h">Next up <span class="pl-count">{{ open_steps|length }}</span></h2>
+      {% if can_edit and steps and current %}
+      <form method="post" action="{{ plan_url }}/recalc" class="pl-inline">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <button type="submit" class="secondary">Recalculate steps</button>
+      </form>
+      {% endif %}
+    </div>
+    {% if open_steps %}
+    <ol class="pl-steps">
+      {% for c in open_steps %}{% include "_planner_step.html" %}{% endfor %}
+    </ol>
+    {% elif steps %}
+    <p class="pl-empty">Every step is finished. Nice.</p>
+    {% else %}
+    <p class="pl-empty">No steps yet. Claude writes the upgrade plan into the site{% if can_edit %}, or add a step yourself below{% endif %}.</p>
+    {% endif %}
+    {% if closed_steps %}
+    <details class="pl-closed">
+      <summary>{{ closed_steps|length }} finished or skipped</summary>
+      <ol class="pl-steps">
+        {% for c in closed_steps %}{% include "_planner_step.html" %}{% endfor %}
+      </ol>
+    </details>
+    {% endif %}
+    {% if can_edit %}
+    <details class="pl-add">
+      <summary>Add a step</summary>
+      <form method="post" action="{{ plan_url }}/steps" class="stack pl-form">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <label>Title <input type="text" name="title" maxlength="200" required placeholder="e.g. Nightfall for the offhand"></label>
+        <div class="pl-row">
+          <label>Kind <select name="kind">{% for k in kinds %}<option value="{{ k }}">{{ kind_labels[k] }}</option>{% endfor %}</select></label>
+          <label>Slot <input type="text" name="slot" maxlength="100" placeholder="e.g. Weapon 2"></label>
+          <label>Estimated cost <input type="text" name="est_cost" maxlength="60" placeholder="e.g. 18 div"></label>
+          <label>Cost (div) <input type="number" name="cost_div" min="0" max="100000" step="any" inputmode="decimal" placeholder="e.g. 18"></label>
+        </div>
+        <label>Trade link <input type="url" name="trade_url" maxlength="2000" placeholder="https://www.pathofexile.com/trade2/..."></label>
+        <label>Detail <textarea name="detail" rows="3" maxlength="4000"></textarea></label>
+        <div class="pl-row"><button type="submit">Add step</button></div>
+      </form>
+    </details>
+    {% endif %}
+  </section>
+
+
+  <section class="panel pl-cands" id="candidates" aria-labelledby="cand-h">
+    <h2 id="cand-h">Candidates <span class="pl-count">{{ candidates|length }}</span></h2>
+    {% if not candidates %}
+    <p class="muted">Items you keep while you shop show up here.{% if bought_count %} {{ bought_count }} bought so far.{% endif %}</p>
+    {% endif %}
+    <ul class="pl-cand-list">
+      {% for cc in candidates %}
+      {% set cand = cc.cand %}
+      <li class="pl-cand{% if cand.stale %} pl-cand-stale{% endif %}">
+        <div class="pl-cand-head">
+          <span class="pl-slot-tag">{{ cand.slot }}</span>
+          <strong>{% if cc.card %}{{ item_tip(cc.card, "cand" ~ cand.id, cand.item_name or cc.card.name) }}{% else %}{{ cand.item_name or "Item" }}{% endif %}</strong>
+          {% if cand.stale %}<span class="pl-pill pl-pill-stale">Out of date</span>{% endif %}
+        </div>
+        <p class="pl-cand-meta">
+          {% if cc.ehp %}<span class="pl-d-{{ cc.ehp.cls }}">EHP {{ cc.ehp.before }} &rarr; {{ cc.ehp.after }}{% if cc.ehp.diff %} ({{ cc.ehp.diff }}){% endif %}</span>{% endif %}
+          {% if cc.step %}<span class="muted">for step &ldquo;{{ cc.step.title }}&rdquo;</span>{% endif %}
+        </p>
+        {% if can_edit %}
+        <div class="pl-actions">
+          <form method="post" action="{{ plan_url }}/candidates/{{ cand.id }}/bought" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="pl-btn-buy">Bought</button></form>
+          {% if cand.stale %}<form method="post" action="{{ plan_url }}/candidates/{{ cand.id }}/recalc" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="secondary">Recalculate</button></form>{% endif %}
+          <form method="post" action="{{ plan_url }}/candidates/{{ cand.id }}/discard" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="secondary">Discard</button></form>
+        </div>
+        {% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+  </section>
+
+  {% include "_planner_advisor.html" %}
+
+  <section class="panel pl-gear" id="gear" aria-labelledby="gear-h">
+    <h2 id="gear-h">Equipment</h2>
+    {% if not current %}
+    <p class="pl-empty">Nothing imported yet.</p>
+    {% else %}
+    <p class="muted pl-legend-line">Hover or tap an item for its modifiers. {% if goal %}Under each slot: what the goal build wears.{% endif %} Slots with an open step are outlined.</p>
+    <ul class="pl-grid">
+      {% for t in grid.gear %}
+      <li class="pl-slot{% if t.steps %} pl-slot-step{% endif %}{% if t.goal_state == "match" %} pl-slot-match{% endif %}">
+        <span class="pl-slot-name">{{ t.label }}{% for n in t.steps %} <span class="pl-slot-badge">step {{ n }}</span>{% endfor %}</span>
+        <span class="pl-slot-item">{% if t.name %}{{ item_tip(t.card, "slot-" ~ loop.index, t.name) }}{% else %}<span class="muted">empty</span>{% endif %}</span>
+        {% if t.goal_state == "differs" %}<span class="pl-slot-goal">Goal: {% if t.goal_name %}{{ item_tip(t.goal_card, "goal-" ~ loop.index, t.goal_name) }}{% else %}<span class="muted">empty</span>{% endif %}</span>
+        {% elif t.goal_state == "match" %}<span class="pl-slot-goal pl-ok">Matches the goal</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% if grid.jewels %}
+    <h3>Jewels</h3>
+    <ul class="pl-grid pl-grid-jewels">
+      {% for t in grid.jewels %}
+      <li class="pl-slot{% if t.steps %} pl-slot-step{% endif %}{% if t.goal_state == "match" %} pl-slot-match{% endif %}">
+        <span class="pl-slot-name">{{ t.label }}</span>
+        <span class="pl-slot-item">{% if t.name %}{{ item_tip(t.card, "jw-" ~ loop.index, t.name) }}{% else %}<span class="muted">empty</span>{% endif %}</span>
+        {% if t.goal_state == "differs" %}<span class="pl-slot-goal">Goal: {% if t.goal_name %}{{ item_tip(t.goal_card, "jgoal-" ~ loop.index, t.goal_name) }}{% else %}<span class="muted">empty</span>{% endif %}</span>
+        {% elif t.goal_state == "match" %}<span class="pl-slot-goal pl-ok">Matches the goal</span>{% endif %}
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% endif %}
+  </section>
+
+  </div>
+  {% if can_edit %}{% include "_planner_paste.html" %}{% endif %}
+
+  <section class="panel pl-history" id="history" aria-labelledby="hist-h">
+    <h2 id="hist-h">History</h2>
+    {% if history.spark %}
+    <div class="pl-spark">
+      <svg viewBox="0 0 {{ history.spark.width }} {{ history.spark.height }}" class="pl-spark-svg" role="img" aria-label="Effective HP over time, from {{ history.spark.lo }} to {{ history.spark.hi }}">
+        <polyline points="{{ history.spark.points }}" fill="none" class="pl-spark-line"/>
+        <circle cx="{{ history.spark.last_x }}" cy="{{ history.spark.last_y }}" r="3.5" class="pl-spark-dot"/>
+      </svg>
+      <span class="muted">Effective HP: {{ history.spark.lo }} to {{ history.spark.hi }}</span>
+    </div>
+    {% endif %}
+    <ol class="pl-timeline">
+      {% for e in history.entries %}
+      <li class="pl-tl{% if e.is_current %} pl-tl-current{% endif %}">
+        <span class="pl-tl-date">{{ e.date }}</span>
+        <span class="pl-tl-body">
+          <strong>{{ e.snap.label or "Build import" }}</strong>
+          <span class="pl-pill pl-pill-src">{{ e.source }}</span>
+          {% if e.is_current %}<span class="pl-pill pl-pill-next">current</span>{% endif %}
+        </span>
+        <span class="pl-tl-num">{% if e.ehp %}{{ e.ehp }} EHP{% endif %}{% if e.diff %} <span class="pl-d-{{ e.cls }}">{{ e.diff }}</span>{% endif %}</span>
+      </li>
+      {% else %}
+      <li class="muted">Nothing imported yet.</li>
+      {% endfor %}
+    </ol>
+  </section>
+</div>
+{% endblock %}

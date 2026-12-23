@@ -33,6 +33,15 @@ poe2gp backtest --league SLUG [--out PATH]   How early could each method/build h
 
 Data lives in `POE2GP_DATA_DIR` (default `./data`): a SQLite database plus uploads.
 
+## Path of Building
+
+The build planner evaluates PoB codes with the real Path of Exile 2 calculator:
+a headless Lua engine driven by [Path of Exile Building
+(PoE2)](https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2) from the
+PathOfBuilding Community, MIT licensed. Its source is bundled (pinned commit,
+images and old tree data stripped) and read via `POE2GP_POB_DIR` — see
+[docs/deploy.md](docs/deploy.md#build-planner--pob-engine).
+
 ## Development
 
 ```bash

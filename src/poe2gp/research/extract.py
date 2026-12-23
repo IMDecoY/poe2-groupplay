@@ -8,6 +8,7 @@ import unicodedata
 from collections.abc import Collection, Iterable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Literal, Protocol
+from urllib.parse import urlsplit
 
 from poe2gp.links import pob_link
 from poe2gp.research import taxonomy
@@ -60,7 +61,7 @@ RULES:
    party_evidence_quote: the verbatim passage (max 300 chars) showing that tie, else null.
 
 7. archetype (methods only): exactly one id from this list ("other" if none fits; do not force
-   it; synonyms share one id):
+   it; synonyms share one id; a "-party" id only when played as a party, else the general one):
 {ARCHETYPES}
    main_skill (builds): a carry's main damage skill; for support builds (aurabot, curse bot,
    banner, culler, support) the defining aura/curse/banner/culling skill if the document
@@ -68,9 +69,12 @@ RULES:
 8. Setup details, only when the document states them (else null / empty list, never guess):
    builds: playstyle (one short sentence: how it plays), budget_tier ("low" = league-start or
    cheap, "mid", "high" = expensive/endgame), party_size_min/max (1-6), pob_url (PoB link,
-   pobb.in/poe.ninja, as written), key_items (exact unique names), key_skills (exact gem names).
-   methods: tablets, map_types, waystone_mods (exact in-game names, e.g. "Breach Precursor
-   Tablet", "Vaal Temple", "Rarity of Items found"; one name per entry).
+   pobb.in/poe.ninja, as written), character_urls (poe.ninja character links the source gives
+   for this build, e.g. in a video description), verbatim, max 3), key_items, key_skills exact.
+   methods: map_types, waystone_mods (exact in-game names, e.g. "Vaal Temple", "Rarity of
+   Items found"); tablets: objects {"name": exact tablet type, "count": how many the document
+   says to use (per map/tower/setup) or null, "mods": modifiers exactly as written (max 8)
+   or [], "note": count-context wording, e.g. "per tower" or null} - only when stated.
 9. methods[].mechanics: ONLY names from: {MECHANICS}. Sentences -> key_facts (max 8, <=200 chars).
 10. SKIP joke, meme, challenge or "for fun" compositions; they are not real farming strategies.
 11. stance (builds, methods): recommends (uses it now), nerfed (nerfed/dead/gone), outdated (text
@@ -82,13 +86,14 @@ Reply with ONE JSON object and nothing else:
  "methods": [{"name": "", "archetype": "other", "aliases": [], "mechanics": [], "key_facts": [],
    "party_size_min": null, "party_size_max": null, "participation": "party",
    "roles": [{"role": "carry", "count": 1, "build_hint": null}],
-   "atlas_setup": null, "profit_claim": null, "tablets": [], "map_types": [],
+   "atlas_setup": null, "profit_claim": null,
+   "tablets": [{"name": "", "count": null, "mods": [], "note": null}], "map_types": [],
    "waystone_mods": [], "league_or_patch": null, "group_focus": "unknown",
    "stance": "neutral", "party_evidence_quote": null, "evidence_quote": ""}],
  "builds": [{"name": "", "class_name": null, "ascendancy": null, "main_skill": null,
    "role": "flex", "key_skills": [], "key_items": [], "party_notes": null, "playstyle": null,
    "budget_tier": null, "party_size_min": null, "party_size_max": null, "pob_url": null,
-   "group_focus": "unknown", "stance": "neutral",
+   "character_urls": [], "group_focus": "unknown", "stance": "neutral",
    "party_evidence_quote": null, "evidence_quote": ""}],
  "mechanics": [{"topic": "", "statement": "", "evidence_quote": ""}]}"""
 SYSTEM_PROMPT = SYSTEM_PROMPT.replace("{ARCHETYPES}", taxonomy.prompt_list()).replace(
@@ -237,6 +242,26 @@ def _canon_loose(raw: str) -> str:
     return canonical_url(raw if "://" in raw else "https://" + raw)
 
 
+# Game-site links a page itself contains may appear in extracted fields (e.g. the poe.ninja
+# characters in a video description); links to any other host still count as foreign.
+_PAGE_URL_HOSTS = ("poe.ninja", "pobb.in", "pathofexile.com", "maxroll.gg", "poe2db.tw")
+
+
+def _page_game_urls(text: str) -> list[str]:
+    """URLs in the page text whose host is a known PoE site (see _PAGE_URL_HOSTS)."""
+    out: list[str] = []
+    for m in _URL.finditer(text or ""):
+        raw = m.group(0)
+        full = raw if "://" in raw else f"https://{raw}"
+        try:
+            host = (urlsplit(full).hostname or "").removeprefix("www.")
+        except ValueError:
+            continue
+        if host in _PAGE_URL_HOSTS:
+            out.append(m.group(0))
+    return out
+
+
 def has_foreign_url(text: str, allowed: Collection[str]) -> bool:
     """True if `text` contains a URL that is not (canonically) one of `allowed`."""
     allowed_canon = {canonical_url(u) for u in allowed}
@@ -276,6 +301,34 @@ def _checked_pob_url(value: Any, page_text: str | None) -> str | None:
     return url
 
 
+_NINJA_CHARACTER_PREFIX = "https://poe.ninja/poe2/"
+
+
+def _is_ninja_character_url(url: str) -> bool:
+    """A poe.ninja PoE2 character page (the only character URLs extraction may keep).
+
+    poe.ninja serves characters under /character/ or /characters/; both count (spec B1:
+    ``https://poe.ninja/poe2/...character/...``).
+    """
+    return url.startswith(_NINJA_CHARACTER_PREFIX) and (
+        "/character/" in url or "/characters/" in url
+    )
+
+
+def _checked_character_urls(value: Any, page_text: str | None) -> list[str]:
+    """character_urls that occur verbatim in the page and are poe.ninja PoE2 character links."""
+    if not isinstance(value, list) or not page_text:
+        return []
+    return [
+        url
+        for url in value
+        if isinstance(url, str)
+        and url.strip()
+        and url in page_text
+        and _is_ninja_character_url(url)
+    ]
+
+
 def process_extraction(
     extraction: DocExtraction,
     *,
@@ -308,6 +361,8 @@ def process_extraction(
             data = item.model_dump()
             if "pob_url" in data:
                 data["pob_url"] = _checked_pob_url(data["pob_url"], page_text)
+            if "character_urls" in data:
+                data["character_urls"] = _checked_character_urls(data["character_urls"], page_text)
             if glossary:
                 _english_name_fields(data, glossary)
                 name = data.get("name") or data.get("topic") or name
@@ -325,7 +380,8 @@ def process_extraction(
                     if norm_text is None
                     else _verify_normalized(party_quote, norm_text)
                 )
-            quotes = {"evidence_quote", "party_evidence_quote", "pob_url"}  # pob_url: checked above
+            # pob_url/character_urls: checked verbatim above, and poe.ninja is not "allowed"
+            quotes = {"evidence_quote", "party_evidence_quote", "pob_url", "character_urls"}
             non_quote = {k: v for k, v in data.items() if k not in quotes}
             foreign = any(has_foreign_url(s, allowed_urls) for s in _strings(non_quote))
             if not foreign and verified < 1.0:
@@ -420,7 +476,7 @@ def extract_document(
     chunks = chunk_text(text)
     result.chunks = len(chunks)
     norm_text = normalize_for_match(f"{title or ''}\n{text}")
-    allowed = [u for u in (url, final_url) if u]
+    allowed = [u for u in (url, final_url) if u] + _page_game_urls(text)
     seen: set[tuple[str, str]] = set()
     for i, chunk in enumerate(chunks, 1):
         if max_calls is not None and result.llm_calls >= max_calls:

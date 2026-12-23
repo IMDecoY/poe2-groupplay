@@ -6,6 +6,10 @@
 <h1>Research run #{{ run.id }}</h1>
 <p class="muted"><a href="/l/{{ league.slug }}/research">All runs</a>
   · {{ run.mode }} · {{ run.backend }} · {{ run.trigger }} · {{ run.created_at }}</p>
+{% if run.seed_urls %}
+<p>Links researched:
+  {% for u in run.seed_urls %}<a href="{{ u }}" target="_blank" rel="noopener noreferrer">{{ u }}</a>{% if not loop.last %}, {% endif %}{% endfor %}</p>
+{% endif %}
 <div id="run-announce" class="sr-only" aria-live="polite" aria-atomic="true">{{ announce }}</div>
 {% include "_research_events.html" %}
 {% endblock %}
