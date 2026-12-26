@@ -1499,6 +1499,7 @@ class _RouteBuilder:
             key=old.variant.key,
             detail="\n".join(_part_line(p.variant) for p in parts),
             loses=list(old.variant.loses),
+            side_losses=list(old.variant.side_losses),
             meta={"parts": listed},
         )
         flags = (False,) * len(own) + (True,) * (len(parts) - len(own))

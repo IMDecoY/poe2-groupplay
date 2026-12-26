@@ -590,3 +590,32 @@ def test_a_combination_with_several_items_checks_the_remaining_swaps() -> None:
     mixed = _combo_of([("Belt", MAGEBLOOD), ("Gloves", "Rarity: RARE\nMitts\nB\n")])
     patch.apply_patch_check([mixed], steps)
     assert mixed.temporary_step_id == 8 and mixed.fulfils_step_id is None  # the gloves decide
+
+
+def test_side_losses_names_what_the_percentages_hide() -> None:
+    curses: dict[str, float | None] = {"CurseMagnitudeMod": 2.0, "CurseAreaMod": 2.0}
+    weaker: dict[str, float | None] = {"CurseMagnitudeMod": 1.95, "CurseAreaMod": 1.9}
+    before, after = _m(BASE_STATS, 1000.0), _m(BASE_STATS, 996.0)
+    assert pv.value(before, after).d_dps == 0.0  # below the noise floor: shown as +0.0%
+    assert pv.side_losses(before, after, curses, weaker, carry=True) == [
+        "0.4% of the carry's damage",
+        "2.5% curse strength",
+        "5.0% curse area",
+    ]
+    assert pv.side_losses(before, after, {}, {}, carry=False) == ["0.4% of your damage"]
+    # gains, unchanged values, float noise and a loss the value already shows add nothing
+    assert pv.side_losses(after, before, weaker, curses, carry=True) == []
+    assert pv.side_losses(before, before, curses, curses, carry=True) == []
+    assert pv.side_losses(before, _m(BASE_STATS, 999.9), {}, {}, carry=True) == []
+    assert pv.side_losses(before, _m(BASE_STATS, 900.0), {}, {}, carry=True) == []
+    # a build without curses, or an older result without the keys
+    assert pv.side_losses(_m(BASE_STATS), _m(BASE_STATS), curses, {}, carry=False) == []
+
+
+def test_side_losses_are_stored_with_the_other_losses() -> None:
+    variant = Variant("replace", "Jewel 1", "New jewel", "k")
+    assert "loses" not in variant.as_json()
+    variant.side_losses = ["1.8% curse area"]
+    assert variant.as_json()["loses"] == ["1.8% curse area"]
+    variant.loses = ["Unleash"]
+    assert variant.as_json()["loses"] == ["Unleash", "1.8% curse area"]

@@ -39,6 +39,9 @@ class Variant:
     # what the variant takes away, e.g. ["Werewolf Pack (Companion)"] when it replaces the item
     # that grants the skill a condition assumes
     loses: list[str] = field(default_factory=list)
+    # small losses the percentages hide ("0.4% of the carry's damage"), set by every scoring
+    # under the run's config and stored together with ``loses``
+    side_losses: list[str] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         """What "Keep as candidate" / "Add as step" need, without an engine call."""
@@ -60,8 +63,8 @@ class Variant:
             out["tree_delta"] = self.tree_delta
         if self.needs:
             out["needs"] = self.needs
-        if self.loses:
-            out["loses"] = self.loses
+        if self.loses or self.side_losses:
+            out["loses"] = [*self.loses, *self.side_losses]
         return out
 
 

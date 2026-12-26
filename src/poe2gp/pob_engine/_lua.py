@@ -178,6 +178,23 @@ function __p2gp_collect(statList, itemIds)
       res.sources[stat] = rows
     end
   end
+  -- strength and area of the build's own curses (the weakest one counts); no PoB output has them
+  local curseMin = {}
+  for _, skill in ipairs(modDB and build.calcsTab.mainEnv.player.activeSkillList or {}) do
+    for _, buff in ipairs(skill.buffList or {}) do
+      if buff.type == "Curse" and skill.skillModList then
+        local list, cfg = skill.skillModList, skill.skillCfg
+        local function total(name)
+          return (1 + list:Sum("INC", cfg, name) / 100) * list:More(cfg, name)
+        end
+        for key, v in pairs({ CurseMagnitudeMod = total("CurseEffect") * total("Magnitude"),
+                              CurseAreaMod = total("AreaOfEffect") }) do
+          if finite(v) and (not curseMin[key] or v < curseMin[key]) then curseMin[key] = v end
+        end
+      end
+    end
+  end
+  res.curses = curseMin
   local info = res.info
   info.class = build.spec and build.spec.curClassName
   info.ascendancy = build.spec and build.spec.curAscendClassName
@@ -484,6 +501,9 @@ class PobRuntime:
             extra = json.loads(g["__p2gp_collect"](wanted, ids))
             if not isinstance(extra, dict):
                 extra = {}
+            for key, value in _as_dict(extra.get("curses")).items():
+                if (number := _num(value)) is not None:
+                    stats[str(key)] = number
         except self._lupa.LuaError as exc:
             raise EngineError(f"PoB error: {_clean(str(exc))[:300]}") from exc
         slot_of, names, sockets = xmlswap.summarize(xml)  # one parse of the XML

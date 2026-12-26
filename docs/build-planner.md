@@ -319,7 +319,10 @@ U = 0.30 * ln(EHP'/EHP) + 0.20 * ln(hit'/hit) + 0.50 * ln(DPS'/DPS) + 0.05 * sum
 
 `hit` is the weakest of the five maximum hits (so a resistance hole shows up there). `DPS` is the
 carry's damage with the support's buffs for a support plan, otherwise the build's own damage; a
-support plan without a carry has no damage term. Changes under 0.5% count as 0. Examples that the
+support plan without a carry has no damage term. Changes under 0.5% count as 0. If an
+option costs damage below that, or makes your curses weaker or smaller, its "loses" list says so
+("loses: 0.4% of the carry's damage", "loses: 1.8% curse area"). Curses, also through Blasphemy,
+scale with area of effect, not with the Presence radius. Examples that the
 tests pin: 2x EHP (about 0.21 plus its max-hit gain) beats a resistance fix worth +10% EHP (about
 0.03); 3x carry damage (0.55) beats +10% EHP; and at equal U a free option (tree, already owned)
 ranks before a paid one. An option is dropped if it breaks an attribute or spirit requirement that

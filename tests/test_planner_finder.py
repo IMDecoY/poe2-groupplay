@@ -3001,3 +3001,21 @@ def test_the_real_combo_lever_runs_in_a_run_without_a_goal(conn: sqlite3.Connect
     assert run is not None and run.status == "done", run
     assert run.route is None  # A6: no route without a goal
     assert pf.LEVERS[-1] == "combo" and "combo" in pf._LEVER_FUNCS
+
+
+def test_weaker_curses_and_small_damage_losses_are_listed(conn: sqlite3.Connection) -> None:
+    """A roll that costs the curses strength says so, although no percentage shows it."""
+
+    class Curses(FakeEngine):
+        def evaluate(self, pob_xml: str, *a: Any, **kw: Any) -> EvalResult:  # type: ignore[override]
+            result = super().evaluate(pob_xml, *a, **kw)
+            swaps = a[0] if a else kw.get("swaps", ())
+            top = bool(swaps) and _r_of(swaps[0].item_text, "Cold") >= 0.99
+            extra = {"CurseMagnitudeMod": 1.9 if top else 2.0, "DamageDPS": 997.0 if top else 1e3}
+            return dataclasses.replace(result, stats={**result.stats, **extra})
+
+    engine = Curses()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    pf.run_sync(conn, plan.id, "cli", _env(engine))
+    cold = next(s for s in pf.list_suggestions(conn, plan.id, "best") if "Cold" in s.title)
+    assert cold.variant["loses"] == ["0.3% of your damage", "5.0% curse strength"]

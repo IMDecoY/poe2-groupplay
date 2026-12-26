@@ -24,6 +24,7 @@ W_HIT = 0.20
 W_DPS = 0.50
 W_TARGET = 0.05
 NOISE_FLOOR = 0.005  # a relative change under 0.5% counts as 0 (PoB rounding, config jitter)
+SIDE_LOSS_MIN = 0.0005  # smaller relative losses are float noise, not worth a line
 MIN_VALUE = 0.005  # "Best value" lists options with U >= this
 COST_FLOOR_DIV = 0.02  # value per div divides by max(cost, this)
 RESALE = 0.6  # share of a temporary item's price assumed recoverable (R5, assumed)
@@ -179,6 +180,33 @@ def damage_lost(base: Measure, new: Measure) -> bool:
     return base.dps is not None and new.dps is None
 
 
+def side_losses(
+    base: Measure,
+    new: Measure,
+    base_stats: Mapping[str, float | None],
+    new_stats: Mapping[str, float | None],
+    *,
+    carry: bool,
+) -> list[str]:
+    """Losses the value does not show, as text for the "loses" list: damage below the noise
+    floor (it counts as 0 there) and weaker or smaller curses."""
+
+    def loss(before: float | None, after: float | None) -> float:
+        if before is None or after is None or before <= 0:
+            return 0.0
+        return max(0.0, 1.0 - after / before)
+
+    out: list[str] = []
+    damage = loss(base.dps, new.dps)
+    if SIDE_LOSS_MIN <= damage < NOISE_FLOOR:
+        out.append(f"{damage:.1%} of {"the carry's" if carry else 'your'} damage")
+    for key, label in (("CurseMagnitudeMod", "curse strength"), ("CurseAreaMod", "curse area")):
+        lost = loss(_finite(base_stats.get(key)), _finite(new_stats.get(key)))
+        if lost >= SIDE_LOSS_MIN:
+            out.append(f"{lost:.1%} {label}")
+    return out
+
+
 def _target_met(target: Mapping[str, Any], have: float) -> bool:
     if target["op"] == ">=":
         return have >= target["value"] - 1e-9
@@ -194,8 +222,9 @@ def breaks(
 
     An attribute or spirit requirement that passes at base fails; a resistance cap met at
     base is no longer met (a res with a target is judged by its target instead); a met target
-    is lost; the Presence radius shrinks (auras, Blasphemy curses and "in your Presence" effects
-    reach less far, which no damage or EHP number shows).
+    is lost; the Presence radius shrinks ("in your Presence" effects reach less far, which no
+    damage or EHP number shows). Curses, also through Blasphemy, scale with area of effect
+    instead: see ``side_losses``.
     """
     found: list[str] = []
     base_ehp, new_ehp = _finite(base.get("TotalEHP")), _finite(new.get("TotalEHP"))

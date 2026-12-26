@@ -1167,6 +1167,10 @@ class Runner:
             return None
         breakdown = pv.value(base, new_measure, base_stats, result.stats, ctx.targets_norm)
         gaps = pv.gap_changes(base_stats, result.stats, ctx.targets_norm)
+        if cfg == ctx.config.overrides:  # not for a re-scoring under a flipped option
+            variant.side_losses = pv.side_losses(
+                base, new_measure, base_stats, result.stats, carry=ctx.carry_xml is not None
+            )
         return Option(variant, dict(result.stats), breakdown, cost, gaps), result
 
     def attach_needs(self, option: Option) -> None:

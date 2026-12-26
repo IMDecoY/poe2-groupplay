@@ -1176,3 +1176,16 @@ def test_config_inputs_are_written_as_inputs() -> None:
     twice = xmlswap.prepare(out, config_overrides={"companionInPresence": True})[0]
     assert twice.count('name="companionInPresence"') == 1
     assert xmlswap.config_inputs(twice)["companionInPresence"] is True
+
+
+def test_curse_strength_and_area_are_reported(engine: PobEngine, baseline: EvalResult) -> None:
+    """Blasphemy curses follow curse magnitude and area of effect, never the Presence radius."""
+    strength, area = baseline.stats["CurseMagnitudeMod"], baseline.stats["CurseAreaMod"]
+    assert strength and area
+    stronger = engine.evaluate(XML, custom_mods=["20% increased Curse Magnitudes"]).stats
+    assert stronger["CurseMagnitudeMod"] > strength and stronger["CurseAreaMod"] == area
+    wider = engine.evaluate(XML, custom_mods=["20% increased Area of Effect"]).stats
+    assert wider["CurseAreaMod"] > area and wider["CurseMagnitudeMod"] == strength
+    presence = engine.evaluate(XML, custom_mods=["50% increased Presence Area of Effect"]).stats
+    assert presence["PresenceRadius"] > baseline.stats["PresenceRadius"]
+    assert presence["CurseAreaMod"] == area
