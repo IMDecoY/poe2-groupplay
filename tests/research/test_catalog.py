@@ -10,6 +10,7 @@ import pytest
 from poe2gp.cli import main
 from poe2gp.config import Settings
 from poe2gp.research.catalog import (
+    _CATEGORY_OF,
     BASE_CLASSES,
     BUNDLED_PATH,
     Catalog,
@@ -386,3 +387,63 @@ def test_cli_catalog_refresh_refuses_when_one_base_page_failed(
     assert "Body_Armours" in capsys.readouterr().out and not out.exists()
     assert main([*args, "--force"], settings=cfg, client_factory=lambda _c: _client(pages)) == 0
     assert out.exists()
+
+
+DNT_HTML = BASE_HTML.replace(">Heavy Belt<", ">[DNT-UNUSED] Heavy Belt<")
+EMPTY_PAGE = '<div class="col"><div class="d-flex border-top rounded">nothing here</div></div>'
+
+
+def test_shield_pages_carry_the_shields_category() -> None:
+    """poe2db split "Shields" into three pages (its "Shields" page lists no base items);
+    every other consumer keys off the category "Shields"."""
+    assert {"Tower_Shields", "Crest_Shields", "Targes"} <= set(BASE_CLASSES)
+    assert "Shields" not in BASE_CLASSES
+    assert _CATEGORY_OF == {
+        "Tower_Shields": "Shields",
+        "Crest_Shields": "Shields",
+        "Targes": "Shields",
+    }
+    for name in ("Tower_Shields", "Crest_Shields", "Targes"):
+        assert _CATEGORY_OF.get(name, name.replace("_", " ")) == "Shields"
+    assert _CATEGORY_OF.get("Body_Armours", "Body_Armours".replace("_", " ")) == "Body Armours"
+    pages = {name: BASE_HTML for name in BASE_CLASSES}
+    pages.update({"Unique_item": UNIQUE_HTML, "Tablet": TABLET_HTML, "List_of_maps": MAP_HTML})
+    data = fetch_catalog(_client(pages), sleep=lambda _s: None)
+    # every page keeps its own category; the three shield pages report "Shields" (the base
+    # dedupe in fetch_catalog then keeps only the first of the three, so assert per page).
+    cats = {e["category"] for e in data["base"]}
+    assert cats == {"Claws"}  # the shield bases are the same BASE_HTML, deduped into "Claws"
+    assert fetch_catalog(_client(pages), sleep=lambda _s: None)["base"][0]["category"] == "Claws"
+    shield_pages = {"Tower_Shields", "Crest_Shields", "Targes"}
+    assert not cats & shield_pages
+    # parse the shield pages alone: three distinct cards, all categorised "Shields"
+    shield_html = (
+        BASE_HTML
+        + BASE_HTML.replace("Heavy Belt", "Tower Shield")
+        + BASE_HTML.replace("Heavy Belt", "Herald Shield")
+    )
+    assert [(e.name, e.category) for e in parse_bases(shield_html, "Shields")] == [
+        ("Heavy Belt", "Shields"),
+        ("Odd Belt", "Shields"),
+        ("Tower Shield", "Shields"),
+        ("Herald Shield", "Shields"),
+    ]
+
+
+def test_base_page_without_cards_counts_as_failed() -> None:
+    """146 shields vanished silently when "Shields" answered 200 with no base cards: an
+    empty page must land in ``failed`` like a non-200 one."""
+    failed: list[str] = []
+    pages = {**ALL_PAGES, "Targes": EMPTY_PAGE}
+    data = fetch_catalog(_client(pages), sleep=lambda _s: None, failed=failed)
+    assert failed == ["https://poe2db.tw/us/Targes"]
+    assert not any(e["category"] == "Shields" and e["name"] == "Targe" for e in data["base"])
+    assert {"Heavy Belt", "Odd Belt"} == {e["name"] for e in data["base"]}  # other pages parsed
+
+
+def test_developer_placeholder_cards_are_skipped() -> None:
+    assert [e.name for e in parse_bases(DNT_HTML, "Belts")] == ["Odd Belt"]
+    failed: list[str] = []
+    pages = {**ALL_PAGES, "Targes": DNT_HTML.replace("Odd Belt", "[DNT-UNUSED] Odd Belt")}
+    data = fetch_catalog(_client(pages), sleep=lambda _s: None, failed=failed)
+    assert not any(n.startswith("[DNT") for n in (e["name"] for e in data["base"]))

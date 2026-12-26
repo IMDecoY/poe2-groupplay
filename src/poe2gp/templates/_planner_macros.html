@@ -1,4 +1,5 @@
 {#- Shared pieces of the planner pages: SVG stat bars, check lists, hidden fields. -#}
+{% from "_item_visual.html" import icon, item_figure %}
 
 {#- One stat bar: label + number + note on top, an SVG track (zones, fill, over-cap, markers), legend. -#}
 {% macro bar(b) -%}
@@ -32,12 +33,52 @@
 {% macro csrf(token) -%}<input type="hidden" name="csrf_token" value="{{ token }}">{%- endmacro %}
 
 {#- "needs: <condition> (<source>)" with both values, and "loses: ...". Shown when the stored variant has them. -#}
-{% macro needs_block(needs, loses) -%}
-{% if needs or loses %}
+{% macro needs_block(needs, loses, worse=[]) -%}
+{% if needs or loses or worse %}
 <ul class="pl-needs" aria-label="Conditions">
   {% for n in needs %}<li class="pl-need{% if n.confirmed %} pl-need-ok{% endif %}"><span class="pl-badge pl-badge-warn"><span aria-hidden="true">&#9888;</span> {{ n.line }}</span>
     <span class="pl-need-vals">with it <strong>{{ n.on }}</strong> &middot; without it <strong>{{ n.off }}</strong>{% if n.confirmed %} &middot; <span class="pl-need-yes"><span aria-hidden="true">&#10003;</span> you confirmed it</span>{% else %} <span class="muted">(ranked by the value without it until you confirm it)</span>{% endif %}</span></li>{% endfor %}
   {% for l in loses %}<li class="pl-lose"><span class="pl-badge pl-badge-warn"><span aria-hidden="true">&minus;</span> loses: {{ l }}</span></li>{% endfor %}
+  {% for w in worse %}<li class="pl-lose"><span class="pl-badge pl-badge-warn"><span aria-hidden="true">&#9888;</span> {{ w }}</span></li>{% endfor %}
 </ul>
 {% endif %}
+{%- endmacro %}
+
+{#- One stat before -> after (a metric from planner_advisor_view.metric). The change shows an
+    arrow and a word for screen readers as well as the colour. -#}
+{% macro stat_line(label, m, big=false) -%}
+<li class="pl-rt-stat{% if big %} pl-rt-stat-big{% endif %}">
+  <span class="pl-rt-stat-label">{{ label }}</span>
+  <span class="pl-rt-stat-nums">{{ m.before }} <span aria-hidden="true">&rarr;</span><span class="visually-hidden">to</span> {{ m.after }}</span>
+  {% if m.diff %}<span class="pl-chg pl-d-{{ m.cls }}">{% if m.arrow %}<span aria-hidden="true">{{ m.arrow }}</span> {% endif %}{{ m.diff }}{% if big and m.pct %} ({{ m.pct }}){% endif %}<span class="visually-hidden"> ({{ m.word }})</span></span>{% endif %}
+</li>
+{%- endmacro %}
+
+{#- One progress line to the goal: today and after as text and as a bar (full over 100 %). -#}
+{% macro goal_line(line) -%}
+<li class="pl-goal-line">
+  <span class="pl-goal-name">{{ line.label }}{% if line.end.over %} <span class="muted">&ndash; goal passed after the route</span>{% endif %}</span>
+  <span class="pl-goal-row"><span class="pl-goal-when">Today</span>
+    <progress class="pl-goal-bar" max="100" value="{{ line.now.bar }}" aria-label="{{ line.label }} today, {{ line.now.text }} of your goal"></progress>
+    <span class="pl-goal-pct">{{ line.now.text }}</span></span>
+  <span class="pl-goal-row"><span class="pl-goal-when">After the route</span>
+    <progress class="pl-goal-bar pl-goal-bar-end" max="100" value="{{ line.end.bar }}" aria-label="{{ line.label }} after the route, {{ line.end.text }} of your goal"></progress>
+    <span class="pl-goal-pct">{{ line.end.text }}</span></span>
+</li>
+{%- endmacro %}
+
+{#- One part of a combination or route step: small picture, title, slot, what it does, price.
+    ``full``: the item card behind a closed box (route steps). -#}
+{% macro part_line(p, uid, full=false) -%}
+<li class="pl-part pl-part-{{ p.kind }}">
+  <span class="pl-part-main">
+    {% for c in p.cards %}{{ icon(c, "pl-icon pl-icon-part") }}{% endfor %}
+    <span class="pl-part-title">{{ p.title }}</span>
+    {% if p.slot %}<span class="pl-slot-tag">{{ p.slot }}</span>{% endif %}
+    <span class="pl-part-price"><strong class="pl-price">{{ p.cost.text }}</strong>{% if p.cost.kind %} <span class="pl-pill pl-pill-kind">{{ p.cost.kind }}</span>{% endif %}</span>
+  </span>
+  {% if p.text and p.kind != "attribute" %}<span class="pl-part-text muted">{{ p.text }}</span>{% endif %}
+  {% if p.cost.note %}<span class="pl-part-text muted">{{ p.cost.note }}</span>{% endif %}
+  {% if full and p.cards %}<details class="pl-part-card"><summary>Show the item</summary>{% for c in p.cards %}{{ item_figure(c, uid ~ "-" ~ loop.index) }}{% endfor %}</details>{% endif %}
+</li>
 {%- endmacro %}

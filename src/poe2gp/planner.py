@@ -24,6 +24,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from . import db, kb, planner_checks
+from .planner_options import Change, merge
 from .pob_engine.codec import code_to_xml, xml_to_code
 from .pob_engine.types import (
     MAX_CODE_CHARS,
@@ -39,6 +40,14 @@ from .pob_engine.types import (
     EvalResult,
     Swap,
 )
+from .pob_engine.xmledit import (
+    MAX_ATTR_NODES,
+    MAX_GEM_EDITS,
+    BuildEdits,
+    allocated_nodes,
+    apply_edits,
+)
+from .pob_engine.xmlswap import validate_tree
 
 log = logging.getLogger(__name__)
 
@@ -157,6 +166,10 @@ class Step:
     stale: bool = False
     stale_reason: str | None = None  # why the last recalculation left it stale
     cost_div: float | None = None  # owner-set price in divines; None = unknown
+    # gem/attribute/tree edits ({gems, attributes, tree}, every key optional); None = none
+    edits: dict[str, Any] | None = None
+    # the worn item's runes move to this step's item (as in the market option it came from)
+    keep_runes: bool = False
 
 
 @dataclass
@@ -300,6 +313,8 @@ def _step(row: sqlite3.Row, plan: Plan) -> Step:
         stale=_is_stale(row["base_snapshot_id"], plan),
         stale_reason=row["stale_reason"] if _is_stale(row["base_snapshot_id"], plan) else None,
         cost_div=None if row["cost_div"] is None else float(row["cost_div"]),
+        edits=json.loads(row["edits_json"]) if row["edits_json"] else None,
+        keep_runes=bool(row["keep_runes"]),
     )
 
 
@@ -443,6 +458,16 @@ def update_plan(
             )
         _touch(conn, plan_id)
     log.info("planner plan %s updated by user %s", plan_id, user.id)
+    return get_plan(conn, plan_id)
+
+
+def clear_goal(conn: sqlite3.Connection, plan_id: int, user: _User) -> Plan:
+    """Detach the goal build; its snapshot stays stored with role 'goal'."""
+    _require_owner(conn, plan_id, user)
+    with db.transaction(conn):
+        conn.execute("UPDATE planner_plans SET goal_snapshot_id = NULL WHERE id = ?", (plan_id,))
+        _touch(conn, plan_id)
+    log.info("planner plan %s goal cleared by user %s", plan_id, user.id)
     return get_plan(conn, plan_id)
 
 
@@ -1074,6 +1099,12 @@ def _validate_step(raw: dict[str, Any], index: int | None) -> dict[str, Any]:
     position = raw.get("position", (index or 0) + 1)
     if isinstance(position, bool) or not isinstance(position, int) or position < 0:
         raise ValueError(f"{where}.position must be an integer >= 0")
+    edits = _validate_edits(raw.get("edits"), f"{where}.edits")
+    keep_runes = raw.get("keep_runes", False)
+    if keep_runes is None:
+        keep_runes = False
+    if not isinstance(keep_runes, bool):
+        raise ValueError(f"{where}.keep_runes must be true or false")
     return {
         "title": title.strip(),
         "kind": kind,
@@ -1086,13 +1117,51 @@ def _validate_step(raw: dict[str, Any], index: int | None) -> dict[str, Any]:
         "cost_div": cost_div,
         "status": status,
         "position": position,
+        "edits": edits,
+        "keep_runes": keep_runes,
     }
+
+
+MAX_EDITS_JSON = 20_000
+
+
+def _validate_edits(raw: Any, name: str) -> dict[str, Any] | None:
+    """Step edits (gems/attributes/tree) -> the canonical stored dict, or None.
+
+    The gem XML is checked here but stored as given (``apply_edits`` rebuilds it when it is
+    used); node ids are sorted and deduplicated. An empty result becomes None: the step then
+    behaves like a step without edits. Error text is our own (no raw paths).
+    """
+    if raw is None:
+        return None
+    if not isinstance(raw, dict):
+        raise ValueError(f"{name} must be an object or null")
+    unknown = set(raw) - {"gems", "attributes", "tree"}
+    if unknown:
+        raise ValueError(f"{name}: unknown key {sorted(unknown)[0]!r}")
+    edits_raw = {key: raw[key] for key in ("gems", "attributes") if key in raw}
+    try:
+        edits = BuildEdits.from_json(edits_raw)
+        tree = validate_tree(raw.get("tree"))
+    except EngineInputError as exc:
+        text = _safe_input_reason(exc).removeprefix("PoB rejected the input: ")
+        raise ValueError(f"{name}: {text}") from exc
+    out: dict[str, Any] = {}
+    if edits:
+        out.update(edits.as_json())
+    if tree is not None:
+        out["tree"] = tree
+    if not out:
+        return None
+    if len(_dumps(out)) > MAX_EDITS_JSON:
+        raise ValueError(f"{name} must be at most {MAX_EDITS_JSON} characters")
+    return out
 
 
 _INSERT_STEP = """INSERT INTO planner_steps
        (plan_id, position, title, kind, slot, detail, item_text,
-        custom_mods, trade_url, est_cost, cost_div, status, updated_at)
-   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
+        custom_mods, trade_url, est_cost, cost_div, status, updated_at, edits_json, keep_runes)
+   VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"""
 
 
 def _insert_step(conn: sqlite3.Connection, plan_id: int, v: dict[str, Any], position: int) -> int:
@@ -1112,6 +1181,8 @@ def _insert_step(conn: sqlite3.Connection, plan_id: int, v: dict[str, Any], posi
             v["cost_div"],
             v["status"],
             kb.now_iso(),
+            _dumps(v["edits"]) if v["edits"] is not None else None,
+            int(v["keep_runes"]),
         ),
     )
     return int(cur.lastrowid or 0)
@@ -1149,7 +1220,7 @@ def validate_steps(raw: Any) -> list[dict[str, Any]]:
 
     Same checks and messages as ``set_steps`` (``steps[i].<field>``), including the
     ``MAX_STEPS`` limit. Returns the normalized step dicts (title, kind, slot, detail,
-    item_text, custom_mods list, trade_url, est_cost, status, position); raises
+    item_text, custom_mods list, trade_url, est_cost, status, position, edits); raises
     ``ValueError``.
     """
     if not isinstance(raw, Sequence) or isinstance(raw, (str, bytes)):
@@ -1158,6 +1229,26 @@ def validate_steps(raw: Any) -> list[dict[str, Any]]:
     if len(validated) > MAX_STEPS:
         raise _too_many_steps()
     return validated
+
+
+def _write_steps(
+    conn: sqlite3.Connection, plan_id: int, validated: list[dict[str, Any]], *, replace: bool
+) -> list[int]:
+    """Insert validated steps after the current last one (the caller owns the transaction).
+
+    WHY one helper: ``set_steps`` and ``add_steps`` must apply the same limit and ordering
+    rules; the ``MAX_STEPS`` error rolls the caller's transaction back, so nothing is kept.
+    Returns the new step ids in list order.
+    """
+    if replace:
+        conn.execute("DELETE FROM planner_steps WHERE plan_id = ?", (plan_id,))
+    count, top = _step_count_and_max(conn, plan_id)
+    if count + len(validated) > MAX_STEPS:
+        raise _too_many_steps()
+    ids = [_insert_step(conn, plan_id, v, top + v["position"]) for v in validated]
+    _renumber(conn, plan_id)
+    _touch(conn, plan_id)
+    return ids
 
 
 def set_steps(
@@ -1178,15 +1269,7 @@ def set_steps(
     _require_owner(conn, plan_id, user)
     validated = validate_steps(steps)
     with db.transaction(conn):
-        if replace:
-            conn.execute("DELETE FROM planner_steps WHERE plan_id = ?", (plan_id,))
-        count, top = _step_count_and_max(conn, plan_id)
-        if count + len(validated) > MAX_STEPS:
-            raise _too_many_steps()  # nothing was written for this call yet (rolled back)
-        for v in validated:
-            _insert_step(conn, plan_id, v, top + v["position"])
-        _renumber(conn, plan_id)
-        _touch(conn, plan_id)
+        _write_steps(conn, plan_id, validated, replace=replace)
     log.info(
         "planner plan %s: %d steps set (replace=%s) by user %s",
         plan_id,
@@ -1195,6 +1278,61 @@ def set_steps(
         user.id,
     )
     return _recalc_quiet(conn, engine, plan_id)
+
+
+def add_steps(
+    conn: sqlite3.Connection,
+    plan_id: int,
+    user: _User,
+    steps: list[dict[str, Any]],
+    before: Sequence[int | None] | None = None,
+) -> list[Step]:
+    """Append several steps in order, all or nothing, without numbers (no engine).
+
+    WHY: one option can be several steps (a combination's parts); if the 3rd failed after
+    two were stored, the plan would hold half an option. Every step is validated first and
+    the inserts share one transaction, so a bad value or the ``MAX_STEPS`` limit leaves the
+    plan untouched. Like ``add_step(recalc=False)`` the steps are marked "not calculated yet".
+
+    ``before``: per step the id of the plan step it goes right before (None: the end), so
+    steps can fill several holes at once (same transaction, dense renumbering). Every old step
+    after the first new one is marked stale, like after a move, because its numbers depend on
+    what comes before. Unknown id: ``LookupError``, nothing is written.
+    """
+    _require_owner(conn, plan_id, user)
+    validated = validate_steps(steps)
+    if before is not None and len(before) != len(validated):
+        raise ValueError("one place per step is needed")
+    with db.transaction(conn):
+        later: list[int] = []
+        if before is None or not any(before):
+            ids = _write_steps(conn, plan_id, validated, replace=False)
+        else:
+            for anchor in {b for b in before if b is not None}:
+                _get_step_row(conn, plan_id, anchor)
+            old = _renumber(conn, plan_id)
+            if len(old) + len(validated) > MAX_STEPS:
+                raise _too_many_steps()
+            ids = [
+                _insert_step(conn, plan_id, v, len(old) + n)
+                for n, v in enumerate(validated, start=1)
+            ]
+            order = list(old)
+            for new_id, anchor in zip(ids, before, strict=True):
+                order.insert(len(order) if anchor is None else order.index(anchor), new_id)
+            conn.executemany(
+                "UPDATE planner_steps SET position = ? WHERE id = ? AND plan_id = ?",
+                [(n, step_id, plan_id) for n, step_id in enumerate(order, start=1)],
+            )
+            first = min(order.index(new_id) for new_id in ids)
+            later = [step_id for step_id in order[first:] if step_id not in ids]
+            _touch(conn, plan_id)
+        _mark_stale_rows(conn, plan_id, STEP_NOT_CALCULATED, ids)
+        if later:
+            _mark_stale_rows(conn, plan_id, REASON_STEPS_BEFORE, later)
+    log.info("planner plan %s: %d steps added by user %s", plan_id, len(ids), user.id)
+    by_id = {s.id: s for s in get_steps(conn, plan_id)}
+    return [by_id[i] for i in ids]
 
 
 def _mark_stale_rows(
@@ -1237,7 +1375,10 @@ REASON_BUSY = "PoB engine busy, try again"
 REASON_FAILED = "PoB could not calculate this step"
 REASON_TOO_MANY_SWAPS = f"too many item swaps for one calculation (max {MAX_SWAPS})"
 REASON_TOO_MANY_MODS = f"too many extra modifier lines (max {MAX_CUSTOM_MODS})"
+REASON_TOO_MANY_GEMS = f"too many gem changes for one calculation (max {MAX_GEM_EDITS})"
+REASON_TOO_MANY_ATTRS = f"too many attribute nodes for one calculation (max {MAX_ATTR_NODES})"
 REASON_BUILD_CHANGED = "the current build changed during recalculation"
+REASON_STEPS_BEFORE = "steps were added before this one: recalculate"
 
 _PATH_LIKE = re.compile(r"\S*[/\\]\S*")
 
@@ -1261,21 +1402,75 @@ def _engine_reason(exc: BaseException) -> str:
 
 def _fingerprint(steps: Sequence[Step]) -> list[tuple[Any, ...]]:
     """What a recalculation's numbers depend on: the step set and its inputs."""
-    return [(s.id, s.position, s.status, s.slot, s.item_text, tuple(s.custom_mods)) for s in steps]
+    # edits are part of the input: a recalculation of a step set whose edits changed
+    # meanwhile must not overwrite the newer numbers (sort_keys: dict order is not content)
+    return [
+        (
+            s.id,
+            s.position,
+            s.status,
+            s.slot,
+            s.item_text,
+            tuple(s.custom_mods),
+            s.keep_runes,
+            json.dumps(s.edits, sort_keys=True) if s.edits else None,
+        )
+        for s in steps
+    ]
+
+
+def _step_change(step: Step, xml: str, so_far: Change | None = None) -> Change:
+    """What one open step does to the build (an item swap only with item text + slot).
+
+    A bought step may already be in the build the player re-imported: nodes it drops and that
+    are gone are left out (PoB refuses to drop them again); its other edits are no-ops then.
+
+    ``so_far`` holds the open steps before it. WHY: ``merge`` cancels a taken and a dropped
+    node, which is only right when the build did not have the node: so a node the build has
+    already is not taken again, and a drop stays when an earlier step takes the node.
+    """
+    swaps = ()
+    if step.item_text and step.slot:
+        swaps = (Swap(slot=step.slot, item_text=step.item_text, keep_runes=step.keep_runes),)
+    tree: dict[str, list[int]] | None = None
+    edits = BuildEdits()
+    if step.edits:
+        edits = BuildEdits.from_json({k: v for k, v in step.edits.items() if k != "tree"})
+        tree = validate_tree(step.edits.get("tree"))
+        if tree is not None:
+            have = allocated_nodes(xml)
+            before = (so_far.tree if so_far is not None else None) or {}
+            taken, dropped = set(before.get("alloc", ())), set(before.get("dealloc", ()))
+            alloc = [n for n in tree["alloc"] if n not in have or n in dropped]
+            dealloc = tree["dealloc"]
+            if step.status == "bought":
+                dealloc = [n for n in dealloc if n in have or n in taken]
+            tree = {"alloc": alloc, "dealloc": dealloc}
+    return Change(swaps=swaps, custom_mods=tuple(step.custom_mods), edits=edits, tree=tree)
 
 
 def _recalc(conn: sqlite3.Connection, engine: Engine, plan_id: int) -> None:
-    """Cumulative expectation: step n = evaluate(current, swaps+mods of open steps 1..n).
+    """Cumulative expectation: step n = evaluate(current, all edits of open steps 1..n).
+
+    Inputs of a step: item text + slot (an item swap), custom mods, gem edits, attribute
+    edits and a tree edit. The open steps are folded with ``planner_options.merge``
+    (same rules as combinations and the route); the folded ``Change`` is evaluated on
+    the snapshot XML with every edit so far spliced in.
 
     - Per slot, a later step replaces an earlier one (interim item -> final item).
-    - A step that adds nothing (no item+slot, no custom mods, or done/skipped) reuses the
-      previous step's stats without an engine call; the first one reuses the snapshot's.
+    - A step that adds nothing (no item+slot, no custom mods, no edits, or done/skipped)
+      reuses the previous step's stats without an engine call; the first one reuses the
+      snapshot's.
     - All engine calls run BEFORE the write transaction (no DB write lock while PoB runs);
       then the results are written at once, unless the current snapshot changed meanwhile.
     - Engine trouble marks every step stale (expected unchanged). Exceeding the swap or
       custom-mod limit marks the remaining steps stale with the reason; no truncation.
-    - Before writing, the step set (id, position, status, slot, item, mods) is re-read; if
-      it differs from what the numbers came from, nothing is written (a newer recalc wins).
+    - An edit that no longer applies (``apply_edits`` or the engine rejects it) breaks like
+      the swap limit does: that step and all later ones go stale with the reason, the
+      earlier ones keep their new numbers (the build simply moved on from them).
+    - Before writing, the step set (id, position, status, slot, item, mods, edits) is
+      re-read; if it differs from what the numbers came from, nothing is written (a newer
+      recalc wins).
     Raises ``NoCurrentSnapshot`` (a ``KeyError``) only when the plan has no current snapshot.
     """
     plan = get_plan(conn, plan_id)
@@ -1287,32 +1482,45 @@ def _recalc(conn: sqlite3.Connection, engine: Engine, plan_id: int) -> None:
         raise NoCurrentSnapshot(f"plan {plan_id} has no current snapshot")
     fingerprint = _fingerprint(steps)
     xml = before.xml
-    swaps: dict[str, Swap] = {}
-    mods: list[str] = []
+    change = Change()
     stats: dict[str, float | None] = before.stats
     computed: list[tuple[int, dict[str, float | None]]] = []
     over_limit_from: int | None = None
     reason = ""
     try:
         for i, step in enumerate(steps):
-            effect = False
-            if step.status in OPEN_STEP_STATUSES:
-                if step.item_text and step.slot:
-                    swaps[step.slot] = Swap(slot=step.slot, item_text=step.item_text)
-                    effect = True
-                if step.custom_mods:
-                    mods.extend(step.custom_mods)
-                    effect = True
-            if len(swaps) > MAX_SWAPS:
-                reason = REASON_TOO_MANY_SWAPS
+            try:
+                step_change = Change()
+                if step.status in OPEN_STEP_STATUSES:
+                    step_change = _step_change(step, xml, change)
+                if step_change:
+                    change = merge(change, step_change)
+                if len(change.swaps) > MAX_SWAPS:
+                    reason = REASON_TOO_MANY_SWAPS
+                elif len(change.custom_mods) > MAX_CUSTOM_MODS:
+                    reason = REASON_TOO_MANY_MODS
+                elif len(change.edits.gems) > MAX_GEM_EDITS:
+                    reason = REASON_TOO_MANY_GEMS
+                elif len(change.edits.attributes) > MAX_ATTR_NODES:
+                    reason = REASON_TOO_MANY_ATTRS
+                elif step_change:
+                    # always from the snapshot XML: the folded change holds every edit so far
+                    # tree= only with a tree edit: engines without that parameter still work
+                    extra = {"tree": change.tree} if change.tree is not None else {}
+                    stats = engine.evaluate(
+                        apply_edits(xml, change.edits),
+                        list(change.swaps),
+                        list(change.custom_mods),
+                        **extra,
+                    ).stats
+            except EngineInputError as exc:
+                if not step.edits:
+                    raise
+                log.info("planner plan %s: step %s no longer applies: %s", plan_id, step.id, exc)
+                reason = _safe_input_reason(exc)
+            if reason:
                 over_limit_from = i
                 break
-            if len(mods) > MAX_CUSTOM_MODS:
-                reason = REASON_TOO_MANY_MODS
-                over_limit_from = i
-                break
-            if effect:
-                stats = engine.evaluate(xml, list(swaps.values()), list(mods)).stats
             computed.append((step.id, stats))
     except (EngineError, EngineInputError) as exc:
         log.warning("planner plan %s: recalculation skipped (%s); steps stay stale", plan_id, exc)
@@ -1386,6 +1594,8 @@ _STEP_UPDATE_FIELDS = (
     "est_cost",
     "cost_div",
     "status",
+    "edits",
+    "keep_runes",
 )
 
 
@@ -1417,9 +1627,12 @@ def add_step(
 ) -> Step:
     """Append one validated step (same rules as ``set_steps``), then recalculate (quietly).
 
+    A step dict holds title, kind, slot, detail, item_text, custom_mods, trade_url,
+    est_cost, cost_div, status, position and ``edits`` (gem/attribute/tree edits, or null).
+
     ``recalc=False`` needs no engine: the step is stored as given (item text, custom mods,
-    ``tree`` detail, cost) and marked not calculated (stale, reason "not calculated yet"); a
-    later ``recalc_steps`` or any step change calculates it.
+    edits, ``tree`` detail, cost) and marked not calculated (stale, reason "not calculated
+    yet"); a later ``recalc_steps`` or any step change calculates it.
     """
     _require_owner(conn, plan_id, user)
     values = _validate_step(step, None)
@@ -1438,6 +1651,11 @@ def add_step(
     return _step_from_id(conn, plan_id, step_id)
 
 
+def _same_text(value: Any) -> str:
+    """For comparing only: a web form sends the text stripped and with its own line ends."""
+    return str(value or "").replace("\r\n", "\n").strip()
+
+
 def update_step(
     conn: sqlite3.Connection,
     engine: Engine,
@@ -1447,7 +1665,10 @@ def update_step(
     **fields: Any,
 ) -> Step:
     """Change fields of one step (title/kind/slot/detail/item_text/custom_mods/
-    trade_url/est_cost/status), revalidate, then recalculate (quietly)."""
+    trade_url/est_cost/status/edits), revalidate, then recalculate (quietly).
+
+    The stored fields are merged first, so changing e.g. the title keeps the step's edits;
+    ``edits=None`` (or an empty edit set) clears them."""
     _require_owner(conn, plan_id, user)
     row = _get_step_row(conn, plan_id, step_id)
     unknown = sorted(set(fields) - set(_STEP_UPDATE_FIELDS))
@@ -1464,14 +1685,23 @@ def update_step(
         "est_cost": row["est_cost"],
         "cost_div": row["cost_div"],
         "status": row["status"],
+        "edits": json.loads(row["edits_json"]) if row["edits_json"] else None,
+        "keep_runes": bool(row["keep_runes"]),
     }
+    if any(
+        key in fields and _same_text(fields[key]) != _same_text(row[key])
+        for key in ("item_text", "slot")
+    ):
+        # a pasted item has its own runes, and another slot has other ones, unless the caller says
+        merged["keep_runes"] = False
     merged.update(fields)
     values = _validate_step(merged, None)
     with db.transaction(conn):
         conn.execute(
             "UPDATE planner_steps SET title = ?, kind = ?, slot = ?, detail = ?, "
             "item_text = ?, custom_mods = ?, trade_url = ?, est_cost = ?, cost_div = ?, "
-            "status = ?, updated_at = ? WHERE id = ? AND plan_id = ?",
+            "status = ?, updated_at = ?, edits_json = ?, keep_runes = ? "
+            "WHERE id = ? AND plan_id = ?",
             (
                 values["title"],
                 values["kind"],
@@ -1484,6 +1714,8 @@ def update_step(
                 values["cost_div"],
                 values["status"],
                 kb.now_iso(),
+                _dumps(values["edits"]) if values["edits"] is not None else None,
+                int(values["keep_runes"]),
                 step_id,
                 plan_id,
             ),

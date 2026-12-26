@@ -156,7 +156,10 @@ NOT_CRAFTING = frozenset(
     }
 )
 
-_CRAFTING_RE = re.compile(r"^(?:(?:Lesser|Greater|Perfect) )?Essence of | Alloy$")
+# "Bloodbound Essence" is an essence by name only (no "Essence of " prefix, no tier).
+_CRAFTING_RE = re.compile(
+    r"^(?:(?:Lesser|Greater|Perfect) )?Essence of |^Bloodbound Essence$| Alloy$"
+)
 
 
 def _is_crafting(name: str) -> bool:
@@ -179,7 +182,7 @@ def _is_crafting(name: str) -> bool:
 
 # --------------------------------------------------------------------------- rules table
 # game_text strings are the base_items descriptions verbatim (markup kept), copied
-# from the bundled seed after the 1.0.0.5.3 refresh.
+# from the bundled seed after the 1.0.1.1.2 refresh.
 
 _T_EXALT = "Augments a [ItemRarity|Rare] item with a new random modifier"
 _T_CHAOS = (
@@ -393,7 +396,7 @@ _ESSENCE_RULES: tuple[Rule, ...] = (
         _T_ESSENCE_UP,
         ("magic",),
         data_pattern=r"^(?:(?:Lesser|Greater) )?Essence of (?!Hysteria|Delirium|Horror"
-        r"|Insanity|the Abyss|the Breach)",
+        r"|Insanity|the Abyss|the Breach|the Sanguar)",  # the Sanguar removes, it does not upgrade
     ),
     Rule(
         "Perfect or Corrupted Essence",
@@ -414,6 +417,28 @@ _ESSENCE_RULES: tuple[Rule, ...] = (
         "RePoE base_items description: adds a Fractured Crafted mod",
         "Removes a random modifier and augments a [ItemRarity|Rare] item with a"
         "\nnew guaranteed [Fracture|Fractured] [Crafted] modifier",
+        ("rare",),
+    ),
+    # Not in the Crystallisation omens' ``modifies``: whether the Sanguar/Bloodbound essences
+    # count as a "Corrupted Essence" is not confirmed.
+    Rule(
+        "Essence of the Sanguar",
+        "essence",
+        {"mode": "remove_add", "remove_side": None, "guaranteed": {}},
+        GAME,
+        "RePoE base_items description (1.0.1)",
+        "Removes a random modifier and augments a [ItemRarity|Rare] Caster Weapon with a"
+        "\nnew guaranteed modifier",
+        ("rare",),
+    ),
+    Rule(
+        "Bloodbound Essence",
+        "essence",
+        {"mode": "remove_add", "remove_side": None, "guaranteed": {}},
+        GAME,
+        "RePoE base_items description (1.0.1)",
+        "Removes a random modifier and augments a [ItemRarity|Rare] "
+        "[MartialWeapon|Martial Weapon] with a\nnew guaranteed modifier",
         ("rare",),
     ),
     Rule(

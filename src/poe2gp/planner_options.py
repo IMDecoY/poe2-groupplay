@@ -9,8 +9,9 @@ from typing import Any
 from .planner_costs import Cost
 from .planner_value import Breakdown
 from .pob_engine.types import Swap
+from .pob_engine.xmledit import BuildEdits
 
-LEVERS = ("rolls", "quality", "catalyst", "runes", "tree", "replace")
+LEVERS = ("rolls", "quality", "catalyst", "runes", "tree", "goal", "replace", "combo")
 
 
 @dataclass
@@ -26,6 +27,7 @@ class Variant:
     swaps: list[Swap] = field(default_factory=list)
     custom_mods: list[str] = field(default_factory=list)
     tree: dict[str, list[int]] | None = None
+    edits: BuildEdits | None = None
     # PoB's actual path nodes for a tree variant (set from the engine's tree_delta after scoring)
     tree_delta: dict[str, Any] | None = None
     meta: dict[str, Any] = field(default_factory=dict)
@@ -51,6 +53,9 @@ class Variant:
             "tree": self.tree,
             "meta": self.meta,
         }
+        # only with edits: stored rows of other variants must stay byte-identical
+        if self.edits is not None:
+            out["edits"] = self.edits.as_json()
         if self.tree_delta is not None:
             out["tree_delta"] = self.tree_delta
         if self.needs:
@@ -58,6 +63,94 @@ class Variant:
         if self.loses:
             out["loses"] = self.loses
         return out
+
+
+@dataclass(frozen=True)
+class Change:
+    """What a step or variant does to a build; steps, combinations and the route fold these.
+
+    WHY a separate type: ``Variant`` and ``Step`` are mutable rows of different owners, but
+    folding several changes into one evaluation needs a small immutable value with one set
+    of merge rules (``merge``); both turn into a ``Change`` (``variant_change`` / the step's
+    fields) so the rules live in exactly one place.
+    """
+
+    swaps: tuple[Swap, ...] = ()
+    custom_mods: tuple[str, ...] = ()
+    edits: BuildEdits = field(default_factory=BuildEdits)
+    tree: dict[str, list[int]] | None = None
+
+    def __bool__(self) -> bool:
+        """True when the change asks for an engine call (something to apply).
+
+        WHY ``tree`` is checked for content and not just for being set: the engine's
+        ``validate_tree`` drops an empty {"alloc": [], "dealloc": []}, so a change carrying
+        only that is the no-op the caller means.
+        """
+        tree = self.tree or {}
+        return bool(
+            self.swaps or self.custom_mods or self.edits or tree.get("alloc") or tree.get("dealloc")
+        )
+
+
+def merge(a: Change, b: Change) -> Change:
+    """Fold ``b`` (later) into ``a`` (earlier); the inputs are never mutated.
+
+    Fold from the left, one change at a time in step order: with a node that is taken, dropped
+    and taken again, merging two later changes first would give another tree.
+
+    Rules (spec §4.4, shared by the route, combinations and ``planner._recalc``):
+    swaps by slot — the later one wins but keeps the slot's first position (a slot replaced
+    twice still appears once, where it first appeared, which is what ``planner._recalc``'s
+    dict does today); custom mods appended (both sets are real, hypothetical lines); gem
+    edits appended in order (each applies after the previous ones); attributes by node —
+    the later one wins; tree alloc/dealloc as sets where a later opposite edit cancels the
+    earlier one (alloc 5 then dealloc 5 leaves node 5 untouched), sorted lists, ``None``
+    when nothing is left.
+    """
+    order: list[str] = []
+    by_slot: dict[str, Swap] = {}
+    for change in (a, b):
+        for swap in change.swaps:
+            if swap.slot not in by_slot:
+                order.append(swap.slot)
+            by_slot[swap.slot] = swap
+    swaps = tuple(by_slot[s] for s in order)
+    custom_mods = a.custom_mods + b.custom_mods
+    edits = BuildEdits(
+        gems=a.edits.gems + b.edits.gems, attributes={**a.edits.attributes, **b.edits.attributes}
+    )
+
+    def _ids(tree: dict[str, list[int]] | None, key: str) -> set[int]:
+        return set((tree or {}).get(key, ()))
+
+    a_add, a_drop = _ids(a.tree, "alloc"), _ids(a.tree, "dealloc")
+    b_add, b_drop = _ids(b.tree, "alloc"), _ids(b.tree, "dealloc")
+    alloc = (a_add - b_drop) | (b_add - a_drop)
+    dealloc = (a_drop - b_add) | (b_drop - a_add)
+    tree: dict[str, list[int]] | None = {"alloc": sorted(alloc), "dealloc": sorted(dealloc)}
+    if not alloc and not dealloc:
+        tree = None
+    return Change(swaps=swaps, custom_mods=custom_mods, edits=edits, tree=tree)
+
+
+def variant_change(v: Variant) -> Change:
+    """What a stored/advisor variant does to the build (its tree edits included)."""
+    return Change(
+        swaps=tuple(v.swaps),
+        custom_mods=tuple(v.custom_mods),
+        edits=v.edits if v.edits is not None else BuildEdits(),
+        tree=v.tree,
+    )
+
+
+@dataclass
+class Near:
+    """An option dropped only for reasons another change can repair. Its U assumes the carry's
+    damage is unchanged (no extra evaluation)."""
+
+    option: Option
+    reasons: list[str]
 
 
 @dataclass

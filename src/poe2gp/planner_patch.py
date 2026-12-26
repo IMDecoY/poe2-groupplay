@@ -22,6 +22,7 @@ from typing import Any, Protocol
 from . import planner_value as pv
 from .planner_options import Option
 from .pob_engine import xmlswap
+from .pob_engine.types import Swap
 
 PATCH_SHARE = 0.25  # a temporary option this big vs the replacing step is a patch
 PARTLY_FRACTION = 0.5  # an alternative closing this much of a gap helps "partly"
@@ -166,16 +167,62 @@ def _is_step_item(option: Option, step: StepLike) -> bool:
     return bool(name) and name == xmlswap.item_name(step.item_text).strip().lower()
 
 
+def _swap_is_step_item(swap: Swap, step: StepLike) -> bool:
+    """The swap puts the very item the step plans into the slot (compared by the item's name,
+    like ``_is_step_item`` does for a single)."""
+    if not step.item_text:
+        return False
+    name = xmlswap.item_name(swap.item_text).strip().lower()
+    return bool(name) and name == xmlswap.item_name(step.item_text).strip().lower()
+
+
+def _dearest(found: Sequence[StepLike]) -> StepLike:
+    """The dearest step (unknown prices last, then the earliest)."""
+    return min(
+        found,
+        key=lambda st: (
+            -(step_cost_div(st) if step_cost_div(st) is not None else -1.0),
+            st.position,
+            st.id,
+        ),
+    )
+
+
+def _replacing_any(opt: Option, steps: Sequence[StepLike]) -> tuple[StepLike | None, bool]:
+    """(the open step that decides, whether the option fulfils it). A single option is judged
+    by its own slot. A combination touches several slots: a swap that puts in a step's own
+    item fulfils that step; the other swaps are still checked, and the option is temporary
+    with the dearest step that replaces any of THEM. Without such a step it fulfils the
+    (dearest) step it matched."""
+    if opt.lever != "combo":
+        step = replacing_step(steps, opt.slot)
+        return step, step is not None and _is_step_item(opt, step)
+    swaps = list({sw.slot: sw for sw in opt.variant.swaps}.values())
+    # a combination without an item change (nodes only) is judged by its own slot like a single
+    if not swaps:
+        step = replacing_step(steps, opt.slot)
+        return step, step is not None and _is_step_item(opt, step)
+    rest: list[StepLike] = []
+    done: list[StepLike] = []
+    for swap in swaps:
+        step = replacing_step(steps, swap.slot)
+        if step is not None:
+            (done if _swap_is_step_item(swap, step) else rest).append(step)
+    if rest:
+        return _dearest(rest), False
+    return (_dearest(done), True) if done else (None, False)
+
+
 def apply_patch_check(options: Sequence[Option], steps: Sequence[StepLike]) -> None:
     """Flag temporary options (in place): ``temporary_step_id``, ``net_cost_div``,
     ``patch_warning``, ``patch_json`` and ``alternatives`` (cheaper non-temporary options that
     close the patch's gaps; ``alternatives_partly`` marks the ones that only help partly).
     An option naming the later step's own item is ``fulfils_step_id`` instead."""
     for opt in options:
-        step = replacing_step(steps, opt.slot)
+        step, fulfils = _replacing_any(opt, steps)
         if step is None:
             continue
-        if _is_step_item(opt, step):
+        if fulfils:
             opt.fulfils_step_id = step.id
             opt.patch_json = {
                 "fulfils_step_id": step.id,

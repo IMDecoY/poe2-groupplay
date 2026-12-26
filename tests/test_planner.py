@@ -11,6 +11,7 @@ import pytest
 
 from poe2gp import db, planner
 from poe2gp.auth import User
+from poe2gp.planner_options import Change
 from poe2gp.pob_engine.codec import xml_to_code
 from poe2gp.pob_engine.types import (
     MAX_CUSTOM_MODS,
@@ -20,6 +21,7 @@ from poe2gp.pob_engine.types import (
     EvalResult,
     Swap,
 )
+from poe2gp.pob_engine.xmledit import BuildEdits, apply_edits, attribute_nodes, skill_groups
 
 CODE = xml_to_code("<PathOfBuilding2><Character Name='Test'/></PathOfBuilding2>")
 
@@ -1038,7 +1040,7 @@ def test_m2_stale_reasons_never_leak_exception_text(conn: sqlite3.Connection) ->
         for i in range(MAX_SWAPS + 1)
     ]
     steps = planner.set_steps(conn, FakeEngine(), plan.id, _user(conn, "alice"), specs)
-    assert steps[-1].stale_reason == "too many item swaps for one calculation (max 8)"
+    assert steps[-1].stale_reason == f"too many item swaps for one calculation (max {MAX_SWAPS})"
 
 
 def test_m3_current_changed_during_mark_bought(conn: sqlite3.Connection) -> None:
@@ -1194,3 +1196,542 @@ def test_keep_candidate_from_stored_mods_and_snapshot_guard(conn: sqlite3.Connec
             base_snapshot_id=(snapshot_id or 0) + 99,
         )
     assert len(planner.list_candidates(conn, plan.id)) == 1
+
+
+def test_clear_goal(conn: sqlite3.Connection) -> None:
+    engine = FakeEngine()
+    plan = _plan(conn, engine)
+    alice = _user(conn, "alice")
+    g = planner.import_snapshot(conn, engine, plan.id, alice, code=CODE, role="goal")
+    planner.update_plan(conn, plan.id, alice, goal_text="Kill Uul-Netol")
+    plan = planner.get_plan(conn, plan.id)
+    assert plan.goal_snapshot_id == g.id
+
+    plan = planner.clear_goal(conn, plan.id, alice)
+    assert plan.goal_snapshot_id is None
+    assert plan.goal_text == "Kill Uul-Netol"  # the goal text stays
+    assert planner.get_snapshot(conn, g.id).role == "goal"  # snapshot stays stored
+
+    with pytest.raises(PermissionError):  # non-owner refused, like update_plan
+        planner.clear_goal(conn, plan.id, _user(conn, "bob"))
+
+
+# --------------------------------------------------------------------------- step edits (B2)
+
+PLAN_XML = (Path(__file__).parent / "fixtures" / "pob" / "planner_build.xml").read_text()
+GEM_XML = (
+    '<Gem nameSpec="Time Snap" gemId="Metadata/Items/Gem/SkillGemAscendancyTimeSnap"'
+    ' level="21" quality="20"/>'
+)
+GEM_EDIT = {
+    "gems": [
+        {
+            "group": 0,
+            "anchor": "Time Snap",
+            "replace": "Time Snap",
+            "gem_xml": GEM_XML,
+        }
+    ]
+}
+ATTR_EDIT = {"attributes": {"3025": "dex"}}
+NEW_NODE = 51053  # not in planner_build.xml: taking a node the build has is no change
+TREE_EDIT = {"tree": {"alloc": [NEW_NODE], "dealloc": []}}
+
+
+class RecordingEngine(FakeEngine):
+    """FakeEngine that records the XML and the tree kwarg of every call.
+
+    ``reject_from_call`` (1-based) makes every call from that index on fail: used to test
+    that an edit which no longer applies leaves the earlier steps' numbers alone.
+    """
+
+    reject_from_call: int = 99
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.xmls: list[str] = []
+        self.trees: list[dict | None] = []
+        self.calls_seen = 0
+
+    def evaluate(
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+    ) -> EvalResult:
+        self.xmls.append(pob_xml)
+        self.trees.append(tree)
+        self.calls_seen += 1
+        if self.calls_seen >= self.reject_from_call:
+            raise EngineInputError("attribute node 3025 is not allocated in the active spec")
+        return super().evaluate(pob_xml, swaps, custom_mods)
+
+
+def _edit_plan(
+    conn: sqlite3.Connection, engine: FakeEngine
+) -> tuple[planner.Plan, User, list[planner.Step]]:
+    plan = planner.create_plan(conn, league_id=_league(conn), user=_user(conn, "alice"), title="E")
+    planner.import_snapshot(
+        conn, engine, plan.id, _user(conn, "alice"), xml=PLAN_XML, role="current"
+    )
+    return plan, _user(conn, "alice"), planner.get_steps(conn, plan.id)
+
+
+def test_step_gem_edit_reaches_engine(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [{"title": "G", "kind": "gem", "edits": GEM_EDIT}]
+    )
+    assert not steps[0].stale and steps[0].expected is not None
+    assert steps[0].edits == {"gems": GEM_EDIT["gems"], "attributes": {}}
+    xml = engine.xmls[-1]
+    assert 'level="21"' in xml  # the gem edit was spliced into the evaluated XML
+    assert engine.trees[-1] is None
+
+
+def test_step_attribute_edit(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [{"title": "A", "kind": "tree", "edits": ATTR_EDIT}]
+    )
+    assert not steps[0].stale
+    assert steps[0].edits == {"gems": [], "attributes": {"3025": "dex"}}
+    assert attribute_nodes(PLAN_XML)[3025] == "str"
+    assert attribute_nodes(engine.xmls[-1])[3025] == "dex"
+
+
+def test_step_tree_edit_passes_tree_kwarg(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [{"title": "T", "kind": "tree", "edits": TREE_EDIT}]
+    )
+    assert not steps[0].stale
+    assert engine.trees[-1] == {"alloc": [NEW_NODE], "dealloc": []}
+    # the XML itself carries no splice: the tree goes to the engine as a tree edit
+    assert engine.xmls[-1] == PLAN_XML
+
+
+def test_step_without_edits_no_tree_kwarg(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn,
+        engine,
+        plan.id,
+        alice,
+        [{"title": "W", "kind": "gear", "slot": "Weapon 2", "item_text": "W"}],
+    )
+    assert not steps[0].stale
+    assert engine.trees[-1] is None
+    assert engine.xmls[-1] == PLAN_XML
+
+
+def test_two_edits_fold_and_earlier_numbers_kept(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn,
+        engine,
+        plan.id,
+        alice,
+        [
+            {"title": "A", "kind": "tree", "edits": ATTR_EDIT},
+            {"title": "T", "kind": "tree", "edits": TREE_EDIT},
+        ],
+    )
+    assert all(not s.stale for s in steps)
+    assert steps[0].expected is not None and steps[1].expected is not None
+    # both edits applied to the snapshot XML in the second call, tree kwarg only for the second
+    xml = engine.xmls[-1]
+    assert 'strNodes="3025' not in xml
+    assert engine.trees[-1] == {"alloc": [NEW_NODE], "dealloc": []}
+    assert engine.trees[0] is None
+
+
+def test_edit_that_no_longer_applies_marks_later_steps_stale(
+    conn: sqlite3.Connection,
+) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    gone = {"attributes": {"999999": "int"}}  # valid shape, but no such node in this build
+    steps = planner.set_steps(
+        conn,
+        engine,
+        plan.id,
+        alice,
+        [
+            {"title": "First", "kind": "tree", "edits": ATTR_EDIT},
+            {"title": "Gone", "kind": "tree", "edits": gone},
+            {"title": "Later", "kind": "gear", "slot": "Ring 1", "item_text": "ring"},
+        ],
+    )
+    assert not steps[0].stale and steps[0].expected is not None
+    for step in steps[1:]:
+        assert step.stale and step.expected is None
+        assert step.stale_reason and "999999" in step.stale_reason
+
+
+def test_engine_rejecting_an_edit_keeps_the_earlier_steps(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    engine.reject_from_call = engine.calls_seen + 2
+    steps = planner.set_steps(
+        conn,
+        engine,
+        plan.id,
+        alice,
+        [
+            {"title": "First", "kind": "tree", "edits": ATTR_EDIT},
+            {"title": "Second", "kind": "tree", "edits": {"tree": {"alloc": [5]}}},
+        ],
+    )
+    assert not steps[0].stale
+    assert steps[1].stale and "PoB rejected the input" in (steps[1].stale_reason or "")
+
+
+def test_bought_step_already_in_the_new_build(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    edits = {**GEM_EDIT, "tree": {"dealloc": [3025, 999999]}}
+    step = {"title": "S", "kind": "gem", "status": "bought", "edits": edits}
+    done_xml = apply_edits(PLAN_XML, BuildEdits.from_json(GEM_EDIT))
+    planner.import_snapshot(conn, engine, plan.id, alice, xml=done_xml, role="current")
+    steps = planner.set_steps(conn, engine, plan.id, alice, [step])
+    assert not steps[0].stale
+    assert engine.xmls[-1] == done_xml  # the gem is not put in a second time
+    assert engine.trees[-1] == {"alloc": [], "dealloc": [3025]}  # 999999 is gone already
+
+
+def test_gem_edits_chain_over_steps(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+
+    def swap(old: str, new: str) -> dict[str, Any]:
+        xml = f'<Gem nameSpec="{new}" gemId="Metadata/{new}"/>'
+        gem = {"group": 0, "anchor": "Time Snap", "replace": old, "gem_xml": xml}
+        return {"title": new, "kind": "gem", "edits": {"gems": [gem]}}
+
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [swap("Second Wind III", "B"), swap("B", "C")]
+    )
+    assert not any(s.stale for s in steps)
+    names = [g.name for g in skill_groups(engine.xmls[-1])[0].gems]
+    assert "C" in names and "B" not in names and "Second Wind III" not in names
+
+
+def test_update_step_title_keeps_edits(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [{"title": "G", "kind": "gem", "edits": GEM_EDIT}]
+    )
+    updated = planner.update_step(conn, engine, plan.id, steps[0].id, alice, title="Renamed")
+    assert updated.title == "Renamed"
+    assert updated.edits == steps[0].edits
+
+
+def test_update_step_edits_none_clears(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [{"title": "G", "kind": "gem", "edits": GEM_EDIT}]
+    )
+    cleared = planner.update_step(conn, engine, plan.id, steps[0].id, alice, edits=None)
+    assert cleared.edits is None
+    raw = conn.execute(
+        "SELECT edits_json FROM planner_steps WHERE id = ?", (cleared.id,)
+    ).fetchone()
+    assert raw["edits_json"] is None
+
+
+def test_invalid_edits_valueerror(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    with pytest.raises(ValueError, match=r"step\.edits"):
+        planner.add_step(conn, engine, plan.id, alice, {"title": "X", "kind": "gem", "edits": 5})
+    with pytest.raises(ValueError, match=r"step\.edits"):
+        planner.add_step(
+            conn,
+            engine,
+            plan.id,
+            alice,
+            {"title": "X", "kind": "gem", "edits": {"gems": [{"group": 0}]}},
+        )
+    with pytest.raises(ValueError, match=r"step\.edits"):
+        planner.add_step(
+            conn, engine, plan.id, alice, {"title": "X", "kind": "gem", "edits": {"tree": [1]}}
+        )
+    with pytest.raises(ValueError, match=r"step\.edits"):
+        planner.add_step(
+            conn, engine, plan.id, alice, {"title": "X", "kind": "gem", "edits": {"gems": ["nope"]}}
+        )
+
+
+def test_edits_change_the_fingerprint(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(
+        conn, engine, plan.id, alice, [{"title": "G", "kind": "gem", "edits": GEM_EDIT}]
+    )
+    before = planner._fingerprint(steps)
+    planner.update_step(conn, engine, plan.id, steps[0].id, alice, edits=TREE_EDIT)
+    after = planner._fingerprint(planner.get_steps(conn, plan.id))
+    assert before != after
+    assert after[0][-1] is not None and "alloc" in after[0][-1]
+
+
+# --------------------------------------------------------------------------- keep_runes, add_steps
+
+HELM = {"title": "Helm", "kind": "gear", "slot": "Helmet", "item_text": "Helm text"}
+
+
+def _last_swaps(engine: FakeEngine) -> list[Swap]:
+    return engine.calls[-1][1]
+
+
+def test_keep_runes_round_trip_and_reaches_the_engine(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(conn, engine, plan.id, alice, [{**HELM, "keep_runes": True}])
+    assert steps[0].keep_runes is True
+    assert planner.get_steps(conn, plan.id)[0].keep_runes is True
+    assert _last_swaps(engine) == [Swap("Helmet", "Helm text", keep_runes=True)]
+
+
+def test_a_step_without_the_flag_gives_todays_swap(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    steps = planner.set_steps(conn, engine, plan.id, alice, [HELM])
+    assert steps[0].keep_runes is False
+    assert _last_swaps(engine) == [Swap("Helmet", "Helm text")]  # keep_runes defaults to False
+
+
+def test_keep_runes_must_be_a_boolean(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    with pytest.raises(ValueError, match=r"steps\[0\]\.keep_runes"):
+        planner.set_steps(conn, engine, plan.id, alice, [{**HELM, "keep_runes": "yes"}])
+    with pytest.raises(ValueError, match=r"step\.keep_runes"):
+        planner.add_step(conn, None, plan.id, alice, {**HELM, "keep_runes": 1}, recalc=False)
+    assert planner.get_steps(conn, plan.id) == []
+
+
+def test_update_keeps_the_flag_unless_a_new_item_comes(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    [step] = planner.set_steps(conn, engine, plan.id, alice, [{**HELM, "keep_runes": True}])
+
+    def flag(**fields: Any) -> bool:
+        return planner.update_step(conn, engine, plan.id, step.id, alice, **fields).keep_runes
+
+    assert flag(title="Renamed") is True  # other fields: kept
+    assert flag(item_text="Helm text") is True  # the same item text is not a new item
+    assert flag(item_text="Other helm", keep_runes=True) is True  # explicit flag wins
+    assert flag(item_text="Third helm") is False  # a pasted item has its own runes
+    assert flag(keep_runes=True) is True  # explicit change without a new item
+    assert flag(keep_runes=False) is False
+    assert flag(keep_runes=True, title="Again") is True
+
+
+def test_the_flag_is_part_of_what_numbers_depend_on(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    [step] = planner.set_steps(conn, engine, plan.id, alice, [HELM])
+    before = planner._fingerprint([step])
+    after = planner._fingerprint(
+        [planner.update_step(conn, engine, plan.id, step.id, alice, keep_runes=True)]
+    )
+    assert before != after
+
+
+def test_add_steps_appends_in_order_without_an_engine(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    planner.set_steps(conn, engine, plan.id, alice, [{"title": "First", "kind": "gear"}])
+    calls = len(engine.calls)
+    added = planner.add_steps(
+        conn,
+        plan.id,
+        alice,
+        [{**HELM, "keep_runes": True}, {"title": "Tree", "kind": "tree", "edits": TREE_EDIT}],
+    )
+    assert [s.title for s in added] == ["Helm", "Tree"]
+    assert [s.position for s in planner.get_steps(conn, plan.id)] == [1, 2, 3]
+    assert all(s.stale and s.stale_reason == planner.STEP_NOT_CALCULATED for s in added)
+    assert added[0].keep_runes is True
+    assert added[1].edits == TREE_EDIT
+    assert len(engine.calls) == calls  # nothing was calculated
+
+
+def test_add_steps_is_all_or_nothing(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    with pytest.raises(ValueError, match=r"steps\[1\]\.kind"):
+        planner.add_steps(conn, plan.id, alice, [HELM, {"title": "Bad", "kind": "nope"}])
+    assert planner.get_steps(conn, plan.id) == []
+    filler = [{"title": f"S{i}", "kind": "other"} for i in range(planner.MAX_STEPS - 1)]
+    planner.add_steps(conn, plan.id, alice, filler)
+    with pytest.raises(ValueError, match="at most"):
+        planner.add_steps(conn, plan.id, alice, [HELM, HELM])  # 2 more: one would fit
+    assert len(planner.get_steps(conn, plan.id)) == planner.MAX_STEPS - 1
+
+
+def test_add_steps_before_a_step_renumbers_and_marks_the_later_ones_stale(
+    conn: sqlite3.Connection,
+) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    planner.add_steps(
+        conn,
+        plan.id,
+        alice,
+        [{"title": "A", "kind": "other"}, {"title": "B", "kind": "other"}],
+    )
+    first, second = planner.get_steps(conn, plan.id)
+    planner.recalc_steps(conn, engine, plan.id, alice) if hasattr(planner, "recalc_steps") else None
+    added = planner.add_steps(
+        conn,
+        plan.id,
+        alice,
+        [{"title": "X", "kind": "other"}, {"title": "Y", "kind": "other"}],
+        before=[second.id, second.id],
+    )
+    steps = planner.get_steps(conn, plan.id)
+    assert [s.title for s in steps] == ["A", "X", "Y", "B"]
+    assert [s.position for s in steps] == [1, 2, 3, 4]
+    assert [s.id for s in added] == [steps[1].id, steps[2].id]
+    assert steps[3].stale and steps[3].stale_reason == planner.REASON_STEPS_BEFORE
+    assert steps[1].stale_reason == planner.STEP_NOT_CALCULATED
+    assert first.id == steps[0].id
+    with pytest.raises(LookupError):
+        planner.add_steps(conn, plan.id, alice, [HELM], before=[99999])
+    assert len(planner.get_steps(conn, plan.id)) == 4  # nothing was written
+
+
+def test_add_steps_fills_several_holes_at_once(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+
+    def other(title: str) -> dict[str, Any]:
+        return {"title": title, "kind": "other"}
+
+    b, d = planner.add_steps(conn, plan.id, alice, [other("B"), other("D")])
+    places = [b.id, d.id, None]
+    planner.add_steps(conn, plan.id, alice, [other("A"), other("C"), other("E")], before=places)
+    steps = planner.get_steps(conn, plan.id)
+    assert [s.title for s in steps] == ["A", "B", "C", "D", "E"]
+    assert [s.position for s in steps] == [1, 2, 3, 4, 5]
+    with pytest.raises(ValueError, match="one place per step"):
+        planner.add_steps(conn, plan.id, alice, [other("X")], before=[b.id, None])
+    many = [other("X")] * (planner.MAX_STEPS - 4)
+    with pytest.raises(ValueError):  # the limit holds in the middle too
+        planner.add_steps(conn, plan.id, alice, many, before=[b.id] * len(many))
+    assert len(planner.get_steps(conn, plan.id)) == 5
+
+
+def test_add_steps_needs_the_owner(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, _alice, _ = _edit_plan(conn, engine)
+    with pytest.raises(PermissionError):
+        planner.add_steps(conn, plan.id, _user(conn, "bob"), [HELM])
+    assert planner.get_steps(conn, plan.id) == []
+
+
+def _tree_step(sid: int, status: str, **tree: list[int]) -> planner.Step:
+    edits = {"tree": {"alloc": tree.get("alloc", []), "dealloc": tree.get("dealloc", [])}}
+    return planner.Step(
+        id=sid,
+        plan_id=1,
+        position=sid,
+        title="T",
+        kind="tree",
+        slot=None,
+        detail="",
+        item_text=None,
+        custom_mods=[],
+        trade_url=None,
+        est_cost=None,
+        status=status,
+        expected=None,
+        base_snapshot_id=None,
+        updated_at="",
+        edits=edits,
+    )
+
+
+@pytest.mark.parametrize("status", ["planned", "bought"])
+def test_a_later_step_drops_a_node_an_earlier_open_step_takes(
+    monkeypatch: pytest.MonkeyPatch, status: str
+) -> None:
+    """The build does not have the node: taking and dropping it leaves it alone, also when the
+    dropping step is already bought."""
+    monkeypatch.setattr(planner, "allocated_nodes", lambda _xml: {1})
+    first = planner._step_change(_tree_step(1, "planned", alloc=[7]), "<x/>", Change())
+    second = planner._step_change(_tree_step(2, status, dealloc=[7]), "<x/>", first)
+    assert planner.merge(first, second).tree is None
+
+
+def test_a_node_the_build_has_already_is_dropped_by_a_later_step(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """The first step is in the re-imported build: its node is there, so the drop is real. A
+    node that was dropped before can still be taken back."""
+    monkeypatch.setattr(planner, "allocated_nodes", lambda _xml: {7})
+    first = planner._step_change(_tree_step(1, "bought", alloc=[7]), "<x/>", Change())
+    second = planner._step_change(_tree_step(2, "planned", dealloc=[7]), "<x/>", first)
+    both = planner.merge(first, second)
+    assert both.tree == {"alloc": [], "dealloc": [7]}
+    third = planner._step_change(_tree_step(3, "planned", alloc=[7]), "<x/>", both)
+    assert planner.merge(both, third).tree is None
+
+
+def test_another_slot_does_not_keep_the_runes(conn: sqlite3.Connection) -> None:
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    step = planner.add_steps(conn, plan.id, alice, [{**HELM, "keep_runes": True}])[0]
+    same = planner.update_step(conn, engine, plan.id, step.id, alice, slot="Helmet", title="H")
+    assert same.keep_runes is True
+    assert (
+        planner.update_step(conn, engine, plan.id, step.id, alice, slot="Gloves").keep_runes
+        is False
+    )
+
+
+def test_a_rename_in_the_form_keeps_the_runes(conn: sqlite3.Connection) -> None:
+    """The form sends the item text stripped: that is not another item."""
+    engine = RecordingEngine()
+    plan, alice, _ = _edit_plan(conn, engine)
+    raw = {**HELM, "item_text": "Helm\r\ntext\n", "keep_runes": True}
+    step = planner.add_steps(conn, plan.id, alice, [raw])[0]
+    same = planner.update_step(
+        conn, engine, plan.id, step.id, alice, title="New", item_text="Helm\ntext"
+    )
+    assert same.keep_runes is True
+
+
+def test_a_path_in_the_engines_message_never_reaches_the_reason() -> None:
+    text = planner._safe_input_reason(EngineInputError("bad gem in /home/someone/pob/x.lua"))
+    assert "/home" not in text and "<path>" in text
+
+
+def test_a_gap_whose_value_is_missing_counts_as_unchanged() -> None:
+    """Only a number can close a gap: without one the route must not take it for closed."""
+    from types import SimpleNamespace
+
+    from poe2gp import planner_combos as pc
+
+    gap = {
+        "key": "attr:Int",
+        "label": "Intelligence",
+        "kind": "attr",
+        "stat": "Int",
+        "deficit": 8.0,
+    }
+    builder = SimpleNamespace(open_gaps=[gap], targets=[])
+    moves = pc._RouteBuilder._gap_moves(builder, {"ReqInt": 60.0})  # type: ignore[arg-type]
+    assert moves == {"Intelligence": 0.0}

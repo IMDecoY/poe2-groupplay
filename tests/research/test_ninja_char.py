@@ -74,7 +74,8 @@ def test_uniques_with_catalog_icons() -> None:
     assert snap is not None
     assert "Guiding Palm of the Heart" in snap.uniques
     assert "Darkness Enthroned" in snap.uniques
-    assert "Kaoms Roots" in snap.uniques_unmatched
+    assert "Kaom's Roots" in snap.uniques  # its icon is in the catalog since the 1.0.1 refresh
+    assert "Kaoms Roots" not in snap.uniques_unmatched
 
 
 def test_uniques_all_unmatched_without_icons() -> None:

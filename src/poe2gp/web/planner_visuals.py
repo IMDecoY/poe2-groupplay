@@ -17,6 +17,7 @@ from poe2gp import gear_view
 from poe2gp import tree as tree_data
 from poe2gp.pob_engine import xmlswap
 from poe2gp.pob_engine.codec import code_to_xml
+from poe2gp.pob_engine.xmledit import attribute_nodes
 from poe2gp.web import planner_item
 
 logger = logging.getLogger(__name__)
@@ -360,18 +361,73 @@ _KIND = {
 
 
 def tree_ids(variant: Mapping[str, Any]) -> tuple[list[int], list[int], bool]:
-    """(added, removed, exact) node ids of a stored tree suggestion.
+    """(added, removed, exact) node ids of a stored tree change.
 
     ``exact``: PoB's real path (``tree_delta``). Older rows only know the target nodes of the
-    lever (``tree``), so the path in between is missing there.
+    lever (``tree``), so the path in between is missing there. A combination without a delta
+    of its own is the merge of its parts' trees, in order.
     """
     delta = variant.get("tree_delta")
     if isinstance(delta, Mapping) and (delta.get("added") or delta.get("removed")):
         return _ints(delta.get("added")), _ints(delta.get("removed")), True
+    parts = _parts(variant)
+    if parts:
+        return _merged_ids([tree_ids(p) for p in parts])
     tree = variant.get("tree")
     if isinstance(tree, Mapping):
         return _ints(tree.get("alloc")), _ints(tree.get("dealloc")), False
     return [], [], False
+
+
+def _parts(variant: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    """The ``change`` dicts of a combination's parts ([] for anything else)."""
+    meta = variant.get("meta")
+    listed = meta.get("parts") if isinstance(meta, Mapping) else None
+    if not isinstance(listed, list):
+        return []
+    return [p["change"] for p in listed if isinstance(p, Mapping) and _is_map(p.get("change"))]
+
+
+def _is_map(value: Any) -> bool:
+    return isinstance(value, Mapping)
+
+
+def _merged_ids(
+    seen: Sequence[tuple[list[int], list[int], bool]],
+) -> tuple[list[int], list[int], bool]:
+    """Fold parts like ``planner_options.merge``: a later opposite edit cancels the earlier."""
+    added: list[int] = []
+    removed: list[int] = []
+    for add, drop, _exact in seen:
+        prev_added, prev_removed = added, removed
+        added = [n for n in prev_added if n not in drop] + [n for n in add if n not in prev_removed]
+        removed = [n for n in prev_removed if n not in add] + [
+            n for n in drop if n not in prev_added
+        ]
+    exact = bool(seen) and all(e for _a, _d, e in seen)
+    return list(dict.fromkeys(added)), list(dict.fromkeys(removed)), exact
+
+
+def attribute_switches(variant: Mapping[str, Any]) -> dict[int, str]:
+    """Node id -> the attribute it is switched to (``edits.attributes``), parts merged in order
+    (a later switch of the same node wins). Unreadable entries are left out."""
+    out: dict[int, str] = {}
+    for source in [*_parts(variant), variant]:
+        edits = source.get("edits")
+        raw = edits.get("attributes") if isinstance(edits, Mapping) else None
+        for key, target in raw.items() if isinstance(raw, Mapping) else ():
+            if isinstance(target, str) and target in ("str", "dex", "int"):
+                try:
+                    out[int(key)] = target
+                except (TypeError, ValueError):
+                    continue
+    return out
+
+
+def has_tree_change(variant: Mapping[str, Any]) -> bool:
+    """True when the option or any of its parts changes passive nodes or attribute nodes."""
+    added, removed, _exact = tree_ids(variant)
+    return bool(added or removed or attribute_switches(variant))
 
 
 def _ints(values: Any) -> list[int]:
@@ -399,14 +455,46 @@ def _row(node: Sequence[Any]) -> dict[str, Any]:
     }
 
 
+def _current_attributes(pob_code: str) -> dict[int, str]:
+    """Allocated attribute node -> attribute in the stored build ({} when unreadable)."""
+    try:
+        return attribute_nodes(code_to_xml(pob_code))
+    except Exception:
+        logger.warning("planner visuals: the attribute nodes could not be read", exc_info=True)
+        return {}
+
+
+def _switched_rows(
+    pob_code: str, wanted: Mapping[int, str], by_id: Mapping[int, Sequence[Any]]
+) -> list[dict[str, Any]]:
+    """Rows {id, name, from, to} of the attribute nodes the option switches; ``from`` is the
+    attribute the node has in the build ("" when the build does not say)."""
+    have = _current_attributes(pob_code)
+    rows = [
+        {
+            "id": node,
+            "name": str(by_id[node][4] or "(unnamed)"),
+            "from": have.get(node, ""),
+            "to": to,
+        }
+        for node, to in wanted.items()
+        if node in by_id
+    ]
+    return sorted(rows, key=lambda r: (r["name"], r["id"]))
+
+
 def tree_view(pob_code: str, variant: Mapping[str, Any]) -> dict[str, Any] | None:
-    """Arguments of ``passive_tree(...)`` for a tree suggestion on the current build, or None
-    (no readable tree, no data for its version, or nothing to change)."""
+    """Arguments of ``passive_tree(...)`` for a stored option on the current build, or None
+    (no readable tree, no data for its version, or nothing to change).
+
+    Works for every option or part with passive-node changes and for attribute switches
+    (``changes["switched"]``, also part of ``focus``); a combination is its parts merged."""
     from poe2gp import build_view
     from poe2gp.research import pob as research_pob
 
     added, removed, exact = tree_ids(variant)
-    if not added and not removed:
+    switches = attribute_switches(variant)
+    if not added and not removed and not switches:
         return None
     try:
         ref = research_pob.decode(pob_code).to_ref(None)
@@ -420,11 +508,18 @@ def tree_view(pob_code: str, variant: Mapping[str, Any]) -> dict[str, Any] | Non
     by_id = {int(n[0]): n for n in compact["nodes"]}
     added = [i for i in added if i in by_id]
     removed = [i for i in removed if i in by_id]
-    if not added and not removed:
+    switched_all = _switched_rows(pob_code, switches, by_id) if switches else []
+    if not added and not removed and not switched_all:
         return None
+    # a node is listed once: removed wins over switched; an added node keeps its attribute in
+    # the added line (``attribute``), so it is not listed as switched as well
+    taken = set(added) | set(removed)
+    switched = [r for r in switched_all if r["id"] not in taken]
+    to_attr = {r["id"]: r["to"] for r in switched_all if r["id"] in added}
 
     def rows(ids: list[int]) -> list[dict[str, Any]]:
-        return sorted((_row(by_id[i]) for i in ids), key=lambda r: (r["rank"], r["name"]))
+        listed = [{**_row(by_id[i]), "attribute": to_attr.get(i, "")} for i in ids]
+        return sorted(listed, key=lambda r: (r["rank"], r["name"]))
 
     return {
         "version": ctx["version"],
@@ -436,9 +531,10 @@ def tree_view(pob_code: str, variant: Mapping[str, Any]) -> dict[str, Any] | Non
         "changes": {
             "added": added,
             "removed": removed,
-            "focus": added + removed,
+            "focus": added + removed + [r["id"] for r in switched],
             "added_rows": rows(added),
             "removed_rows": rows(removed),
+            "switched": switched,
             "exact": exact,
         },
     }

@@ -36,7 +36,20 @@ _HIT_KEYS = (
     "ChaosMaximumHitTaken",
 )
 _ATTRIBUTES = (("Str", "ReqStr"), ("Dex", "ReqDex"), ("Int", "ReqInt"))
+# the damage stats the engine returns (a target can be set on any of them)
+_DPS_KEYS = ("DamageDPS", "FullDPS", "CombinedDPS", "TotalDPS", "FullDotDPS")
 _CAPPED = ("FireResist", "ColdResist", "LightningResist")
+
+# The texts `breaks` appends, one constant each (spec 2026-12-25 §4.1): `fixable` recognises
+# them, so the producer and the recogniser cannot drift apart. They are user-facing and must
+# not change.
+T_EHP = "EHP could not be calculated"
+T_SPIRIT = "Spirit no longer covers the reservations"
+T_PRESENCE = "Presence radius shrinks"  # prefix: the radii differ per build
+T_DAMAGE_LOST = "damage lost"  # appended by the finder for a variant that deals no damage
+T_REQ = "{name} requirement no longer met"  # format with stat_name(have_key)
+T_CAP = "{name} cap no longer met"  # format with stat_name(res key)
+T_TARGET = "target {name} lost"  # format with stat_name(target stat)
 
 
 @dataclass(frozen=True)
@@ -181,28 +194,32 @@ def breaks(
 
     An attribute or spirit requirement that passes at base fails; a resistance cap met at
     base is no longer met (a res with a target is judged by its target instead); a met target
-    is lost.
+    is lost; the Presence radius shrinks (auras, Blasphemy curses and "in your Presence" effects
+    reach less far, which no damage or EHP number shows).
     """
     found: list[str] = []
     base_ehp, new_ehp = _finite(base.get("TotalEHP")), _finite(new.get("TotalEHP"))
     if base_ehp is not None and base_ehp > 0 and (new_ehp is None or new_ehp <= 0):
-        found.append("EHP could not be calculated")
+        found.append(T_EHP)
     for have_key, req_key in _ATTRIBUTES:
         b_have, b_req = base.get(have_key), base.get(req_key)
         n_have, n_req = new.get(have_key), new.get(req_key)
         if None in (b_have, b_req, n_have, n_req):
             continue
         if b_have >= b_req - 1e-9 and n_have < n_req - 1e-9:  # type: ignore[operator]
-            found.append(f"{planner_checks.stat_name(have_key)} requirement no longer met")
+            found.append(T_REQ.format(name=planner_checks.stat_name(have_key)))
     b_sp, b_res, n_sp, n_res = (
         base.get("Spirit"),
-        base.get("SpiritReserved"),
+        planner_checks.spirit_needed(base),
         new.get("Spirit"),
-        new.get("SpiritReserved"),
+        planner_checks.spirit_needed(new),
     )
     if None not in (b_sp, b_res, n_sp, n_res):
         if b_res <= b_sp + 1e-9 and n_res > n_sp + 1e-9:  # type: ignore[operator]
-            found.append("Spirit no longer covers the reservations")
+            found.append(T_SPIRIT)
+    b_pres, n_pres = _finite(base.get("PresenceRadius")), _finite(new.get("PresenceRadius"))
+    if b_pres is not None and n_pres is not None and n_pres < b_pres - 1e-9:
+        found.append(f"{T_PRESENCE} from {b_pres:g} to {n_pres:g}")
     normed = planner_checks._norm_targets(targets)
     targeted = {t["stat"] for t in normed}
     for key in _CAPPED:
@@ -213,14 +230,35 @@ def breaks(
         if None in (b_val, n_val, b_max, n_max):
             continue
         if b_val >= b_max - 1e-9 and n_val < n_max - 1e-9:  # type: ignore[operator]
-            found.append(f"{planner_checks.stat_name(key)} cap no longer met")
+            found.append(T_CAP.format(name=planner_checks.stat_name(key)))
     for t in normed:
         b_val, n_val = base.get(t["stat"]), new.get(t["stat"])
         if not isinstance(b_val, int | float) or not isinstance(n_val, int | float):
             continue
         if _target_met(t, b_val) and not _target_met(t, n_val):
-            found.append(f"target {planner_checks.stat_name(t['stat'])} lost")
+            found.append(T_TARGET.format(name=planner_checks.stat_name(t["stat"])))
     return found
+
+
+def fixable(found: Sequence[str]) -> bool:
+    """True when every reason of ``found`` is one another change can repair: an attribute
+    requirement, Spirit, a resistance cap or a lost target. Presence, "EHP could not be
+    calculated" and lost damage never are (spec 2026-12-25 §4.1). Empty is not fixable."""
+    if not found:
+        return False
+
+    def one(reason: str) -> bool:
+        if reason == T_SPIRIT:
+            return True
+        if any(reason == T_TARGET.format(name=planner_checks.stat_name(k)) for k in _DPS_KEYS):
+            return False  # lost damage is never repaired by another change
+        for template in (T_REQ, T_CAP, T_TARGET):  # any name: a target can be on any stat
+            head, tail = template.split("{name}")
+            if reason.startswith(head) and reason.endswith(tail):
+                return True
+        return False
+
+    return all(one(r) for r in found)
 
 
 # --- ranking -------------------------------------------------------------------------------

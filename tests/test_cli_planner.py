@@ -165,7 +165,9 @@ def test_show_json(
     data = json.loads(capsys.readouterr().out)
     assert list(data) == [
         "plan", "current", "goal", "steps", "candidates", "targets", "checks", "advisor",
+        "route", "decide",
     ]  # fmt: skip
+    assert data["route"] is None and data["decide"] == []  # no goal: nothing extra
     adv = data["advisor"]
     assert adv["run"] is None and adv["fresh"] is False and adv["carry"] is None
     assert adv["best"] == [] and adv["biggest"] == [] and adv["gaps"] == []
@@ -773,9 +775,12 @@ def test_cli_find(
     assert shown["fresh"] is True and shown["best"][0]["id"] == best["id"]
     assert set(shown) == {
         "run", "fresh", "budget_div", "carry", "best", "biggest", "gaps", "patch_warnings", "audit",
+        "route", "decide",
     }  # fmt: skip
     assert run(cfg, "planner", "show", "1") == 0
-    assert "Advisor: run #2 done" in capsys.readouterr().out  # the --json call was run #2
+    out = capsys.readouterr().out
+    assert "Advisor: run #2 done" in out  # the --json call was run #2
+    assert "Route to goal" not in out and "You decide" not in out  # no goal: nothing extra
 
 
 def test_cli_find_errors(
@@ -974,3 +979,113 @@ def test_cli_conditions_refuses_unknown_option_names(
     assert run(cfg, "planner", "conditions", "1", "--confirm", "oddName", "--force") == 0
     stored = conn.execute("SELECT confirmed_conditions FROM planner_plans").fetchone()[0]
     assert json.loads(stored) == ["companionInPresence", "oddName"]
+
+
+ROUTE = {
+    "steps": [
+        {
+            "title": "Nightfall <script>alert(1)</script>",
+            "parts": [
+                {
+                    "title": "Nightfall",
+                    "lever": "replace",
+                    "slot": "Weapon 2",
+                    "change": {"swaps": [], "custom_mods": [], "tree": None},
+                    "cost": {"div": 4.0, "kind": "trade", "note": "", "trade_url": None},
+                }
+            ],
+            "cost": {"div": 4.0, "kind": "trade", "note": "", "trade_url": None},
+            "total_cost_div": 4.0,
+            "stats": {"TotalEHP": 66000.0, "Armour": 1000.0, "ColdResist": 75.0},
+            "carry_dps": None,
+            "goal": {"TotalEHP": 0.55, "Armour": None, "EnergyShield": 1.4},
+            "suggestion_id": 7,
+        },
+        {
+            "title": "Estimated rare",
+            "parts": [],
+            "cost": {"div": 10.0, "kind": "estimate", "note": "made up", "trade_url": None},
+            "total_cost_div": 14.0,
+            "stats": {"TotalEHP": None},
+            "goal": {},
+        },
+    ],
+    "goal": {"TotalEHP": 0.5},
+    "start": {"TotalEHP": 60000.0, "Armour": 900.0, "carry_dps": None},
+    "not_reached": [{"title": "Mageblood", "reason": "price unknown"}],
+    "partial": False,
+}
+
+
+def test_route_and_decide_text_and_json(capsys: pytest.CaptureFixture[str]) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    route = av.build_route(ROUTE)
+    assert route is not None and [s["number"] for s in route["steps"]] == [1, 2]
+    decide = [_adv_sug(id=11, title="Charm <b>x</b>") | {"reason": "only works while active"}]
+    cli._print_route({"route": route, "decide": decide})
+    out = capsys.readouterr().out
+    assert "Route to goal:" in out and "Not reached:" in out and "You decide:" in out
+    assert " 1. Nightfall <script>alert(1)</script> | cost 4 div | total 4 div" in out
+    assert "EHP 60,000 -> 66,000 (+6,000, +10.0%) | goal 55%" in out
+    assert " 2. Estimated rare | cost 10 div | total 14 div | EHP 66,000 -> ?" in out
+    assert "Mageblood: price unknown" in out and "reason: only works while active" in out
+    json.dumps(route)  # the JSON of `show --json` can always be written
+    cli._print_route({"route": None, "decide": []})
+    assert capsys.readouterr().out == ""
+    cli._print_route({})
+    assert capsys.readouterr().out == ""
+
+
+def test_f7_text_output_strips_control_characters(capsys: pytest.CaptureFixture[str]) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    route = av.build_route(
+        {
+            **ROUTE,
+            "not_reached": [{"title": "Evil\x1b[31m red", "reason": "line\nbreak\x07"}],
+        }
+    )
+    decide = [_adv_sug(id=3, title="T\x1b[2Jitle") | {"reason": "why\r\nnow"}]
+    cli._print_route({"route": route, "decide": decide})
+    out = capsys.readouterr().out
+    assert "\x1b" not in out and "\x07" not in out and "\r" not in out
+    assert "Evil [31m red: line break" in out and "reason: why now" in out
+
+
+def test_show_has_the_route_of_the_fresh_run(
+    cfg: Settings,
+    conn: sqlite3.Connection,
+    finder: _Finder,
+    fake_code_file: Path,
+    capsys: pytest.CaptureFixture[str],
+) -> None:
+    _seed_prices(conn)
+    create_plan(cfg, fake_code_file)
+    assert run(cfg, "planner", "find", "1") == 0
+    conn.execute("UPDATE planner_finder_runs SET route_json = ?", (json.dumps(ROUTE),))
+    conn.execute(
+        "INSERT INTO planner_suggestions (run_id, plan_id, lever, slot, title, detail, "
+        "variant_json, value_u, cost_kind) VALUES (1, 1, 'goal', 'Charm 1', 'A charm', '', "
+        '\'{"meta": {"decide": "only while active"}}\', 0.1, \'unknown\')'
+    )
+    conn.commit()
+    capsys.readouterr()
+    assert run(cfg, "planner", "show", "1", "--json") == 0
+    data = json.loads(capsys.readouterr().out)
+    assert [s["title"] for s in data["route"]["steps"]][1] == "Estimated rare"
+    assert data["route"]["steps"][1]["cost"]["kind"] == "estimate"  # the label stays
+    assert data["route"]["not_reached"] == [{"title": "Mageblood", "reason": "price unknown"}]
+    assert data["decide"][0]["reason"] == "only while active"
+    assert data["advisor"]["route"] == data["route"]
+    # F7: the page's button keys are not part of the JSON; in_plan is computed from the steps
+    assert all("add_label" not in x and "addable" not in x for x in data["route"]["steps"])
+    assert all(x["in_plan"] is False for x in data["route"]["steps"])
+    assert [x["title"] for x in data["advisor"]["best"]] != ["A charm"]  # never ranked
+    assert run(cfg, "planner", "show", "1") == 0
+    out = capsys.readouterr().out
+    assert "Route to goal:" in out and "You decide:" in out and "reason: only while active" in out
+    conn.execute("UPDATE planner_finder_runs SET route_json = '[1, 2'")  # broken JSON
+    conn.commit()
+    assert run(cfg, "planner", "show", "1") == 0
+    assert "Route to goal:" not in capsys.readouterr().out

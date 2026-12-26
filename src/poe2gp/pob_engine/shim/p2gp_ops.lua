@@ -122,14 +122,28 @@ local function nodeInfo(node)
   }
 end
 
+-- Passive points spent, and how many a character of this level has. PoB's own header shows the
+-- level 100 maximum, which made every lower character look as if it had unspent points. In 1.0 a
+-- fully spent character has level + 24 of them (levels 89, 94 and 95 checked); before the quests
+-- are done it has the quest points PoB lists for its level. A weapon set point is spent once per
+-- set but costs only one.
+local function passivePoints()
+  local used, asc, _, _, ws1, ws2, ws3 = build.spec:CountAllocNodes()
+  local shared = ws1 + ws2 + ws3 - math.max(ws1, ws2, ws3)
+  local level, quest = build.characterLevel or 1, 0
+  for _, act in ipairs(build.acts or {}) do
+    if level >= act.level then quest = act.questPoints end
+  end
+  return used - shared, level + quest + (build.calcsTab.mainOutput.ExtraPoints or 0), asc
+end
+
 -- Passive tree facts: points, allocated nodes, reachable notables/keystones/sockets.
 function __p2gp_tree_info(maxPoints)
   local spec = build.spec
-  local used, asc = spec:CountAllocNodes()
-  local extra = build.calcsTab.mainOutput.ExtraPoints or 0
+  local used, budget, asc = passivePoints()
   local res = {
     points_used = used,
-    points_budget = 99 + (build.maxWeaponSets or 0) + extra,
+    points_budget = budget,
     ascendancy_used = asc,
     ascendancy_budget = 8,
     allocated = {},

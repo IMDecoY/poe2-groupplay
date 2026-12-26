@@ -10,7 +10,7 @@ from __future__ import annotations
 import logging
 import re
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Sequence
 from datetime import timedelta
 from typing import Any
 
@@ -57,7 +57,7 @@ logger = logging.getLogger(__name__)
 
 router = APIRouter()
 
-BOX_ID = re.compile(r"adv-show-\d{1,12}(-g\d{1,3})?")
+BOX_ID = re.compile(r"adv-show-\d{1,12}(-g\d{1,3}|-d)?")
 
 CHECK_LIMIT = 6  # manual advisor runs per plan ...
 CHECK_WINDOW = timedelta(hours=1)  # ... per hour (spec 4.8)
@@ -65,7 +65,11 @@ CHECK_WINDOW = timedelta(hours=1)  # ... per hour (spec 4.8)
 CHECK_LIMIT_TEXT = "You can start 6 upgrade checks per plan per hour. Try again a bit later."
 NO_CURRENT_TEXT = "Import the character first; the advisor needs a current build."
 STALE_SUGGESTION = "That result is out of date. Run a new check first."
-NO_TREE_CANDIDATE = "A passive tree change cannot be kept as a candidate. Add it as a step instead."
+NO_TREE_CANDIDATE = (
+    "Only a change of one single item can be kept as a candidate. Add it as a step instead."
+)
+NO_ROUTE_STEP = "That route step cannot be added as a step."
+PLAN_CHANGED = "The plan changed in the same moment. Nothing was added, please try again."
 START_FAILED = "The upgrade check could not be started. Please try again in a moment."
 BAD_BUDGET = "The budget must be a number of divines (0 to 100000), or empty for no limit."
 
@@ -77,7 +81,7 @@ BAD_BUDGET = "The budget must be a number of divines (0 to 100000), or empty for
 def advisor_panel(
     request: Request,
     plan_id: int,
-    tab: str = "best",
+    tab: str = "",
     part: str = "",
     user: User = Depends(require_user),
     league: Any = Depends(league_dep),
@@ -333,8 +337,12 @@ def _fresh_suggestion(
     return sug
 
 
-def _after_result(sug: planner_finder.Suggestion, name: str) -> EvalResult:
-    slots = {sug.slot: name} if name else {}
+def _after_result(
+    sug: planner_finder.Suggestion, name: str, slot: str, more: dict[str, str] | None = None
+) -> EvalResult:
+    """The "after" result; ``more``: the names of the other swapped items by slot."""
+    slots = {slot: name} if name and slot else {}
+    slots.update(more or {})
     return EvalResult(stats=dict(sug.stats), slots=slots)
 
 
@@ -344,10 +352,16 @@ def _checks(
     before: planner.Snapshot,
     after: EvalResult,
     slot: str,
+    other_slots: Sequence[str] = (),
 ) -> list[dict[str, Any]]:
     goal = planner.get_goal(conn, plan)
     try:
-        return planner_checks.all_checks(
+        extra = [
+            c
+            for other in other_slots
+            for c in planner_checks.empty_socket_warnings(before, after, other)
+        ]
+        return extra + planner_checks.all_checks(
             after,
             goal,
             _targets(conn, plan.id),
@@ -361,50 +375,76 @@ def _checks(
         return []
 
 
+def _swap_pairs(
+    before: planner.Snapshot, swaps: list[dict[str, Any]], default_slot: str
+) -> list[dict[str, Any]]:
+    """Now/after item pairs, one per item swap of the option (the first one is ``pair``)."""
+    catalog = gear_view.get_catalog()
+    texts = planner_visuals.equipped_texts(before.pob_code)
+    pairs = []
+    for swap in swaps:
+        slot = str(swap.get("slot") or default_slot)
+        old_name = before.slots.get(slot, "")
+        pair = planner_visuals.diff_pair(
+            texts.get(slot),
+            str(swap["item_text"]),
+            catalog,
+            now_fallback=gear_view.item_card(old_name, catalog=catalog) if old_name else None,
+        )
+        if pair["after"]:
+            pairs.append({**pair, "slot": slot, "old_name": old_name})
+    return pairs
+
+
 def _show_view(
     conn: sqlite3.Connection, plan: planner.Plan, sug: planner_finder.Suggestion, box: str = ""
 ) -> dict[str, Any]:
     before = planner.get_current(conn, plan)
     if before is None:
         raise HTTPException(status_code=404, detail="Plan has no current build")
-    swap = adv.swap_of(sug)
+    swaps = adv.swaps_of(sug.variant)
+    swap = swaps[0] if swaps else None
+    slot = str((swap or {}).get("slot") or sug.slot or "")
     card = pv.paste_card(str(swap["item_text"])) if swap else None
-    pair = None
-    if swap:
-        catalog = gear_view.get_catalog()
-        old_name = before.slots.get(sug.slot, "")
-        pair = planner_visuals.diff_pair(
-            planner_visuals.equipped_texts(before.pob_code).get(sug.slot),
-            str(swap["item_text"]),
-            catalog,
-            now_fallback=gear_view.item_card(old_name, catalog=catalog) if old_name else None,
-        )
+    pairs = _swap_pairs(before, swaps, slot) if swaps else []
     tree_view = (
-        planner_visuals.tree_view(before.pob_code, sug.variant) if sug.lever == "tree" else None
+        planner_visuals.tree_view(before.pob_code, sug.variant)
+        if planner_visuals.has_tree_change(sug.variant)
+        else None
     )
     name = card["name"] if card else ""
-    after = _after_result(sug, name)
+    others: dict[str, str] = {}
+    for extra_swap in swaps[1:]:
+        extra_slot = str(extra_swap.get("slot") or "")
+        extra_card = pv.paste_card(str(extra_swap["item_text"]))
+        if extra_slot and extra_card and extra_card["name"]:
+            others[extra_slot] = extra_card["name"]
+    after = _after_result(sug, name, slot, others)
     targets = _targets(conn, plan.id)
     key_rows, other_rows = pv.result_rows(before.stats, sug.stats, targets)
-    checks = _checks(conn, plan, before, after, sug.slot)
+    checks = _checks(conn, plan, before, after, slot, list(others))
     run = planner_finder.get_run(conn, sug.run_id)
     carry = bool(plan.has_carry and run.base.get("has_damage"))
-    row = adv.row_view(sug, carry=carry, conn=conn)
+    row = adv.row_view(sug, carry=carry, conn=conn, base=run.base)
     return {
         "id": sug.id,
         "box": box,
         "trade_url": sug.trade_url or "",
         "alternatives": row["alternatives"],
         "title": sug.title,
-        "slot": sug.slot,
-        "old_name": before.slots.get(sug.slot, "") if swap else "",
+        "slot": slot,
+        "old_name": before.slots.get(slot, "") if swap else "",
         "new_name": name,
         "card": card,
-        "pair": pair if pair and pair["after"] else None,
+        "pair": pairs[0] if pairs else None,
+        "pairs": pairs,
         "raw_after": str(swap["item_text"]) if swap else "",
         "tree_view": tree_view,
         "needs": row["needs"],
         "loses": row["loses"],
+        "worse": row["worse"],
+        "parts": row["parts"],
+        "reason": row["reason"],
         "ehp": pv.ehp_headline(before.stats, sug.stats),
         "rows": key_rows,
         "other_rows": other_rows,
@@ -495,7 +535,7 @@ def suggestion_keep(
     sug = _fresh_suggestion(conn, plan, suggestion_id)
     if sug is None:
         return _fail(request, conn, league, user, engine, plan, STALE_SUGGESTION, 400)
-    swap = adv.swap_of(sug)
+    swap = adv.keep_swap(sug)
     if swap is None:
         return _fail(request, conn, league, user, engine, plan, NO_TREE_CANDIDATE, 400)
     try:
@@ -511,31 +551,46 @@ def suggestion_keep(
     return _redirect(_plan_url(league, plan.id, notice=notice, anchor="candidates"))
 
 
-def _step_values(plan: planner.Plan, sug: planner_finder.Suggestion) -> dict[str, Any]:
-    swap = adv.swap_of(sug)
-    parts = [sug.detail.strip()] if sug.detail.strip() else []
-    tree = adv.tree_text(sug)
-    if tree:
-        parts.append(tree + ".")
-    if sug.cost_note and sug.cost_kind in ("estimate", "assumed"):
-        parts.append(f"Price: {sug.cost_note}.")
-    trade = (
-        sug.trade_url
-        if sug.trade_url and sug.trade_url.startswith(("http://", "https://"))
-        else None
-    )
-    cost = sug.cost_div
-    return {
-        "title": sug.title[: planner.MAX_TITLE],
-        "kind": adv.step_kind(sug),
-        "slot": None if sug.lever == "tree" else sug.slot[: planner.MAX_SLOT],
-        "detail": " ".join(parts)[: planner.MAX_DETAIL],
-        "item_text": str(swap["item_text"]) if swap else None,
-        "custom_mods": [str(m) for m in sug.variant.get("custom_mods") or []],
-        "trade_url": trade,
-        "est_cost": (adv.money(cost) + " div")[: planner.MAX_EST_COST] if cost else None,
-        "cost_div": cost,
-    }
+def _own_part(sug: planner_finder.Suggestion) -> dict[str, Any]:
+    return adv.own_part(sug)
+
+
+def _steps_of(plan: planner.Plan, sug: planner_finder.Suggestion) -> list[dict[str, Any]]:
+    """The plan steps of one option (see ``adv.sug_steps``; also what "Add as n steps" counts)."""
+    return adv.sug_steps(sug)
+
+
+def _add_missing(
+    request: Request,
+    conn: sqlite3.Connection,
+    league: Any,
+    user: User,
+    engine: Engine,
+    plan: planner.Plan,
+    wanted: list[dict[str, Any]],
+    route_upto: int | None = None,
+    route: Any = None,
+) -> Response:
+    """Add the steps of ``wanted`` the plan does not have yet, all or none, without the engine.
+
+    ``route_upto``: the steps are route steps 1..n; each goes before the next route step that is
+    already open in the plan (else at the end)."""
+    if not wanted:
+        return _fail(request, conn, league, user, engine, plan, NO_ROUTE_STEP, 400)
+    try:
+        existing = planner.get_steps(conn, plan.id)
+        todo = adv.missing_steps(existing, wanted)
+        if not todo:
+            return _redirect(
+                _plan_url(league, plan.id, notice="suggestion_step_exists", anchor="next")
+            )
+        places = adv.route_places(route, route_upto, existing, wanted) if route_upto else None
+        planner.add_steps(conn, plan.id, user, todo, before=places)
+    except LookupError:  # a step was deleted in the same moment: nothing was added
+        return _fail(request, conn, league, user, engine, plan, PLAN_CHANGED, 409)
+    except ValueError as exc:  # too many steps, or a rejected value (our own texts)
+        return _fail(request, conn, league, user, engine, plan, str(exc), 400)
+    return _redirect(_plan_url(league, plan.id, notice="suggestion_step", anchor="next"))
 
 
 @router.post("/l/{slug}/planner/{plan_id}/suggestions/{suggestion_id}/step")
@@ -549,28 +604,125 @@ def suggestion_step(
     engine: Engine = Depends(planner_engine),
     _csrf: None = Depends(csrf_protect),
 ) -> Response:
-    """Add the option as a plan step. The step is stored without numbers (no engine call);
-    "Recalculate steps" calculates them."""
+    """Add the option as plan steps (one per part of a combination). The steps are stored
+    without numbers (no engine call); "Recalculate steps" calculates them."""
     plan = _owned_plan(conn, league, plan_id, user)
     sug = _fresh_suggestion(conn, plan, suggestion_id)
     if sug is None:
         return _fail(request, conn, league, user, engine, plan, STALE_SUGGESTION, 400)
-    raw = _step_values(plan, sug)
-    try:
-        values = planner.validate_steps([raw])[0]
-    except ValueError as exc:
-        return _fail(request, conn, league, user, engine, plan, str(exc), 400)
-    for step in planner.get_steps(conn, plan.id):
-        if (
-            step.status in pv.OPEN_STEP_STATUSES
-            and step.title == values["title"]
-            and step.slot == values["slot"]
-        ):
-            return _redirect(
-                _plan_url(league, plan.id, notice="suggestion_step_exists", anchor="next")
+    return _add_missing(request, conn, league, user, engine, plan, _steps_of(plan, sug))
+
+
+# --------------------------------------------------------------------------- the route
+
+
+def _route_of(
+    conn: sqlite3.Connection, plan: planner.Plan, index: int
+) -> tuple[planner_finder.FinderRun, int]:
+    """The fresh run with a valid route that has step ``index`` (1-based); 404 otherwise."""
+    run = planner_finder.current_run(conn, plan.id)
+    route = run.route if run is not None else None
+    if run is None or not adv.route_shape_ok(route) or not 1 <= index <= len(route["steps"]):
+        raise HTTPException(status_code=404, detail="Route step not found")
+    return run, index
+
+
+def _route_detail(
+    conn: sqlite3.Connection, plan: planner.Plan, run: planner_finder.FinderRun, index: int
+) -> dict[str, Any]:
+    """What the details of route step ``index`` show beyond the step card: now-and-then item
+    pairs against the worn items and the tree with the step's changes (both from the stored
+    parts; no engine call)."""
+    raw = run.route["steps"][index - 1]
+    parts = [p for p in raw.get("parts") or [] if isinstance(p, dict)]
+    changes = [p["change"] for p in parts if isinstance(p.get("change"), dict)]
+    before = planner.get_current(conn, plan)
+    pairs: list[dict[str, Any]] = []
+    tree_view = None
+    if before is not None:
+        try:
+            for change in changes:
+                swaps = adv.swaps_of(change)
+                if swaps:
+                    pairs.extend(_swap_pairs(before, swaps, str(change.get("slot") or "")))
+            step_change = {"meta": {"parts": [{"change": c} for c in changes]}}
+            tree_view = (
+                planner_visuals.tree_view(before.pob_code, step_change)
+                if planner_visuals.has_tree_change(step_change)
+                else None
             )
-    try:
-        planner.add_step(conn, None, plan.id, user, raw, recalc=False)
-    except ValueError as exc:  # too many steps, or a rejected value (our own texts)
-        return _fail(request, conn, league, user, engine, plan, str(exc), 400)
-    return _redirect(_plan_url(league, plan.id, notice="suggestion_step", anchor="next"))
+        except Exception:
+            logger.exception("planner advisor: the details of route step %s failed", index)
+    return {"pairs": pairs, "tree_view": tree_view}
+
+
+@router.get("/l/{slug}/planner/{plan_id}/route/{index}/show", response_class=HTMLResponse)
+def route_show(
+    request: Request,
+    plan_id: int,
+    index: int,
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    engine: Engine = Depends(planner_engine),
+) -> Response:
+    """One step of the route (readable by everyone who may see the plan, like the panel). htmx
+    gets the details alone; a plain link gets the plan page with the details opened."""
+    plan = _plan_or_404(conn, league, plan_id)
+    run, _ = _route_of(conn, plan, index)
+    view = adv.route_view(conn, plan, run)
+    if view is None:
+        raise HTTPException(status_code=404, detail="Route step not found")
+    ctx = {
+        "plan": plan,
+        "can_edit": user.is_admin or plan.user_id == user.id,
+        "run_id": run.id,
+        "rt": view["steps"][index - 1],
+        "route": view,
+    }
+    detail = _route_detail(conn, plan, run, index)
+    ctx["rt_pairs"], ctx["rt_tree"] = detail["pairs"], detail["tree_view"]
+    if request.headers.get("hx-request") == "true":
+        return _fragment(request, league, "_planner_route_show.html", ctx)
+    return _plan_page(
+        request,
+        conn,
+        league,
+        user,
+        engine,
+        plan,
+        tab="route",
+        adv_show={"route_detail": {"rt": ctx["rt"], **detail}},
+    )
+
+
+@router.post("/l/{slug}/planner/{plan_id}/route/{index}/step")
+def route_step(
+    request: Request,
+    plan_id: int,
+    index: int,
+    run_id: str = Form("", max_length=20),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    engine: Engine = Depends(planner_engine),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """Add route steps 1..``index`` that the plan does not have yet (a later step is only right
+    after the earlier ones). ``run_id`` must be the current fresh run."""
+    plan = _owned_plan(conn, league, plan_id, user)
+    run = planner_finder.current_run(conn, plan.id)
+    if run is None or not run_id.isascii() or not run_id.isdigit() or int(run_id) != run.id:
+        return _fail(request, conn, league, user, engine, plan, STALE_SUGGESTION, 400)
+    run, _ = _route_of(conn, plan, index)
+    return _add_missing(
+        request,
+        conn,
+        league,
+        user,
+        engine,
+        plan,
+        adv.route_plan_steps(run.route, index),
+        route_upto=index,
+        route=run.route,
+    )

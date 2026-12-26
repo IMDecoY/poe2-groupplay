@@ -38,7 +38,7 @@ MODES = ("normal", "backtest")
 _LIVE_STAGES = frozenset({"plan", "search", "rank", "extract", "score", "report", "run", "gear"})
 
 # PoB-PoE2 commit the planner engine is pinned to; must equal `ARG POB_REF` in the Dockerfile.
-POB_REF_DEFAULT = "4ca8cb203a5220c38c9be970bf7124c62391b790"
+POB_REF_DEFAULT = "e149e23ace8f0af29a50b385d0703c28b3b74701"
 POB_REPO_URL = "https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2"
 _POB_REF_RE = re.compile(r"[0-9a-fA-F]{7,40}|[A-Za-z0-9][A-Za-z0-9._/-]{0,99}")
 _POB_KEEP_ROOT = frozenset({"src", "runtime", "manifest.xml"})
@@ -1488,6 +1488,7 @@ def _show_data(ctx: _PlannerCtx, plan_id: int) -> dict[str, Any]:
     goal = planner.get_goal(ctx.conn, plan)
     targets = planner.get_targets(ctx.conn, plan_id=plan_id)
     checks = planner_checks.all_checks(current, goal, targets, plan.overcap_warn) if current else []
+    adv = _advisor_data(ctx, plan)
     return {
         "plan": {
             **dataclasses.asdict(plan),
@@ -1500,7 +1501,9 @@ def _show_data(ctx: _PlannerCtx, plan_id: int) -> dict[str, Any]:
         "candidates": [dataclasses.asdict(c) for c in planner.list_candidates(ctx.conn, plan_id)],
         "targets": [dataclasses.asdict(t) for t in targets],
         "checks": checks,
-        "advisor": _advisor_data(ctx, plan),
+        "advisor": adv,
+        "route": adv["route"],
+        "decide": adv["decide"],
     }
 
 
@@ -1806,6 +1809,7 @@ def _advisor_data(ctx: _PlannerCtx, plan: Any) -> dict[str, Any]:
     biggest = pf.list_suggestions(conn, plan.id, "biggest", limit=10)
     gaps = pf.gap_view(conn, plan.id)
     warnings: dict[int, Any] = {}
+    route, decide = _route_data(ctx, plan, fresh)
     for sug in [*best, *biggest, *(o for g in gaps for o in g.options)]:
         if sug.patch_warning:
             warnings.setdefault(sug.id, sug)
@@ -1842,7 +1846,68 @@ def _advisor_data(ctx: _PlannerCtx, plan: Any) -> dict[str, Any]:
             for x in warnings.values()
         ],
         "audit": [dataclasses.asdict(a) for a in pf.audit(conn, plan.id)],
+        "route": route,
+        "decide": decide,
     }
+
+
+def _route_data(ctx: _PlannerCtx, plan: Any, fresh: Any) -> tuple[dict | None, list[dict]]:
+    """The route to the goal (numbers only, no item cards) and the "You decide" options of
+    the fresh run; (None, []) without them. Never raises: a broken stored route is skipped."""
+    from poe2gp import planner_finder as pf
+    from poe2gp.web import planner_advisor_view as av
+
+    if fresh is None:
+        return None, []
+    carry = bool(plan.has_carry and (fresh.base or {}).get("has_damage"))
+    from poe2gp import planner
+
+    route = av.build_route(
+        fresh.route, carry=carry, open_steps=planner.get_steps(ctx.conn, plan.id)
+    )
+    if route is not None:  # the web-only keys of the page (buttons and their labels)
+        for step in route["steps"]:
+            step.pop("add_label", None)
+            step.pop("addable", None)
+    decide = [{**_sug_json(x), "reason": x.decide} for x in pf.decide_view(ctx.conn, plan.id)]
+    return route, decide
+
+
+def _clean(text: Any) -> str:
+    """Text for the terminal: control characters (escape codes, line breaks) become spaces."""
+    return " ".join("".join(c if c.isprintable() else " " for c in str(text)).split())
+
+
+def _route_line(step: dict[str, Any]) -> str:
+    ehp, goal = step["ehp"], step["goal"]["ehp"]["after"]
+    change = f" ({ehp['diff']}, {ehp['pct']})" if ehp["diff"] else ""
+    share = f" | goal {goal['text']}" if goal else ""
+    plan_note = " [in your plan]" if step["in_plan"] else ""
+    return (
+        f"{step['number']:>2}. {_clean(step['title'])}{plan_note} | "
+        f"cost {step['cost']['text']} | "
+        f"total {step['total']['text']} | EHP {ehp['before']} -> {ehp['after']}{change}{share}"
+    )
+
+
+def _print_route(adv: dict[str, Any]) -> None:
+    """ "Route to goal", "Not reached" and "You decide" (nothing when the run has none)."""
+    route = adv.get("route")
+    if route:
+        _out("Route to goal:" + (" (partial)" if route["partial"] else ""))
+        for step in route["steps"]:
+            _out("  " + _route_line(step))
+        if not route["steps"]:
+            _out("  no step found")
+        if route["not_reached"]:
+            _out("Not reached:")
+            for item in route["not_reached"]:
+                _out(f"  {_clean(item['title'])}: {_clean(item['reason'])}")
+    if adv.get("decide"):
+        _out("You decide:")
+        for sug in adv["decide"]:
+            _out("  " + _sug_line(sug))
+            _out(f"      reason: {_clean(sug['reason'])}")
 
 
 def _pct(value: Any) -> str:
@@ -1871,7 +1936,8 @@ def _sug_line(s: dict[str, Any]) -> str:
     if s.get("fulfils_step_id") is not None:
         fulfils = f" | fulfils step {s['patch'].get('step_position', '?')}"
     return (
-        f"#{s['id']} [{s['lever']}] {s['slot']}: {s['title']} | U {s['value_u']:+.3f}"
+        f"#{s['id']} [{s['lever']}] {_clean(s['slot'])}: {_clean(s['title'])} | "
+        f"U {s['value_u']:+.3f}"
         f"{per_div} | EHP {_pct(d.get('ehp'))} hit {_pct(d.get('hit'))} "
         f"DPS {_pct(d.get('dps'))} | {cost}{fulfils}"
     )
@@ -1923,6 +1989,7 @@ def _print_advisor(adv: dict[str, Any]) -> None:
                 _out("      no option found")
             for sug in group["options"][:3]:
                 _out("      " + _sug_line(sug))
+    _print_route(adv)
     if adv["patch_warnings"]:
         _out("Patch warnings:")
         for w in adv["patch_warnings"]:

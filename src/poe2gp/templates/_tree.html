@@ -10,24 +10,33 @@
 {%- set notable_list = notables | default([], true) | list -%}
 {%- set keystones = notable_list | selectattr('keystone') | map(attribute='name') | list -%}
 {%- if changes -%}
-<div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" data-added="{{ changes.added | join(',') }}" data-removed="{{ changes.removed | join(',') }}" data-focus="{{ changes.focus | join(',') }}" aria-label="Passive tree with changes: {{ changes.added | length }} passive{{ 's' if changes.added | length != 1 }} to allocate{% if changes.added_rows %} ({{ changes.added_rows | map(attribute='name') | unique | list | join(', ') }}){% endif %}, {{ changes.removed | length }} to remove{% if changes.removed_rows %} ({{ changes.removed_rows | map(attribute='name') | unique | list | join(', ') }}){% endif %}">Loading passive tree&hellip;</div>
+{%- set switched = changes.switched | default([], true) | list -%}
+{%- set attr_names = {"str": "Strength", "dex": "Dexterity", "int": "Intelligence"} -%}
+<div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" data-added="{{ changes.added | join(',') }}" data-removed="{{ changes.removed | join(',') }}" data-focus="{{ changes.focus | join(',') }}"{% if switched %} data-switched="{% for r in switched %}{{ r.id }}:{{ r.from }}:{{ r.to }}{{ ',' if not loop.last }}{% endfor %}"{% endif %} aria-label="Passive tree with changes: {{ changes.added | length }} passive{{ 's' if changes.added | length != 1 }} to allocate{% if changes.added_rows %} ({{ changes.added_rows | map(attribute='name') | unique | list | join(', ') }}){% endif %}, {{ changes.removed | length }} to remove{% if changes.removed_rows %} ({{ changes.removed_rows | map(attribute='name') | unique | list | join(', ') }}){% endif %}{% if switched %}, {{ switched | length }} attribute node{{ 's' if switched | length != 1 }} to switch{% endif %}">Loading passive tree&hellip;</div>
 <ul class="pt-legend" aria-label="Legend">
   <li><span class="pt-sw pt-sw-add" aria-hidden="true">+</span> Allocate (green{% if changes.exact %}, incl. the path{% endif %})</li>
   <li><span class="pt-sw pt-sw-rem" aria-hidden="true">&minus;</span> Remove (red, dashed)</li>
-  <li><span class="pt-sw pt-sw-on" aria-hidden="true"></span> Allocated now</li>
+  {% if switched %}<li><span class="pt-sw pt-sw-sw" aria-hidden="true">&harr;</span> Switch to another attribute (amber, dotted)</li>
+  {% endif %}<li><span class="pt-sw pt-sw-on" aria-hidden="true"></span> Allocated now</li>
   <li><span class="pt-sw pt-sw-off" aria-hidden="true"></span> Not allocated</li>
   {% if version == "1_0" %}<li><span class="pt-sw pt-sw-quest" aria-hidden="true"></span> Quest reward (free)</li>{% endif %}
 </ul>
 <details class="pt-fallback pt-changes" open>
-  <summary>Changed passives ({{ changes.added_rows | length }} to allocate, {{ changes.removed_rows | length }} to remove)</summary>
-  {% if not changes.exact %}<p class="muted">The path nodes were not stored for this older result; only the target passives are listed.</p>{% endif %}
+  <summary>Changed passives ({{ changes.added_rows | length }} to allocate, {{ changes.removed_rows | length }} to remove{% if switched %}, {{ switched | length }} to switch{% endif %})</summary>
+  {% if not changes.exact and (changes.added_rows or changes.removed_rows) %}<p class="muted">The path nodes were not stored for this older result; only the target passives are listed.</p>{% endif %}
   {% for label, rows, cls in (("Allocate", changes.added_rows, "pt-chg-add"), ("Remove", changes.removed_rows, "pt-chg-rem")) %}
   {% if rows %}<p><strong>{{ label }}</strong></p>
   <ul>
-  {% for r in rows %}<li class="{{ cls }}"><span{% if r.keystone %} class="pt-keystone"{% elif r.kind == "Small passive" %} class="pt-small"{% endif %}>{{ r.name }}</span> <span class="muted">({{ r.kind }})</span>{% if r.stats %} <span class="pt-stats">{{ r.stats | join('; ') }}</span>{% endif %}</li>
+  {% for r in rows %}<li class="{{ cls }}"><span{% if r.keystone %} class="pt-keystone"{% elif r.kind == "Small passive" %} class="pt-small"{% endif %}>{{ r.name }}</span> <span class="muted">({{ r.kind }})</span>{% if r.stats %} <span class="pt-stats">{{ r.stats | join('; ') }}</span>{% endif %}{% if r.attribute %} <span class="muted">(as {{ attr_names.get(r.attribute, "another attribute") }})</span>{% endif %}</li>
   {% endfor %}
   </ul>{% endif %}
   {% endfor %}
+  {% if switched %}<p><strong>Switch to another attribute ({{ switched | length }})</strong></p>
+  <ul>
+  {% for to_key, by_to in switched | groupby("to") %}{% for from_key, same in by_to | groupby("from") %}<li class="pt-chg-sw"><span>{% if from_key in attr_names %}{{ attr_names[from_key] }} <span aria-hidden="true">&rarr;</span><span class="visually-hidden">to</span> {% else %}Switch to {% endif %}{{ attr_names.get(to_key, "another attribute") }}</span>{% if same | length > 1 %} <span class="pt-times">&times; {{ same | length }}</span>{% endif %}</li>
+  {% endfor %}{% endfor %}
+  </ul>{% endif %}
+  {% if not changes.removed_rows and not switched %}<p class="muted">Nothing to remove: this change only allocates passives (with unspent points, or after a respec named in the title).</p>{% endif %}
 </details>
 {%- else -%}
 <div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" aria-label="Passive tree: {{ node_list | length }} allocated passives{% if keystones %}, keystones: {{ keystones | join(', ') }}{% endif %}">Loading passive tree&hellip;</div>

@@ -5,7 +5,8 @@ turned into a count search (GGG rejects weighted-sum searches without a login: "
 complex", measured 2026-12-23, even with one stat), plus category / level / budget /
 resistance-safety filters, cheapest first; the top 20 listings fetched, each converted to PoB
 item text and evaluated as a swap, so PoB does the ranking the weights would have done.
-Every worn unique is also searched by name (other rolls, cheapest first).
+A worn unique is only compared with other copies of itself (searched by name, cheapest first):
+it is worn for an effect PoB does not score, e.g. Alpha's Howl doubling the Presence radius.
 
 The runner (``planner_finder.Runner``) owns budgets, scoring and collection; this module only
 builds queries and drives the trade client.
@@ -201,12 +202,13 @@ def evaluate_listings(
     *,
     note: str,
     adjust: Callable[[str], str] | None = None,
+    lever: str = "replace",
 ) -> list[Option]:
     """Convert and score fetched listings as swaps into ``slot`` (runes move over to the new
-    item). ``adjust`` may rewrite each converted item text before it is scored."""
+    item). ``adjust`` may rewrite each converted item text before it is scored. ``lever`` names
+    the lever the variants belong to (the goal lever prices listings of goal items)."""
     ctx = runner.ctx
     worn = ctx.items.get(slot)
-    worn_unique = worn is not None and worn.rarity.upper() == "UNIQUE"
     kept: list[Option] = []
     pairs: list[tuple[dict[str, Any], costs.Cost]] = []
     for listing in listings:
@@ -227,10 +229,10 @@ def evaluate_listings(
                 continue
             name = _listing_name(listing)
             variant = Variant(
-                lever="replace",
+                lever=lever,
                 slot=slot,
                 title=f"{name} in {slot}",
-                key=f"replace:{slot}:{listing.get('id')}",
+                key=f"{lever}:{slot}:{listing.get('id')}",
                 detail=f"{note}: {cost.note}",
                 swaps=[Swap(slot, text, keep_runes=True)],  # runes move to the new item
                 meta={
@@ -242,15 +244,6 @@ def evaluate_listings(
             option = runner.score(variant, cost)
             if option is None:
                 continue
-            new_rarity = str((listing.get("item") or {}).get("rarity") or "")
-            dps = option.breakdown.d_dps
-            if (
-                worn_unique
-                and new_rarity.lower() != "unique"
-                and ctx.base.dps is not None
-                and (dps is None or dps < 0)
-            ):
-                continue  # a defining unique is not replaced by a rare that loses damage
             kept.append(option)
     return kept
 
@@ -273,14 +266,10 @@ def sweep(runner: Runner, only: Sequence[str] | None = None) -> None:
     if env.trade is None:
         runner.note("market skipped: trade not available")
         return
-    slots = [s for s in market_slots(list(ctx.items)) if only is None or s in only]
-    uniques = [
-        s
-        for s in slots
-        if not s.startswith("Jewel")
-        and ctx.items[s].rarity.upper() == "UNIQUE"
-        and ctx.items[s].name
-    ]
+    wanted = [s for s in market_slots(list(ctx.items)) if only is None or s in only]
+    worn_uniques = [s for s in wanted if ctx.items[s].rarity.upper() == "UNIQUE"]
+    slots = [s for s in wanted if s not in worn_uniques]
+    uniques = [s for s in worn_uniques if not s.startswith("Jewel") and ctx.items[s].name]
     runner.market_total = len(slots) + len(uniques)
     runner.progress("market")
     try:

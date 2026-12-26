@@ -224,6 +224,8 @@ def test_resistmax_falls_back_to_missing_keys() -> None:
 def test_spirit_check() -> None:
     ok = pc.spirit_check({"Spirit": 100.0, "SpiritReserved": 80.0})
     assert ok[0]["status"] == "ok"
+    capped = pc.spirit_check({"Spirit": 197.0, "SpiritReserved": 197.0, "SpiritUnreserved": -31.0})
+    assert capped[0]["status"] == "missing" and "Missing 31 Spirit." in capped[0]["message"]
     bad = pc.spirit_check({"Spirit": 100.0, "SpiritReserved": 120.0})
     assert bad[0]["status"] == "missing"
     assert "Missing 20 Spirit." in bad[0]["message"]

@@ -5,6 +5,7 @@ from __future__ import annotations
 import copy
 import json
 import os
+import re
 import time
 import xml.etree.ElementTree as ET
 from collections.abc import Iterator
@@ -593,9 +594,17 @@ def test_quality_and_rune_variants_change_the_result(
 
 
 @needs_pob
+@pytest.mark.parametrize(("level", "budget"), [(100, 124), (65, 89), (60, 76), (1, 1)])
+def test_point_budget_follows_the_level(engine: PobEngine, level: int, budget: int) -> None:
+    xml = re.sub(r'(<Build [^>]*\blevel=")\d+', rf"\g<1>{level}", XML, count=1)
+    assert engine.tree_info(xml)["points_budget"] == budget
+
+
+@needs_pob
 def test_tree_info(engine: PobEngine) -> None:
     info = engine.tree_info(XML)
-    assert info["points_used"] == 118 and info["points_budget"] == 123
+    # a level 94 character that has spent everything: 118 of 118, not of level 100's 123
+    assert info["points_used"] == 118 and info["points_budget"] == 118
     assert info["ascendancy_used"] == 8 and info["ascendancy_budget"] == 8
     flame = [n for n in info["allocated"] if n["name"] == "The Flame Core"]
     assert len(flame) == 1 and flame[0]["stats"] == ["+10% to Fire Resistance"]

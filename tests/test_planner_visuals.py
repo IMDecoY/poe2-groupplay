@@ -442,3 +442,128 @@ def test_condition_set_in_pob_is_not_a_toggle(owner: TestClient, engine: FakeEng
     page = owner.get(plan_url(plan)).text
     assert "set in your PoB" in page
     assert 'name="vars" value="CompanionInPresence"' not in page
+
+
+# --------------------------------------------------------------------------- every tree change
+
+
+def _attr_code() -> tuple[str, list[int], int, int]:
+    xml, alloc, add_id, drop_id = tree_ids()
+    xml = re.sub(
+        r"<AttributeOverride[^>]*/>",
+        f'<AttributeOverride strNodes="{alloc[1]}" dexNodes="{alloc[2]}" intNodes=""/>',
+        xml,
+    )
+    return xml_to_code(xml), alloc, add_id, drop_id
+
+
+def test_tree_view_for_attribute_switches_lists_what_each_node_was() -> None:
+    code, alloc, _add, _drop = _attr_code()
+    variant = {"edits": {"gems": [], "attributes": {str(alloc[1]): "int", str(alloc[2]): "str"}}}
+    assert pvis.has_tree_change(variant)
+    view = pvis.tree_view(code, variant)
+    assert view is not None
+    changes = view["changes"]
+    assert [(r["id"], r["from"], r["to"]) for r in changes["switched"]] == sorted(
+        [(alloc[1], "str", "int"), (alloc[2], "dex", "str")],
+        key=lambda t: next(r["name"] for r in changes["switched"] if r["id"] == t[0]),
+    )
+    assert all(r["name"] for r in changes["switched"])
+    assert set(changes["focus"]) == {alloc[1], alloc[2]}
+    assert changes["added"] == [] and changes["removed"] == []
+    # a node the build does not know as an attribute node has no "from"
+    odd = pvis.tree_view(code, {"edits": {"attributes": {str(alloc[4]): "dex"}}})
+    assert odd is not None and odd["changes"]["switched"][0]["from"] == ""
+
+
+def test_tree_view_keeps_its_keys_and_switched_is_empty_without_switches() -> None:
+    code, _alloc, add_id, drop_id = _attr_code()
+    view = pvis.tree_view(code, {"tree": {"alloc": [add_id], "dealloc": [drop_id]}})
+    assert view is not None
+    assert set(view["changes"]) == {
+        "added", "removed", "focus", "added_rows", "removed_rows", "switched", "exact",
+    }  # fmt: skip
+    assert view["changes"]["switched"] == [] and view["changes"]["focus"] == [add_id, drop_id]
+    assert pvis.tree_view(code, {"swaps": []}) is None and not pvis.has_tree_change({})
+
+
+def test_tree_view_merges_all_parts_of_a_combination() -> None:
+    code, alloc, add_id, drop_id = _attr_code()
+    part = lambda change: {"title": "p", "change": change}  # noqa: E731
+    variant = {
+        "swaps": [],
+        "meta": {
+            "parts": [
+                part({"tree": {"alloc": [add_id], "dealloc": []}}),
+                part({"tree": {"alloc": [], "dealloc": [drop_id]}}),
+                part({"edits": {"attributes": {str(alloc[1]): "dex"}}}),
+                part({"swaps": [{"slot": "Belt", "item_text": "x"}]}),
+            ]
+        },
+    }
+    assert pvis.tree_ids(variant) == ([add_id], [drop_id], False)
+    view = pvis.tree_view(code, variant)
+    assert view is not None
+    changes = view["changes"]
+    assert changes["added"] == [add_id] and changes["removed"] == [drop_id]
+    assert [r["id"] for r in changes["switched"]] == [alloc[1]]
+    assert changes["focus"] == [add_id, drop_id, alloc[1]]
+    # a later part that takes back an earlier node cancels it, like planner_options.merge
+    undo = {
+        "meta": {
+            "parts": [
+                part({"tree": {"alloc": [add_id], "dealloc": []}}),
+                part({"tree": {"alloc": [], "dealloc": [add_id]}}),
+            ]
+        }
+    }
+    assert pvis.tree_ids(undo)[:2] == ([], [])
+    # the delta of the whole combination, when there is one, wins
+    exact = {**variant, "tree_delta": {"added": [add_id, 5], "removed": []}}
+    assert pvis.tree_ids(exact) == ([add_id, 5], [], True)
+
+
+def test_tree_view_never_raises_on_hostile_variants() -> None:
+    code, *_ = _attr_code()
+    for junk in (
+        {"edits": {"attributes": {"x": "int", "5": "bogus", "7": None}}},
+        {"edits": "x", "meta": {"parts": "x"}},
+        {"meta": {"parts": [1, {"change": 2}, {"change": {"tree": 3}}]}},
+    ):
+        assert pvis.tree_view(code, junk) is None, junk
+    assert pvis.tree_view("not a code", {"tree": {"alloc": [1]}}) is None
+
+
+def test_f10_a_node_is_listed_once_and_equal_lines_are_grouped() -> None:
+    from jinja2 import Environment, FileSystemLoader
+
+    code, alloc, add_id, drop_id = _attr_code()
+    variant = {
+        "tree": {"alloc": [add_id], "dealloc": [drop_id]},
+        "edits": {
+            "attributes": {
+                str(alloc[1]): "int",
+                str(alloc[2]): "int",
+                str(drop_id): "dex",
+                str(add_id): "str",
+            },
+        },
+    }
+    view = pvis.tree_view(code, variant)
+    assert view is not None
+    changes = view["changes"]
+    listed = {r["id"] for r in changes["switched"]}
+    assert drop_id not in listed and add_id not in listed  # removed wins; added has its line
+    assert {r["id"]: r["attribute"] for r in changes["added_rows"]}[add_id] == "str"
+    assert {alloc[1], alloc[2]} <= listed
+    root = Path(__file__).parent.parent / "src" / "poe2gp" / "templates"
+    macro = (
+        Environment(loader=FileSystemLoader(root), autoescape=True)
+        .get_template("_tree.html")
+        .module.passive_tree
+    )
+    html = str(macro(view["version"], [], "", "Monk", [], changes))
+    assert html.count("pt-chg-sw") == 2  # two different "from": two lines
+    rows = [{"id": i, "name": "Attribute", "from": "str", "to": "int"} for i in (1, 2, 3)]
+    grouped = str(macro(view["version"], [], "", "Monk", [], {**changes, "switched": rows}))
+    assert grouped.count("pt-chg-sw") == 1 and "&times; 3" in grouped

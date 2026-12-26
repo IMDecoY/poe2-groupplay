@@ -4,12 +4,13 @@ merging omens, labels/kinds per spec §4.1, and the Rule↔simulator contract
 
 from __future__ import annotations
 
+import re
 from dataclasses import replace
 
 import pytest
 
 from poe2gp.craft_data import FORGEMARK_MATERIALS, Base, CraftData, Mod, load_craft_data
-from poe2gp.craft_effects import find_omen, rule_label
+from poe2gp.craft_effects import find_omen, rule_for_currency, rule_label
 from poe2gp.craft_rules import (
     BONE_RULES,
     CHANGED,
@@ -22,6 +23,7 @@ from poe2gp.craft_rules import (
     RULE_BY_NAME,
     RULES,
     UNVERIFIED,
+    _is_crafting,
     check_rules,
     combine,
 )
@@ -394,3 +396,24 @@ def test_real_sinistral_alchemy_and_homogenising_coronation_rules() -> None:
     assert outs and all(s.mods[-1].mod_id.startswith("P") for _, s in outs)  # shares "life"
     target = lambda s: len(s.mods) == 2  # noqa: E731
     assert p_success(magic, regal, target, data) == 1.0
+
+
+def test_sanguar_and_bloodbound_essences_are_not_upgrades() -> None:
+    """1.0.1: "Essence of the Sanguar" removes a random modifier instead of upgrading, and
+    "Bloodbound Essence" (no "Essence of " prefix) does the same for martial weapons: the
+    "Essence upgrade" family must not catch either, and each has its own remove_add rule."""
+    upgrade = RULE_BY_NAME["Essence upgrade"]
+    for name in ("Essence of the Sanguar", "Bloodbound Essence"):
+        assert not re.match(upgrade.data_pattern or "", name), name
+        assert rule_for_currency(name) is not None
+        assert rule_for_currency(name) is RULE_BY_NAME[name]
+        rule = RULE_BY_NAME[name]
+        assert rule.kind == "essence" and rule.label == GAME
+        assert rule.params["mode"] == "remove_add" and rule.applies_to == ("rare",)
+        assert "fractured" not in rule.params
+        assert not upgrade.modifies and rule.modifies == ()  # not in the omens' list
+
+
+def test_bloodbound_essence_is_a_crafting_item() -> None:
+    assert _is_crafting("Bloodbound Essence")
+    assert not _is_crafting("Bloodbound Essence X")

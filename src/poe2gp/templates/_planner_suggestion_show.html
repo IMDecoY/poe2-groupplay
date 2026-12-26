@@ -4,7 +4,7 @@
 {% from "_tree.html" import passive_tree %}
 <section class="pl-result pl-adv-result" aria-label="Details of {{ sh.title }}">
   <header class="pl-result-head">
-    <p class="pl-result-swap"><span class="pl-slot-tag">{{ sh.slot }}</span>
+    <p class="pl-result-swap">{% if sh.slot %}<span class="pl-slot-tag">{{ sh.slot }}</span>{% endif %}
       {% if sh.old_name or sh.new_name %}<span class="muted">{{ sh.old_name or "empty" }}</span> <span aria-hidden="true">&rarr;</span><span class="visually-hidden">changes to</span> <strong>{{ sh.new_name or sh.title }}</strong>{% else %}<strong>{{ sh.title }}</strong>{% endif %}</p>
     <p class="pl-ehp pl-d-{{ sh.ehp.cls }}">
       <span class="pl-ehp-label">Effective HP</span>
@@ -13,7 +13,7 @@
     </p>
   </header>
   <p class="muted pl-note">Shown from the stored check: nothing was calculated again.</p>
-  {{ needs_block(sh.needs, sh.loses) }}
+  {{ needs_block(sh.needs, sh.loses, sh.worse) }}
   {% if sh.tree %}<p><strong>Passive tree:</strong> {{ sh.tree }}.</p>{% endif %}
   {% if sh.tree_view %}
   <div class="pl-tree-show">
@@ -21,14 +21,15 @@
     {{ passive_tree(sh.tree_view.version, sh.tree_view.nodes, sh.tree_view.ascendancy, sh.tree_view.class_name, sh.tree_view.notables, sh.tree_view.changes) }}
   </div>
   {% endif %}
-  {% if sh.pair %}
+  {% for pr in sh.pairs %}
   <div class="pl-pair">
-    {{ diff_pair(sh.pair, "adv" ~ sh.id) }}
-    {{ raw_box(sh.raw_after, "adv" ~ sh.id) }}
+    {% if sh.pairs|length > 1 %}<h4 class="pl-rt-pair-h">{{ pr.slot or "Item" }}</h4>{% endif %}
+    {{ diff_pair(pr, "adv" ~ sh.id ~ "-" ~ loop.index) }}
+    {% if loop.first %}{{ raw_box(sh.raw_after, "adv" ~ sh.id) }}{% endif %}
   </div>
-  {% endif %}
-  <div class="pl-result-body{% if sh.pair %} pl-result-body-pair{% endif %}">
-    {% if sh.card and not sh.pair %}<div class="pl-itemcard">{{ card_body(sh.card, "adv" ~ sh.id) }}</div>{% endif %}
+  {% endfor %}
+  <div class="pl-result-body{% if sh.pairs %} pl-result-body-pair{% endif %}">
+    {% if sh.card and not sh.pairs %}<div class="pl-itemcard">{{ card_body(sh.card, "adv" ~ sh.id) }}</div>{% endif %}
     <div class="pl-delta">
       <div class="table-wrap">
         <table class="pl-table">

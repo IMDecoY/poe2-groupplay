@@ -18,11 +18,19 @@
     </p>
     <p class="muted pl-owner">by {{ owner }}{% if not can_edit %} &middot; <span class="pl-readonly">read only</span>{% endif %}</p>
   </div>
-  {% if plan.goal_text or (goal and goal.pob_url) %}
+  {% if plan.goal_text or goal %}
   <div class="pl-goal">
     <h2>Goal</h2>
     {% if plan.goal_text %}<p class="pl-prose">{{ plan.goal_text }}</p>{% endif %}
-    {% if goal and goal.pob_url %}<p><a href="{{ goal.pob_url|safe_href }}" target="_blank" rel="noopener noreferrer">Goal build on pobb.in<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
+    {% if goal %}
+    <p class="pl-sub">
+      {% if goal.label %}<strong>{{ goal.label }}</strong>{% endif %}
+      {% if goal_info.get("ascendancy") or goal_info.get("class") %}<span>{{ goal_info.get("ascendancy") or goal_info.get("class") }}</span>{% endif %}
+      {% if goal_info.get("level") %}<span>level {{ goal_info.level }}</span>{% endif %}
+      {% if goal_info.get("main_skill") %}<span>{{ goal_info.main_skill }}</span>{% endif %}
+    </p>
+    {% if goal.pob_url %}<p><a href="{{ goal.pob_url|safe_href }}" target="_blank" rel="noopener noreferrer">Open the goal's source<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
+    {% endif %}
   </div>
   {% endif %}
 </header>
@@ -37,10 +45,59 @@
 {% endif %}
 
 <nav class="pl-jump" aria-label="On this page">
-  <a href="#stats">Stats</a><a href="#next">Next up</a>{% if can_edit %}<a href="#paste">Try an item</a>{% endif %}<a href="#candidates">Candidates</a><a href="#advisor">Advisor</a><a href="#gear">Gear</a><a href="#history">History</a>
+  <a href="#stats">Stats</a><a href="#next">Next up</a>{% if can_edit %}<a href="#goal">Goal</a><a href="#paste">Try an item</a>{% endif %}<a href="#candidates">Candidates</a><a href="#advisor">Advisor</a><a href="#gear">Gear</a><a href="#history">History</a>
 </nav>
 
 {% if can_edit %}
+<details class="panel pl-manage" id="goal"{% if form.goal_open or not goal %} open{% endif %}>
+  <summary>Goal build</summary>
+  <div class="pl-manage-body">
+    {# the form jumps to this panel, so the page-top error would be off screen #}
+    {% if error and form.goal_open %}<p class="pl-alert pl-alert-error">{{ error }}</p>{% endif %}
+    {% if form.goal_choices %}
+    <p><strong>{{ form.goal_title or "That page" }}</strong> has several builds. Which one is your goal?</p>
+    <ul class="pl-goal-choices">
+      {% for choice in form.goal_choices %}
+      <li>
+        <form method="post" action="{{ plan_url }}/goal#goal" class="stack pl-form">
+          <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+          <input type="hidden" name="source" value="{{ choice.url }}">
+          <input type="hidden" name="label" value="{{ form.goal_title or "" }}">
+          <p><strong>{{ choice.text }}</strong>{% if choice.url %} <a href="{{ choice.url|safe_href }}" target="_blank" rel="noopener noreferrer">{{ choice.url }}<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}</p>
+          <div class="pl-row"><button type="submit">Use this build<span class="visually-hidden">: {{ choice.text }}</span></button></div>
+        </form>
+      </li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% if form.goal_help %}
+    <p class="pl-alert pl-alert-warn" role="status">{{ form.goal_help }}
+      {% if form.goal_link %}<a href="{{ form.goal_link|safe_href }}" target="_blank" rel="noopener noreferrer">Open the page<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}
+    </p>
+    {% if form.goal_links %}
+    <ul class="pl-goal-choices">
+      {% for choice in form.goal_links %}
+      <li>{{ choice.text }}{% if choice.url %} <a href="{{ choice.url|safe_href }}" target="_blank" rel="noopener noreferrer">{{ choice.url }}<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}</li>
+      {% endfor %}
+    </ul>
+    {% endif %}
+    {% endif %}
+    <form method="post" action="{{ plan_url }}/goal#goal" class="stack pl-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>pobb.in link, guide video, forum thread, player page or PoB code
+        <textarea name="source" rows="3" class="pl-mono" required maxlength="250000">{{ form.goal_source or "" }}</textarea>
+      </label>
+      {% if form.goal_link %}<input type="hidden" name="link" value="{{ form.goal_link }}">{% endif %}
+      <div class="pl-row"><button type="submit">Set goal</button></div>
+    </form>
+    {% if goal %}
+    <form method="post" action="{{ plan_url }}/goal/clear#goal" class="stack pl-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <div class="pl-row"><button type="submit">Remove goal build</button></div>
+    </form>
+    {% endif %}
+  </div>
+</details>
 <details class="panel pl-manage">
   <summary>Plan settings</summary>
   <div class="pl-manage-body">

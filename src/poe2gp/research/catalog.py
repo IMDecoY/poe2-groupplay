@@ -38,7 +38,10 @@ WIKI_BASE = "https://www.poe2wiki.net/wiki/"
 ICON_BASE = "https://cdn.poe2db.tw/image/"
 
 # poe2db item-class pages (https://poe2db.tw/us/<name>) holding the base types that can be
-# equipped; the page name doubles as the entry's category ("Body_Armours" -> "Body Armours").
+# equipped; the page name doubles as the entry's category ("Body_Armours" -> "Body Armours"),
+# except where _CATEGORY_OF says otherwise: poe2db split "Shields" into Tower_Shields,
+# Crest_Shields and Targes (its "Shields" page no longer lists base items), but the rest of the
+# code keys off the category "Shields".
 BASE_CLASSES: tuple[str, ...] = (
     "Claws",
     "Daggers",
@@ -59,7 +62,9 @@ BASE_CLASSES: tuple[str, ...] = (
     "Traps",
     "Talismans",
     "Quivers",
-    "Shields",
+    "Tower_Shields",
+    "Crest_Shields",
+    "Targes",
     "Bucklers",
     "Foci",
     "Gloves",
@@ -76,6 +81,11 @@ BASE_CLASSES: tuple[str, ...] = (
 )
 
 KINDS = ("unique", "tablet", "tablet_mod", "map", "base")
+
+# Pages whose name is not the category of their entries.
+_CATEGORY_OF: dict[str, str] = dict.fromkeys(
+    ("Tower_Shields", "Crest_Shields", "Targes"), "Shields"
+)
 
 _WS = re.compile(r"\s+")
 _BR = re.compile(r"<br\s*/?>", re.I)
@@ -311,7 +321,7 @@ def parse_bases(html: str, category: str | None = None) -> list[CatalogEntry]:
         if base is None:
             continue
         name = _text(base.group(2))
-        if not name:
+        if not name or name.startswith("[DNT"):  # poe2db's developer placeholders, not items
             continue
         requirements = _requirements(card)
         entries.append(
@@ -512,12 +522,16 @@ def fetch_catalog(
     """Download the pages (unique, tablet, maps, one per base item class) and parse them; a page
     that is not HTTP 200 is skipped (its kinds come back empty) and its URL appended to ``failed``
     when given, so a caller can tell one missing item class from a healthy refresh. Two seconds
-    between pages."""
+    between pages; a base page that answers 200 but holds no base cards (poe2db re-organised the
+    page, e.g. "Shields") is treated like a failure too, so it does not vanish silently."""
     pause = sleep or time.sleep  # looked up per call, so tests can patch time.sleep
     result: dict[str, list[dict[str, Any]]] = {kind: [] for kind in KINDS}
     parsers = {"unique": parse_uniques, "tablet": parse_tablets, "map": parse_maps}
     pages: list[tuple[str, str, str | None]] = [(url, key, None) for url, key in PAGES]
-    pages += [(DB_BASE + name, "base", name.replace("_", " ")) for name in BASE_CLASSES]
+    pages += [
+        (DB_BASE + name, "base", _CATEGORY_OF.get(name, name.replace("_", " ")))
+        for name in BASE_CLASSES
+    ]
     seen_bases: set[str] = set()
     for i, (url, key, category) in enumerate(pages):
         if i:
@@ -529,7 +543,13 @@ def fetch_catalog(
                 failed.append(url)
             continue
         if key == "base":
-            for entry in parse_bases(resp.text, category):
+            entries = parse_bases(resp.text, category)
+            if not entries:
+                logger.warning("catalog base page %s has no base items, skipped", url)
+                if failed is not None:
+                    failed.append(url)
+                continue
+            for entry in entries:
                 if _key(entry.name) not in seen_bases:  # the same base can sit in two classes
                     seen_bases.add(_key(entry.name))
                     result["base"].append(entry.to_dict())

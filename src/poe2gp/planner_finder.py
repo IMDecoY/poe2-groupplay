@@ -41,11 +41,11 @@ from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
-from . import db, planner, planner_market, planner_patch
+from . import db, planner, planner_combos, planner_goal, planner_market, planner_patch
 from . import planner_conditions as conds
 from . import planner_costs as costs
 from . import planner_value as pv
-from .planner_options import LEVERS, Option, Variant
+from .planner_options import LEVERS, Near, Option, Variant
 from .pob_engine import variants as pv_variants
 from .pob_engine.codec import code_to_xml
 from .pob_engine.types import (
@@ -56,6 +56,7 @@ from .pob_engine.types import (
     EvalResult,
     Swap,
 )
+from .pob_engine.xmledit import apply_edits
 from .trade_api import TradeBudgetExceeded, TradeClient, TradeError, TradeRateLimited
 
 if TYPE_CHECKING:
@@ -67,9 +68,20 @@ log = logging.getLogger(__name__)
 
 TRIGGERS = ("import", "bought", "carry", "manual", "cli")
 RERUN_TRIGGERS = ("import", "bought", "carry")  # absorbed by an active run: queue a follow-up
-MAX_EVALS = 1500
-MAX_SECONDS = 20 * 60
+MAX_EVALS = 1900
+MAX_SECONDS = 30 * 60
+# of those, held back for combinations and the route (spec 2026-12-25 §4.5): the early levers
+# stop there, "combo" then runs with the whole rest
+RESERVE_EVALS = 300
+RESERVE_S = 480.0
+# the goal lever gets a share of the trade budget on top of the others' 20 searches
+GOAL_SEARCHES = 8
+GOAL_FETCHES = 16
+MAX_TRADE_WAIT_S = 20 * 60.0  # one wait for the trade rate limit, below STALE_HEARTBEAT_S
+MAX_DECIDE = 8  # "You decide" options kept per run (spec §4.2)
+NEAR_PER_SLOT = 5  # near misses kept per slot (spec 2026-12-25 §4.3)
 MAX_STORED = 60
+COMBO_PLACES = 10  # of the MAX_STORED rows, kept for combinations (spec 2026-12-25 §4.6)
 TOP_PER_VIEW = 30
 GAP_OPTIONS = 5
 RUNS_KEPT = 3
@@ -216,6 +228,7 @@ class FinderRun:
     heartbeat_at: str | None
     stale: bool = False  # the plan's current snapshot or carry moved on since this run
     rerun: bool = False  # a trigger arrived meanwhile: a follow-up run starts when this ends
+    route: dict[str, Any] | None = None  # the route to the goal (planner_combos), if one was made
 
     @property
     def active(self) -> bool:
@@ -270,6 +283,11 @@ class Suggestion:
         return [int(i) for i in self.patch.get("alternative_partly_ids", [])]
 
     @property
+    def decide(self) -> str:
+        """The reason a "You decide" option is shown with ("" for a ranked one)."""
+        return str(self.variant.get("meta", {}).get("decide") or "")
+
+    @property
     def title_(self) -> str:  # pragma: no cover - alias for readability in templates
         return self.title
 
@@ -283,6 +301,18 @@ class GapGroup:
 
 def _carry_hash(code: str | None) -> str:
     return hashlib.sha256(code.encode()).hexdigest()[:16] if code else ""
+
+
+def _route_of(text: str | None) -> dict[str, Any] | None:
+    """The stored route; None when there is none or the text is not a JSON object."""
+    if not text:
+        return None
+    try:
+        data = json.loads(text)
+    except ValueError:
+        log.warning("advisor: a stored route is not valid JSON")
+        return None
+    return data if isinstance(data, dict) else None
 
 
 def _run(row: sqlite3.Row, plan: planner.Plan | None, carry_hash: str) -> FinderRun:
@@ -311,6 +341,7 @@ def _run(row: sqlite3.Row, plan: planner.Plan | None, carry_hash: str) -> Finder
         heartbeat_at=row["heartbeat_at"],
         stale=stale,
         rerun=bool(row["rerun"]),
+        route=_route_of(row["route_json"]),
     )
 
 
@@ -377,6 +408,21 @@ def _all_suggestions(conn: sqlite3.Connection, run_id: int) -> list[Suggestion]:
     return [_suggestion(r) for r in rows]
 
 
+def _ranked_suggestions(conn: sqlite3.Connection, run_id: int) -> list[Suggestion]:
+    """The stored rows that are ranked options (a "You decide" row has ``meta.decide``)."""
+    return [s for s in _all_suggestions(conn, run_id) if not s.decide]
+
+
+def decide_view(conn: sqlite3.Connection, plan_id: int) -> list[Suggestion]:
+    """The "You decide" options of the current, fresh run (highest U first); [] without one."""
+    run = current_run(conn, plan_id)
+    if run is None:
+        return []
+    decide = [s for s in _all_suggestions(conn, run.id) if s.decide]
+    decide.sort(key=lambda s: -s.value_u)
+    return decide
+
+
 def list_suggestions(
     conn: sqlite3.Connection,
     plan_id: int,
@@ -393,7 +439,7 @@ def list_suggestions(
     run = get_run(conn, run_id) if run_id is not None else current_run(conn, plan_id)
     if run is None or run.plan_id != plan_id:
         return []
-    rows = _all_suggestions(conn, run.id)
+    rows = _ranked_suggestions(conn, run.id)
     plan = planner.get_plan(conn, plan_id)
     if view == "best":
         return pv.rank_best_value(rows)[:limit]
@@ -419,7 +465,7 @@ def gap_view(conn: sqlite3.Connection, plan_id: int) -> list[GapGroup]:
     groups: dict[str, GapGroup] = {
         str(g["key"]): GapGroup(str(g["key"]), str(g["label"])) for g in run.base.get("gaps", [])
     }
-    for sug in _all_suggestions(conn, run.id):
+    for sug in _ranked_suggestions(conn, run.id):
         for gap in sug.gaps:
             key = str(gap["key"])
             group = groups.setdefault(key, GapGroup(key, str(gap.get("label", key))))
@@ -444,7 +490,7 @@ def audit(conn: sqlite3.Connection, plan_id: int) -> list[planner_patch.StepAudi
     if snap is None:
         return []
     run = current_run(conn, plan_id)
-    stored = _all_suggestions(conn, run.id) if run else []
+    stored = _ranked_suggestions(conn, run.id) if run else []
     targets = planner.get_targets(conn, plan_id=plan_id)
     return planner_patch.audit_steps(
         planner.get_steps(conn, plan_id),
@@ -838,6 +884,13 @@ class Context:
     carry_xml: str | None = None
     base_buffs: str | None = None
     base_dps_without: float | None = None
+    # the goal snapshot (spec 2026-12-25 §4.2): XML, its items and its stored stats; all unset
+    # when the plan has no goal or the engine refuses it
+    goal_xml: str | None = None
+    goal_items: dict[str, EquippedItem] = field(default_factory=dict)
+    goal_stats: dict[str, float | None] = field(default_factory=dict)
+    # unspent passive points of the current build; read on first use by the combinations
+    unspent: int | None = None
     # the config every evaluation uses (default-ON options forced off, V-10) and what that did
     config: conds.ConfigPlan = field(default_factory=conds.ConfigPlan)
     assumed_off: list[dict[str, Any]] = field(default_factory=list)
@@ -876,6 +929,17 @@ class Runner:
         self.notes: list[str] = []
         self.dropped: list[tuple[str, list[str]]] = []
         self.options: dict[str, Option] = {}
+        # near misses by variant key (spec 2026-12-25 §4.3), at most NEAR_PER_SLOT each
+        self.near: dict[str, Near] = {}
+        # "You decide" options: charms, removed active gems (spec §4.2); never ranked
+        self.decide: list[Option] = []
+        self.goal_missing: list[dict[str, str]] = []
+        # the evaluation of the latest scoring, also when it broke a rule: the route says why
+        self.last_result: EvalResult | None = None
+        # the route to the goal (planner_combos.build_route); None without a goal
+        self.route: dict[str, Any] | None = None
+        self.reserve_s = 0.0
+        self.reserve_evals = 0
         self.lever_evals: dict[str, int] = {}
         self.lever = ""
         self.engine_errors = 0
@@ -889,8 +953,8 @@ class Runner:
 
     def check_budget(self) -> None:
         if (
-            self.evals >= self.env.max_evals
-            or self.env.clock() - self._started > self.env.max_seconds
+            self.evals >= self.env.max_evals - self.reserve_evals
+            or self.env.clock() - self._started > self.env.max_seconds - self.reserve_s
         ):
             raise BudgetReached
 
@@ -914,8 +978,9 @@ class Runner:
         if trade is None:
             raise TradeError("trade not available")
         if hasattr(trade, "max_wait_s"):
-            left = self.env.max_seconds - (self.env.clock() - self._started)
-            trade.max_wait_s = max(1.0, left)
+            left = self.env.max_seconds - self.reserve_s - (self.env.clock() - self._started)
+            # a longer wait would reach STALE_HEARTBEAT_S and the run would count as dead
+            trade.max_wait_s = min(max(1.0, left), MAX_TRADE_WAIT_S)
         return trade
 
     def note(self, text: str) -> None:
@@ -933,11 +998,20 @@ class Runner:
 
     # scoring --------------------------------------------------------------------------
 
+    def variant_xml(self, variant: Variant) -> str:
+        """The build XML the variant is measured on: the run's XML, or it with the variant's
+        gem/attribute edits applied. WHY never cached: a gem edit changes a few bytes of a big
+        document, and the same variant is scored under several configs."""
+        if variant.edits is None:
+            return self.ctx.xml
+        return apply_edits(self.ctx.xml, variant.edits)
+
     def _evaluate(self, variant: Variant, cfg: dict[str, bool] | None = None) -> EvalResult | None:
         self.spend(1)
         try:
+            xml = self.variant_xml(variant)  # inside the try: a bad edit rejects the variant
             return self.engine.evaluate(
-                self.ctx.xml,
+                xml,
                 variant.swaps,
                 variant.custom_mods,
                 tree=variant.tree,
@@ -969,7 +1043,11 @@ class Runner:
             return float(own) if isinstance(own, int | float) and own > 0 else None
         self.spend(1)
         buffs = self.engine.export_buffs(
-            ctx.xml, variant.swaps, variant.custom_mods, tree=variant.tree, **_cfg_kwargs(cfg)
+            self.variant_xml(variant),
+            variant.swaps,
+            variant.custom_mods,
+            tree=variant.tree,
+            **_cfg_kwargs(cfg),
         )
         if buffs == base_buffs:
             return base.dps  # defence-only change: the carry gets the same buffs
@@ -1030,7 +1108,7 @@ class Runner:
         False) must not list the variant again in ``dropped``."""
         ctx = self.ctx
         base_stats, base, base_buffs = self.base_for(cfg)
-        result = self._evaluate(variant, cfg)
+        result = self.last_result = self._evaluate(variant, cfg)
         if result is None:
             return None
         if variant.tree is not None:
@@ -1045,6 +1123,32 @@ class Runner:
         if found:
             if record_drops:
                 self.dropped.append((variant.key, found))
+                own = result.stats.get("DamageDPS") if ctx.carry_xml is None else base.dps
+                near_dps = float(own) if isinstance(own, int | float) and own > 0 else None
+                # lost damage is never repaired by another change: no near miss then
+                lost = pv.damage_lost(base, pv.measure(result.stats, near_dps))
+                if pv.fixable(found) and not lost:
+                    # a near miss: the stats are known, only a linked carry's damage is assumed
+                    # unchanged (no extra evaluation)
+                    # score() sets these only for variants that pass; a combination needs them
+                    variant.cond_vars = conds.new_condition_vars(
+                        result.conditions, ctx.config.base_lines
+                    )
+                    variant.loses = conds.lost_sources(variant.swaps, ctx.config.sources)
+                    near = Option(
+                        variant,
+                        dict(result.stats),
+                        pv.value(
+                            base,
+                            pv.measure(result.stats, near_dps),
+                            base_stats,
+                            result.stats,
+                            ctx.targets_norm,
+                        ),
+                        cost,
+                        pv.gap_changes(base_stats, result.stats, ctx.targets_norm),
+                    )
+                    self._keep_near(near, found)
             return None
         try:
             dps = self._dps(variant, result.stats, cfg, base, base_buffs)
@@ -1059,7 +1163,7 @@ class Runner:
         new_measure = pv.measure(result.stats, dps)
         if pv.damage_lost(base, new_measure):
             if record_drops:
-                self.dropped.append((variant.key, ["damage lost"]))
+                self.dropped.append((variant.key, [pv.T_DAMAGE_LOST]))
             return None
         breakdown = pv.value(base, new_measure, base_stats, result.stats, ctx.targets_norm)
         gaps = pv.gap_changes(base_stats, result.stats, ctx.targets_norm)
@@ -1108,6 +1212,24 @@ class Runner:
         old = self.options.get(option.variant.key)
         if old is None or option.value_u > old.value_u:
             self.options[option.variant.key] = option
+
+    def _keep_near(self, near: Option, reasons: list[str]) -> None:
+        """Keep a near miss; per slot the ``NEAR_PER_SLOT`` highest-U ones survive. A "You
+        decide" variant is none: near misses feed the combinations, which are ranked."""
+        if near.variant.meta.get("decide"):
+            return
+        key = near.variant.key
+        old = self.near.get(key)
+        if old is not None and near.value_u <= old.option.value_u:
+            return
+        self.near[key] = Near(near, list(reasons))
+        slot = near.variant.slot
+        in_slot = sorted(
+            (n for n in self.near.values() if n.option.variant.slot == slot),
+            key=lambda n: -n.option.value_u,
+        )
+        for keep in in_slot[NEAR_PER_SLOT:]:
+            del self.near[keep.option.variant.key]
 
 
 # --------------------------------------------------------------------------- generators
@@ -1566,7 +1688,7 @@ def _lever_tree(runner: Runner) -> None:
                 tree={"alloc": [int(cand["id"])]},
                 meta={"alloc": [cand["name"]], "points": points},
             )
-            option = runner.score(variant, costs.respec(points))
+            option = runner.score(variant, costs.free_points(points, unspent))
             if option is not None and option.value_u >= pv.MIN_VALUE:
                 runner.collect(option)
     # (c) pairs: a safe removal frees the one point a notable is missing. A notable that already
@@ -1593,9 +1715,22 @@ def _lever_tree(runner: Runner) -> None:
                     runner.collect(option)
 
 
+def _lever_goal(runner: Runner) -> None:
+    runner.lever = "goal"
+    if runner.ctx.goal_xml is None:
+        return
+    planner_goal.lever_goal(runner)
+
+
 def _lever_replace(runner: Runner) -> None:
     runner.lever = "replace"
     planner_market.sweep(runner, runner.env.market_slots)
+
+
+def _lever_combo(runner: Runner) -> None:
+    """Combinations, then the route, in the time the early levers left (spec §4.5)."""
+    planner_combos.lever_combo(runner)
+    runner.route = planner_combos.build_route(runner)
 
 
 _LEVER_FUNCS: dict[str, Callable[[Runner], None]] = {
@@ -1604,8 +1739,21 @@ _LEVER_FUNCS: dict[str, Callable[[Runner], None]] = {
     "catalyst": _lever_catalyst,
     "runes": _lever_runes,
     "tree": _lever_tree,
+    "goal": _lever_goal,
     "replace": _lever_replace,
+    "combo": _lever_combo,
 }
+
+
+def _reserves(env: FinderEnv) -> bool:
+    """True when the run keeps part of its budget for combinations and the route: only when
+    "combo" is configured AND implemented, and only with a budget big enough for the reserve to
+    mean something (tiny test budgets run without one)."""
+    return (
+        "combo" in env.levers
+        and "combo" in _LEVER_FUNCS
+        and (env.max_seconds > 2 * RESERVE_S and env.max_evals > 2 * RESERVE_EVALS)
+    )
 
 
 # --------------------------------------------------------------------------- execution
@@ -1643,6 +1791,7 @@ def _context(
         counter[0] += 1
         base_result = engine.evaluate(xml, **cfg_kw)
     items = engine.item_texts(xml)
+    goal_xml, goal_items, goal_stats = _goal_of(engine, conn, plan)
     targets = planner.get_targets(conn, plan_id=plan.id)
     targets_norm = [
         {"stat": t.stat, "op": t.op, "value": t.value, "label": t.label} for t in targets
@@ -1668,6 +1817,9 @@ def _context(
         gaps=pv.base_gaps(base_result.stats, targets_norm),
         config=config,
         assumed_off=_assumed_off(engine, xml, config, default_result, base_result, counter),
+        goal_xml=goal_xml,
+        goal_items=goal_items,
+        goal_stats=goal_stats,
     )
     carry_code = planner.get_carry_code(conn, plan.id)
     if carry_code:
@@ -1690,6 +1842,29 @@ def _context(
             base_result.stats, float(own) if isinstance(own, int | float) and own > 0 else None
         )
     return ctx
+
+
+def _goal_of(
+    engine: Any, conn: sqlite3.Connection, plan: planner.Plan
+) -> tuple[str | None, dict[str, EquippedItem], dict[str, float | None]]:
+    """The goal snapshot's XML, its items and its stored stats (spec 2026-12-25 §4.2); all
+    unset when the plan has no goal or the engine refuses the goal's XML. ``EngineUnavailable``
+    passes through: the whole run has no engine then."""
+    try:
+        goal = planner.get_goal(conn, plan)
+    except KeyError:
+        log.warning("advisor: the goal snapshot of plan %s is gone", plan.id)
+        return None, {}, {}
+    if goal is None:
+        return None, {}, {}
+    try:
+        xml = goal.xml
+        return xml, engine.item_texts(xml), dict(goal.stats)
+    except EngineUnavailable:
+        raise
+    except (EngineError, EngineInputError) as exc:
+        log.warning("advisor: the goal build of plan %s is refused: %s", plan.id, exc)
+        return None, {}, {}
 
 
 def _ratio(a: float | None, b: float | None) -> float | None:
@@ -1793,14 +1968,28 @@ def execute_run(conn: sqlite3.Connection, run_id: int, env: FinderEnv) -> Finder
             (planner._dumps(_base_json(ctx, plan)), run_id),
         )
         note = ""
+        if ctx.goal_xml is not None and "goal" in env.levers and env.trade is not None:
+            # the goal lever gets its own share of the trade budget (spec 2026-12-25 §4.5)
+            env.trade.max_searches += GOAL_SEARCHES
+            env.trade.max_fetches += GOAL_FETCHES
+        combo = "combo" in env.levers and "combo" in _LEVER_FUNCS
+        if combo and _reserves(env):
+            runner.reserve_evals, runner.reserve_s = RESERVE_EVALS, RESERVE_S
         try:
             for lever in LEVERS:
-                if lever not in env.levers:
+                if lever == "combo" or lever not in env.levers:
                     continue
                 runner.progress(lever)
                 _LEVER_FUNCS[lever](runner)
         except BudgetReached:
-            note = NOTE_BUDGET
+            note = NOTE_BUDGET  # the reserve stays for "combo"
+        if combo:
+            runner.reserve_evals, runner.reserve_s = 0, 0.0
+            try:
+                runner.progress("combo")
+                _LEVER_FUNCS["combo"](runner)
+            except BudgetReached:
+                note = NOTE_BUDGET
         notes = [n for n in ([note] if note else []) + runner.notes if n]
         runner.progress("saving")
         _store(conn, runner, run_id)
@@ -1830,15 +2019,16 @@ def execute_run(conn: sqlite3.Connection, run_id: int, env: FinderEnv) -> Finder
 # --------------------------------------------------------------------------- selection, storage
 
 
-def select_options(
-    options: Sequence[Option], budget_div: float | None, gaps: list[dict[str, Any]]
+def _select_singles(
+    options: Sequence[Option], budget_div: float | None, gaps: list[dict[str, Any]], places: int
 ) -> list[Option]:
-    """At most ``MAX_STORED`` options: patch alternatives first, then the top of both views,
-    then the cheapest ways to improve each failing check."""
+    """Up to ``places`` options: patch alternatives first, then the top of both views, then
+    the cheapest ways to improve each failing check. A combination is never chosen here (it
+    has its own places)."""
     chosen: list[Option] = []
 
     def add(opt: Option) -> None:
-        if opt not in chosen and len(chosen) < MAX_STORED:
+        if opt.lever != "combo" and opt not in chosen and len(chosen) < places:
             chosen.append(opt)
 
     best = pv.rank_best_value(options)[:TOP_PER_VIEW]
@@ -1859,6 +2049,36 @@ def select_options(
     return chosen
 
 
+def select_options(
+    options: Sequence[Option], budget_div: float | None, gaps: list[dict[str, Any]]
+) -> list[Option]:
+    """At most ``MAX_STORED`` options. Up to ``COMBO_PLACES`` of them are kept for the
+    combinations (best U first), so 60 good single options cannot crowd them out; places the
+    combinations do not use go to the singles. Without combinations this is exactly the
+    selection of the singles alone."""
+    singles = [o for o in options if o.lever != "combo"]
+    combos = sorted(
+        (o for o in options if o.lever == "combo"), key=lambda o: (-o.value_u, o.variant.key)
+    )[:COMBO_PLACES]
+    chosen = _select_singles(singles, budget_div, gaps, MAX_STORED - len(combos))
+    return [*chosen, *combos]
+
+
+def _route_with_ids(
+    route: dict[str, Any] | None, stored: Sequence[Option]
+) -> dict[str, Any] | None:
+    """The route with each step's ``suggestion_id`` added when its option was stored (a step
+    whose option the selection left out has none; the page then offers no "add" for it)."""
+    if route is None:
+        return None
+    ids = {o.variant.key: o.suggestion_id for o in stored if o.suggestion_id is not None}
+    steps = []
+    for step in route.get("steps", []):
+        found = ids.get(step.get("suggestion_key"))
+        steps.append({**step, "suggestion_id": found} if found is not None else dict(step))
+    return {**route, "steps": steps}
+
+
 def _store(conn: sqlite3.Connection, runner: Runner, run_id: int) -> None:
     ctx = runner.ctx
     options = list(runner.options.values())
@@ -1870,36 +2090,24 @@ def _store(conn: sqlite3.Connection, runner: Runner, run_id: int) -> None:
         for opt in chosen:
             if opt.variant.cond_vars:
                 runner.attach_needs(opt)
+    # without a reason it could not be told apart from a ranked option: drop it before the cap
+    decide = [o for o in runner.decide if o.variant.meta.get("decide")]
+    if len(decide) < len(runner.decide):
+        log.warning(
+            "advisor: %d you-decide options without a reason", len(runner.decide) - len(decide)
+        )
+    decide = sorted(decide, key=lambda o: -o.value_u)[:MAX_DECIDE]
     with db.transaction(conn):
         for opt in chosen:
-            cur = conn.execute(
-                "INSERT INTO planner_suggestions (run_id, plan_id, lever, slot, title, detail, "
-                "variant_json, stats_json, delta_json, value_u, cost_div, net_cost_div, cost_kind, "
-                "cost_note, temporary_step_id, patch_warning, patch_json, gaps_json, trade_url) "
-                "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                (
-                    run_id,
-                    ctx.plan.id,
-                    opt.lever,
-                    opt.slot,
-                    opt.title,
-                    opt.variant.detail,
-                    planner._dumps(opt.variant.as_json()),
-                    planner._dumps(opt.stats),
-                    planner._dumps(opt.breakdown.as_dict()),
-                    opt.value_u,
-                    opt.cost.div,
-                    opt.net_cost_div,
-                    opt.cost.kind,
-                    opt.cost.note,
-                    opt.temporary_step_id,
-                    opt.patch_warning,
-                    "{}",
-                    planner._dumps(opt.gaps),
-                    opt.cost.trade_url,
-                ),
+            opt.suggestion_id = _insert_suggestion(conn, run_id, ctx, opt)
+        for opt in decide:
+            _insert_suggestion(conn, run_id, ctx, opt)
+        route = _route_with_ids(runner.route, chosen)
+        if route is not None:
+            conn.execute(
+                "UPDATE planner_finder_runs SET route_json = ? WHERE id = ?",
+                (planner._dumps(route), run_id),
             )
-            opt.suggestion_id = int(cur.lastrowid or 0)
         for opt in chosen:
             if opt.patch_json:
                 patch = dict(opt.patch_json)
@@ -1925,3 +2133,36 @@ def _store(conn: sqlite3.Connection, runner: Runner, run_id: int) -> None:
             "ORDER BY id DESC LIMIT ?)",
             (ctx.plan.id, ctx.plan.id, RUNS_KEPT),
         )
+
+
+def _insert_suggestion(conn: sqlite3.Connection, run_id: int, ctx: Context, opt: Option) -> int:
+    """One stored row; its id lands on ``opt.suggestion_id`` (the patch check needs it)."""
+    cur = conn.execute(
+        "INSERT INTO planner_suggestions (run_id, plan_id, lever, slot, title, detail, "
+        "variant_json, stats_json, delta_json, value_u, cost_div, net_cost_div, cost_kind, "
+        "cost_note, temporary_step_id, patch_warning, patch_json, gaps_json, trade_url) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        (
+            run_id,
+            ctx.plan.id,
+            opt.lever,
+            opt.slot,
+            opt.title,
+            opt.variant.detail,
+            planner._dumps(opt.variant.as_json()),
+            planner._dumps(opt.stats),
+            planner._dumps(opt.breakdown.as_dict()),
+            opt.value_u,
+            opt.cost.div,
+            opt.net_cost_div,
+            opt.cost.kind,
+            opt.cost.note,
+            opt.temporary_step_id,
+            opt.patch_warning,
+            "{}",
+            planner._dumps(opt.gaps),
+            opt.cost.trade_url,
+        ),
+    )
+    opt.suggestion_id = int(cur.lastrowid or 0)
+    return opt.suggestion_id

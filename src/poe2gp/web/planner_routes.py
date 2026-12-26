@@ -34,10 +34,16 @@ from poe2gp.web import planner_advisor_view as adv
 from poe2gp.web import planner_view as pv
 from poe2gp.web import planner_visuals
 from poe2gp.web.deps import get_conn, league_dep, render
+from poe2gp.web.goal_source import (
+    GoalNeedsChoice,
+    GoalNeedsPaste,
+    resolve_goal,
+)
 from poe2gp.web.pob_import_routes import (
     ImportProblem,
     code_from_source,
     pob_fetcher_factory,
+    pobb_page_url,
 )
 
 logger = logging.getLogger(__name__)
@@ -86,6 +92,8 @@ NOTICES = {
     "suggestion_step_exists": "That is already one of your steps.",
     "target_saved": "Target saved.",
     "target_removed": "Target removed.",
+    "goal_saved": "Goal build saved. The page now compares your build with it.",
+    "goal_cleared": "Goal build removed.",
 }
 
 
@@ -387,7 +395,7 @@ def _plan_context(
     engine: Engine,
     *,
     selected_step: int | None = None,
-    tab: str = "best",
+    tab: str = "",
 ) -> dict[str, Any]:
     current = planner.get_current(conn, plan)
     goal = planner.get_goal(conn, plan)
@@ -503,7 +511,7 @@ def _plan_page(
     notice: str | None = None,
     form: dict[str, Any] | None = None,
     selected_step: int | None = None,
-    tab: str = "best",
+    tab: str = "",
     adv_show: dict[str, Any] | None = None,
     status_code: int = 200,
 ) -> HTMLResponse:
@@ -650,7 +658,7 @@ def planner_plan(
     plan_id: int,
     notice: str = "",
     step: int | None = None,
-    tab: str = "best",
+    tab: str = "",
     user: User = Depends(require_user),
     league: Any = Depends(league_dep),
     conn: sqlite3.Connection = Depends(get_conn),
@@ -763,6 +771,96 @@ def planner_import(
     _recalc_quietly(conn, engine, plan.id, user)
     _kick_finder(conn, plan.id, "import", start, engine)
     return _redirect(_plan_url(league, plan.id, notice="imported"))
+
+
+@router.post("/l/{slug}/planner/{plan_id}/goal")
+def planner_goal(
+    request: Request,
+    plan_id: int,
+    source: str = Form("", max_length=250_000),
+    link: str = Form("", max_length=2000),
+    label: str = Form("", max_length=200),
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    engine: Engine = Depends(planner_engine),
+    factory: Callable[[], Any] = Depends(pob_fetcher_factory),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """Set the goal build: a link, guide page or PoB code becomes the comparison build.
+
+    Like planner_import, minus the finder start and step recalculation (neither uses the goal)
+    and minus _over_budget, because a failed goal must still echo the pasted source.
+    """
+    plan = _owned_plan(conn, league, plan_id, user)
+    echo = {"goal_open": True, "goal_source": source[:2000], "goal_link": link}
+    if _rate_limited(conn, user, "plannerimport", IMPORT_LIMIT):
+        return _fail(request, conn, league, user, engine, plan, "Too many imports.", 429, form=echo)
+    if not _engine_ok(engine):
+        return _fail(request, conn, league, user, engine, plan, NO_ENGINE, 503, form=echo)
+    try:
+        goal = resolve_goal(source, link, factory)
+    except ImportProblem as exc:
+        return _fail(
+            request, conn, league, user, engine, plan, exc.message, exc.status_code, form=echo
+        )
+    except GoalNeedsChoice as exc:
+        return _plan_page(
+            request,
+            conn,
+            league,
+            user,
+            engine,
+            plan,
+            form={"goal_open": True, "goal_title": exc.title, "goal_choices": exc.choices},
+        )
+    except GoalNeedsPaste as exc:
+        return _plan_page(
+            request,
+            conn,
+            league,
+            user,
+            engine,
+            plan,
+            form={
+                "goal_open": True,
+                "goal_link": exc.link,
+                "goal_help": exc.message,
+                "goal_links": exc.links,
+            },
+        )
+    if not _charge(conn, user, "plannereval", EVAL_LIMIT, 1):
+        return _fail(request, conn, league, user, engine, plan, LIMIT_MESSAGE, 429, form=echo)
+    try:
+        planner.import_snapshot(
+            conn,
+            engine,
+            plan.id,
+            user,
+            role="goal",
+            code=goal.code,
+            pob_url=goal.url,
+            label=goal.label or label.strip(),
+            source="pobb" if pobb_page_url(goal.url or "") else "code",
+        )
+    except (EngineError, EngineInputError, ValueError) as exc:
+        status, message = _engine_problem(exc)
+        return _fail(request, conn, league, user, engine, plan, message, status, form=echo)
+    return _redirect(_plan_url(league, plan.id, notice="goal_saved"))
+
+
+@router.post("/l/{slug}/planner/{plan_id}/goal/clear")
+def planner_goal_clear(
+    plan_id: int,
+    user: User = Depends(require_user),
+    league: Any = Depends(league_dep),
+    conn: sqlite3.Connection = Depends(get_conn),
+    _csrf: None = Depends(csrf_protect),
+) -> Response:
+    """Detach the goal build; the comparison drops, the goal text (plan settings) stays."""
+    plan = _owned_plan(conn, league, plan_id, user)
+    planner.clear_goal(conn, plan.id, user)
+    return _redirect(_plan_url(league, plan.id, notice="goal_cleared"))
 
 
 # --------------------------------------------------------------------------- evaluate an item
@@ -1125,9 +1223,15 @@ def candidate_recalc(
 # --------------------------------------------------------------------------- steps
 
 
-def _has_effect(status: str, item_text: str | None, slot: str | None, mods: list[str]) -> bool:
+def _has_effect(
+    status: str,
+    item_text: str | None,
+    slot: str | None,
+    mods: list[str],
+    edits: dict[str, Any] | None = None,
+) -> bool:
     """True when a step makes the recalculation call the engine (an open step with an effect)."""
-    return status in pv.OPEN_STEP_STATUSES and bool((item_text and slot) or mods)
+    return status in pv.OPEN_STEP_STATUSES and bool((item_text and slot) or mods or edits)
 
 
 def _recalc_cost(
@@ -1148,15 +1252,24 @@ def _recalc_cost(
             "item_text": step.item_text,
             "slot": step.slot,
             "custom_mods": step.custom_mods,
+            "edits": step.edits,
         }
         if override is not None and override[0] == step.id:
             fields.update(override[1])
         cost += _has_effect(
-            fields["status"], fields["item_text"], fields["slot"], fields["custom_mods"]
+            fields["status"],
+            fields["item_text"],
+            fields["slot"],
+            fields["custom_mods"],
+            fields["edits"],
         )
     if add is not None:
         cost += _has_effect(
-            add.get("status", "planned"), add.get("item_text"), add.get("slot"), add["custom_mods"]
+            add.get("status", "planned"),
+            add.get("item_text"),
+            add.get("slot"),
+            add["custom_mods"],
+            add.get("edits"),
         )
     return cost
 

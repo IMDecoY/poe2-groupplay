@@ -212,3 +212,9 @@ running image uses is in `/opt/pob/POB_REF`.
 | `POE2GP_RESEARCH_CAIMOGU_POSTS` | `/post/` links followed per fetched caimogu.cc board/circle page; they are fetched in the same run (robots.txt respected, counted against the fetch budget; default 8, 0 = off) |
 | `POE2GP_MOBALYTICS_PERMITTED` | Default `false`: mobalytics.gg refuses automated access, so it is searched for snippets only. **Only with written permission from Mobalytics** set this to `true`: the host is then fetched like any other (robots.txt and any block are still respected) |
 | `POE2GP_GGG_CLIENT_ID` / `POE2GP_GGG_CLIENT_SECRET` | Path of Exile API |
+
+## Going back to a version before migration 025
+
+Restore the database backup from before the update together with the old image. The old app on the
+new database would list the "You decide" options as ranked ones and calculate plan steps with gem,
+attribute or tree edits (or kept runes) without them.

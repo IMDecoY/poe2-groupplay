@@ -122,8 +122,8 @@ upgrades" list. Negative or non-numeric values are exit 2.
 
 ### `planner find <id> [--json]`
 
-Runs the upgrade advisor now, in this process (it can take minutes: up to 1500 PoB evaluations or 20
-minutes, and up to 20 trade searches), then prints the advisor section as `planner show` does. `--json` prints
+Runs the upgrade advisor now, in this process (it can take minutes: up to 1900 PoB evaluations or 30
+minutes, and up to 20 trade searches, 28 with a goal build), then prints the advisor section as `planner show` does. `--json` prints
 only the `advisor` object (schema below). Exit 1 if PoB is not installed, the run failed (a fixed error
 text is printed) or another run of the plan is active. The web UI starts the same run in the
 background after an import, a purchase or a carry link.
@@ -265,6 +265,25 @@ status is `planned`, `next` or `bought` (`done` and `skipped` stop counting).
 ]
 ```
 
+## Goal panel
+
+The goal panel (on the plan page, for the plan's owner) sets the build your character is heading
+towards. Paste a pobb.in link, a raw PoB code, a guide video (YouTube), a pathofexile.com forum
+thread, a player page, or text mixing these. The planner reads the page, finds the PoB code and
+stores it as the **goal** snapshot; the slot list and checks then compare your build with it.
+
+Which sites are read and which need a paste:
+
+- **Read automatically:** pobb.in links, YouTube watch pages and pathofexile.com forum threads.
+  A guide page with several builds lists them; you pick one.
+- **Need a paste:** poe.ninja, Maxroll and Mobalytics do not let other sites read their pages.
+  The panel shows the link and asks you to copy the PoB code (or pobb.in link) from it and paste
+  it below; the pasted code keeps that page as the goal's source link.
+
+Setting a goal costs one evaluation and one import from the same limits as the import form.
+"Remove goal build" drops the comparison; the goal *text* (plan settings) is untouched. No step
+recalculation or upgrade check is started: neither uses the goal.
+
 ## Upgrade advisor
 
 The advisor takes the current build and tries one change at a time, each evaluated in PoB:
@@ -272,6 +291,22 @@ roll a line to its maximum (or minimum, for lines that should be low), quality t
 tree nodes (remove a node that only feeds an overcapped resistance, add a nearby notable, or both),
 and swapping in items from the trade site (`replace`, instant buyout only). It never writes steps or
 candidates; the owner decides (web: "Keep as candidate", "Add as step").
+
+### Route to goal, combinations, "You decide"
+
+When the check finds a way to your goal build, the first tab is "Route to goal". It shows how far
+the route gets you (Effective HP, armour, energy shield: today and after the route), then the steps
+in order. Each step works on top of the ones before. A step lists its parts with their prices,
+what it does to your build, and two buttons: "Show details" (the items next to the ones you wear,
+the passive tree with the changes, and a before and after table) and "Add to my plan" (for a later
+step: "Add steps 1-n to my plan", so the order stays right). Only the owner can add steps.
+"Not reached" lists what did not fit, with the reason. A resistance that goes above its cap, and
+lightning resistance, are shown without good or bad colours.
+
+A combination (several changes that only work together) lists its parts; "Add as n steps" adds
+them in order. Options the calculation cannot judge fairly are not ranked: they sit in the
+"You decide" box under every tab, each with the reason. On the passive tree, an attribute node
+that is switched to another attribute gets an amber dotted ring and an arrow symbol.
 
 ### Value scale
 

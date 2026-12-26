@@ -106,6 +106,23 @@
     return out;
   }
 
+  var ATTR_NAME = { str: "Strength", dex: "Dexterity", int: "Intelligence" };
+
+  // "12:str:int,40::dex" -> { "12": {from: "str", to: "int"}, "40": {from: "", to: "dex"} }
+  function switchSet(text) {
+    var out = {};
+    (text || "").split(",").forEach(function (t) {
+      var p = t.trim().split(":");
+      if (p.length === 3 && p[0]) out[p[0]] = { from: p[1], to: p[2] };
+    });
+    return out;
+  }
+
+  function switchText(sw) {
+    var to = ATTR_NAME[sw.to] || "another attribute";
+    return sw.from && ATTR_NAME[sw.from] ? ATTR_NAME[sw.from] + " → " + to : "Switch to " + to;
+  }
+
   function edgePath(a, b, r) {
     var d = "M" + a[1] + " " + a[2];
     if (r) d += "A" + Math.abs(r) + " " + Math.abs(r) + " 0 0 " + (r > 0 ? 1 : 0) + " " + b[1] + " " + b[2];
@@ -123,7 +140,8 @@
     this.added = idSet(host.getAttribute("data-added"));
     this.removed = idSet(host.getAttribute("data-removed"));
     this.focusIds = idSet(host.getAttribute("data-focus"));
-    this.hasChanges = Object.keys(this.added).length + Object.keys(this.removed).length > 0;
+    this.switched = switchSet(host.getAttribute("data-switched"));
+    this.hasChanges = Object.keys(this.added).length + Object.keys(this.removed).length + Object.keys(this.switched).length > 0;
     this.view = { k: 1, tx: 0, ty: 0 };
     this.mode = this.hasChanges ? "focus" : "fit";
     this.touched = false;
@@ -171,6 +189,7 @@
     this.count.textContent = nAlloc + " allocated";
     if (this.hasChanges) {
       this.count.textContent += " · + " + Object.keys(this.added).length + " / − " + Object.keys(this.removed).length;
+      if (Object.keys(this.switched).length) this.count.textContent += " / ↔ " + Object.keys(this.switched).length;
     }
 
     // svg
@@ -240,21 +259,23 @@
       else dimEdges += d;
     });
     var pre = asc ? "pt-asc " : "";
+    // All lines first, then the change marks, then every node on top: a mark or glyph never
+    // covers a passive (the one to take included).
     if (dimEdges) el("path", { "class": pre + "pt-edge", d: dimEdges }, g);
+    if (allocEdges) el("path", { "class": pre + "pt-edge pt-on", d: allocEdges }, g);
+    if (remEdges) el("path", { "class": pre + "pt-edge pt-rem", d: remEdges }, g);
+    if (addEdges) el("path", { "class": pre + "pt-edge pt-add", d: addEdges }, g);
+    this.drawMarks(g, asc, filter);
     for (var t = 0; t < 6; t++) {
       if (dimNodes[t]) el("path", { "class": pre + "pt-node pt-t" + t, "fill-rule": "evenodd", d: dimNodes[t] }, g);
     }
     if (dimQuest) el("path", { "class": pre + "pt-node pt-quest", "fill-rule": "evenodd", d: dimQuest }, g);
-    if (allocEdges) el("path", { "class": pre + "pt-edge pt-on", d: allocEdges }, g);
     for (t = 0; t < 6; t++) {
       if (allocNodes[t]) el("path", { "class": pre + "pt-node pt-on pt-t" + t, "fill-rule": "evenodd", d: allocNodes[t] }, g);
     }
     if (allocQuest) el("path", { "class": pre + "pt-node pt-quest pt-on", "fill-rule": "evenodd", d: allocQuest }, g);
-    if (remEdges) el("path", { "class": pre + "pt-edge pt-rem", d: remEdges }, g);
-    if (addEdges) el("path", { "class": pre + "pt-edge pt-add", d: addEdges }, g);
     if (remNodes) el("path", { "class": pre + "pt-node pt-rem", "fill-rule": "evenodd", d: remNodes }, g);
     if (addNodes) el("path", { "class": pre + "pt-node pt-add", "fill-rule": "evenodd", d: addNodes }, g);
-    this.drawMarks(g, asc, filter);
   };
 
   // A ring and a "+" / "−" glyph on every changed main-tree node: colour is not the only signal.
@@ -264,12 +285,12 @@
     var self = this;
     var g = el("g", { "class": "pt-marks" }, parent);
     this.nodes.forEach(function (n) {
-      var kind = self.added[n[0]] ? "add" : self.removed[n[0]] ? "rem" : "";
+      var kind = self.added[n[0]] ? "add" : self.removed[n[0]] ? "rem" : self.switched[n[0]] ? "sw" : "";
       if (!kind || (n[6] >= 0) !== asc || (filter && !filter(n))) return;
       var r = RADIUS[n[3]];
       el("circle", { "class": "pt-mark pt-mark-" + kind, cx: n[1], cy: n[2], r: r * 2.3 }, g);
       var glyph = el("text", { "class": "pt-glyph pt-glyph-" + kind, x: n[1] + r * 2.6, y: n[2] - r * 1.6 }, g);
-      glyph.textContent = kind === "add" ? "+" : "−";
+      glyph.textContent = kind === "add" ? "+" : kind === "rem" ? "−" : "↔";
     });
   };
 
@@ -389,6 +410,7 @@
     if (!Object.keys(ids).length) {
       for (var a in this.added) ids[a] = true;
       for (var r in this.removed) ids[r] = true;
+      for (var s in this.switched) ids[s] = true;
     }
     var minx = Infinity, miny = Infinity, maxx = -Infinity, maxy = -Infinity;
     for (var i = 0; i < this.nodes.length; i++) {
@@ -501,7 +523,8 @@
     var card = this.card;
     card.textContent = "";
     var head = html("div", "ic-head pt-head", null, card);
-    html("span", "ic-name", n[4] || "(unnamed)", head);
+    var sw = this.switched[n[0]];
+    html("span", "ic-name", sw ? switchText(sw) : n[4] || "(unnamed)", head);
     var label = TYPE_LABEL[n[3]];
     if (n[6] >= 0) label = (label ? label + " · " : "") + this.data.ascs[n[6]].name;
     if (label) html("span", "ic-base", label, head);
@@ -517,6 +540,7 @@
     }
     if (this.added[n[0]]) html("div", "pt-badge pt-badge-add", "+ will be allocated", card);
     else if (this.removed[n[0]]) html("div", "pt-badge pt-badge-rem", "− will be removed", card);
+    else if (sw) html("div", "pt-badge pt-badge-sw", "↔ will switch to " + (ATTR_NAME[sw.to] || "another attribute"), card);
     else if (this.alloc[n[0]]) html("div", "pt-badge", "allocated", card);
     card.classList.add("show");
     this.hoverRing.setAttribute("cx", n[1] + hit.ox);

@@ -11,10 +11,12 @@ from poe2gp.cli import main
 from poe2gp.config import Settings
 from poe2gp.craft_data import (
     BUNDLED_PATH,
+    ESSENCE_RE,
     Base,
     CraftData,
     EssenceEffect,
     Mod,
+    _essence_tier,
     build_craft_data,
     fetch_craft_data,
     load_craft_data,
@@ -514,3 +516,12 @@ def test_bundled_seed_holds_the_tiers_and_not_gold() -> None:
     ):
         assert name in cur, name
     assert "Gold" not in cur and "Flesh Catalyst" in cur
+
+
+def test_bloodbound_essence_is_an_essence() -> None:
+    """1.0.1: "Bloodbound Essence" is an essence without the "Essence of " prefix; only the
+    exact name counts, and it has no tier."""
+    assert ESSENCE_RE.match("Bloodbound Essence")
+    assert not ESSENCE_RE.match("Bloodbound Essence X")
+    assert _essence_tier("Bloodbound Essence") == "normal"
+    assert _essence_tier("Lesser Essence of Ice") == "lesser"

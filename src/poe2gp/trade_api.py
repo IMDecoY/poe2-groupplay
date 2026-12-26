@@ -402,6 +402,8 @@ def _link_kwargs(query: Mapping[str, Any]) -> dict[str, Any] | None:
     inner = query.get("query")
     if not isinstance(inner, Mapping):
         return None
+    if inner.get("filters"):
+        return None  # e.g. the level cap: a rebuilt link would show more than was searched
     kwargs: dict[str, Any] = {}
     for src, dst in (("name", "name"), ("type", "type_"), ("term", "term")):
         if src in inner:

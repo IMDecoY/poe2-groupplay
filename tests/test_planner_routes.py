@@ -107,16 +107,18 @@ class Doc:
     status: str
     text: str
     error: str = ""
+    title: str = ""  # goal pages name the build; empty keeps older behaviour
 
 
 class FakeFetcher:
-    def __init__(self, text: str = PAGE_CODE) -> None:
+    def __init__(self, text: str = PAGE_CODE, *, title: str = "") -> None:
         self.text = text
+        self.title = title
         self.urls: list[str] = []
 
     def fetch(self, url: str) -> Doc:
         self.urls.append(url)
-        return Doc("ok", self.text)
+        return Doc("ok", self.text, title=self.title)
 
     def close(self) -> None:
         pass
@@ -547,6 +549,8 @@ def test_csrf_required_on_every_post(owner: TestClient, engine: FakeEngine) -> N
         base + "/settings",
         base + "/delete",
         base + "/import",
+        base + "/goal",
+        base + "/goal/clear",
         base + "/eval",
         base + "/candidates",
         base + "/buy",
@@ -601,6 +605,8 @@ def test_non_owner_post_is_403(owner: TestClient, stranger: TestClient, engine: 
         (base + "/settings", {"title": "Mine now"}),
         (base + "/delete", {}),
         (base + "/import", {"source": CODE}),
+        (base + "/goal", {"source": CODE}),
+        (base + "/goal/clear", {}),
         (base + "/recalc", {}),
         (base + "/steps", {"title": "x", "kind": "gear"}),
         (base + f"/steps/{sid}/status", {"status": "done"}),
@@ -792,6 +798,153 @@ def test_stat_board_shows_targets_and_goal(owner: TestClient, engine: FakeEngine
     assert "Matches the goal" in html or "Goal:" in html
     assert "{{" not in html and "{%" not in html
     assert "Not an item" not in html
+
+
+# --------------------------------------------------------------------------- goal build
+
+
+def test_goal_from_code_and_link(owner: TestClient, engine: FakeEngine) -> None:
+    plan = make_plan(owner)
+    base = plan_url(plan)
+    r = post(owner, base + "/goal", {"source": CODE, "label": "Guide build"})
+    assert r.status_code == 303 and "goal_saved" in r.headers["location"]
+    conn = _db(owner)
+    try:
+        goal = planner.get_goal(conn, planner.get_plan(conn, plan.id))
+        assert goal is not None and goal.role == "goal" and goal.label == "Guide build"
+    finally:
+        conn.close()
+    page = owner.get(r.headers["location"]).text
+    assert "Goal build saved" in page
+    assert "Guide build" in page
+    # a pobb.in link is fetched and stored with its url as the goal's source
+    fetcher = FakeFetcher()
+    use_fetcher(owner, fetcher)
+    r = post(owner, base + "/goal", {"source": "https://pobb.in/abcdef1"})
+    assert r.status_code == 303 and "goal_saved" in r.headers["location"]
+    assert fetcher.urls == ["https://pobb.in/abcdef1"]
+    conn = _db(owner)
+    try:
+        goal = planner.get_goal(conn, planner.get_plan(conn, plan.id))
+        assert goal is not None
+        assert goal.pob_url == "https://pobb.in/abcdef1" and goal.source == "pobb"
+    finally:
+        conn.close()
+    assert "Open the goal's source" in owner.get(base).text
+
+
+def test_goal_choice(owner: TestClient, engine: FakeEngine) -> None:
+    plan = make_plan(owner)
+    base = plan_url(plan)
+    page_text = (
+        PAGE_CODE
+        + '\n<a href="https://pobb.in/abc111">One</a>\n<a href="https://pobb.in/def222">Two</a>'
+    )
+    fetcher = FakeFetcher(page_text, title="My Guide")
+    use_fetcher(owner, fetcher)
+    r = post(owner, base + "/goal", {"source": "https://www.youtube.com/watch?v=abc"})
+    assert r.status_code == 200
+    assert "My Guide" in r.text and "Use this build" in r.text
+    # what the browser will send: each build's link and the page title
+    assert 'name="source" value="https://pobb.in/abc111"' in r.text
+    assert 'name="source" value="https://pobb.in/def222"' in r.text
+    assert r.text.count('name="label" value="My Guide"') == 2
+    # a page without a title: named in the question, but never stored as the goal's label
+    use_fetcher(owner, FakeFetcher(page_text))
+    untitled = post(owner, base + "/goal", {"source": "https://www.youtube.com/watch?v=abc123"})
+    assert "That page</strong> has several builds" in untitled.text
+    assert 'name="label" value=""' in untitled.text
+    use_fetcher(owner, fetcher)
+    # choosing one stores it, labelled with the page's title
+    r = post(owner, base + "/goal", {"source": "https://pobb.in/abc111", "label": "My Guide"})
+    assert r.status_code == 303 and "goal_saved" in r.headers["location"]
+    conn = _db(owner)
+    try:
+        goal = planner.get_goal(conn, planner.get_plan(conn, plan.id))
+        assert goal is not None and goal.label == "My Guide"
+    finally:
+        conn.close()
+
+
+def test_goal_player_link_paste_step(owner: TestClient, engine: FakeEngine) -> None:
+    plan = make_plan(owner)
+    base = plan_url(plan)
+    fetcher = FakeFetcher()
+    use_fetcher(owner, fetcher)
+    r = post(owner, base + "/goal", {"source": "https://poe.ninja/builds/abc"})
+    assert r.status_code == 200
+    assert "poe.ninja does not allow other sites to read its pages" in r.text
+    assert 'name="link" value="https://poe.ninja/builds/abc"' in r.text
+    assert fetcher.urls == []  # the paste step is shown without fetching
+    # the code pasted next keeps the player link as the goal's source
+    r = post(owner, base + "/goal", {"source": CODE, "link": "https://poe.ninja/builds/abc"})
+    assert r.status_code == 303 and "goal_saved" in r.headers["location"]
+    conn = _db(owner)
+    try:
+        goal = planner.get_goal(conn, planner.get_plan(conn, plan.id))
+        assert goal is not None and goal.pob_url == "https://poe.ninja/builds/abc"
+    finally:
+        conn.close()
+
+
+def test_goal_clear(owner: TestClient, engine: FakeEngine) -> None:
+    plan = make_plan(owner, goal_text="Tanky")
+    base = plan_url(plan)
+    assert post(owner, base + "/goal", {"source": CODE}).status_code == 303
+    r = post(owner, base + "/goal/clear")
+    assert r.status_code == 303 and "goal_cleared" in r.headers["location"]
+    conn = _db(owner)
+    try:
+        plan = planner.get_plan(conn, plan.id)
+        assert planner.get_goal(conn, plan) is None
+        assert plan.goal_text == "Tanky"  # the goal text stays; only the build is dropped
+    finally:
+        conn.close()
+    page = owner.get(r.headers["location"]).text
+    assert "Goal build removed" in page and "Tanky" in page
+
+
+def _goal_box(html: str) -> str:
+    """Content of the goal panel's textarea."""
+    panel = html.split('id="goal"', 1)[1].split("</details>", 1)[0]
+    return panel.split("<textarea", 1)[1].split(">", 1)[1].split("</textarea>", 1)[0]
+
+
+def _goal_snapshots(client: TestClient, plan: planner.Plan) -> int:
+    conn = _db(client)
+    try:
+        return conn.execute(
+            "SELECT COUNT(*) FROM planner_snapshots WHERE plan_id = ? AND role = 'goal'",
+            (plan.id,),
+        ).fetchone()[0]
+    finally:
+        conn.close()
+
+
+def test_goal_errors(owner: TestClient, engine: FakeEngine) -> None:
+    plan = make_plan(owner)
+    base = plan_url(plan)
+    missing = FakeEngine(available=False)
+    use_engine(owner, missing)
+    r = post(owner, base + "/goal", {"source": CODE})
+    assert r.status_code == 503 and "PoB engine not installed" in r.text
+    assert _goal_box(r.text) == CODE and _goal_snapshots(owner, plan) == 0
+    use_engine(owner, engine)
+    # bad input: 400, the panel reopens with the input echoed
+    bad = "https://pobb.in.evil.example/abcdef1"
+    r = post(owner, base + "/goal", {"source": bad})
+    assert r.status_code == 400 and "That site is not supported" in r.text
+    assert 'id="goal" open' in r.text and _goal_box(r.text) == bad
+    assert r.text.count(bad) == 1  # the current-build form stays empty
+    # limits: 429, nothing stored, the input still echoed
+    _fill_budget(owner, 0)
+    r = post(owner, base + "/goal", {"source": CODE})
+    assert r.status_code == 429 and "30 evaluations" in r.text
+    assert _goal_box(r.text) == CODE
+    assert _goal_snapshots(owner, plan) == 0  # the refused goal stored nothing
+    # over-long fields give FastAPI's 422, as in the import form
+    assert post(owner, base + "/goal", {"source": "x" * 250_001}).status_code == 422
+    assert post(owner, base + "/goal", {"link": "y" * 2001}).status_code == 422
 
 
 def test_list_page_empty_and_create(owner: TestClient, engine: FakeEngine) -> None:

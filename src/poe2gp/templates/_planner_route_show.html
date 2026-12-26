@@ -1,0 +1,56 @@
+{#- Details of one step of the route to the goal: the items now and then, the tree with this step's
+    changes, and the numbers before and after. Context: rt (the step), rt_pairs, rt_tree (served
+    alone: route_show; inside the page: advisor), unique ids per step (rtd<n>). -#}
+{% from "_item_visual.html" import diff_pair, raw_box %}
+{% from "_tree.html" import passive_tree %}
+{% set pairs = rt_pairs|default([]) %}
+{% set tree = rt_tree|default(none) %}
+{% set uid = ("rtp" if rt_page is defined and rt_page else "rtd") ~ rt.number %}
+{% set rows = [("Effective HP", rt.ehp), ("Armour", rt.armour), ("Energy shield", rt.es)] %}
+<section class="pl-result pl-adv-result pl-route-show" id="{{ "route-page-" if rt_page is defined and rt_page else "route-show-" }}{{ rt.number }}" aria-label="Details of step {{ rt.number }}: {{ rt.title }}">
+  <header class="pl-result-head">
+    <p class="pl-result-swap"><strong>Step {{ rt.number }}:</strong> {{ rt.title }}</p>
+    <p class="pl-ehp pl-d-{{ rt.ehp.cls }}">
+      <span class="pl-ehp-label">Effective HP</span>
+      <span class="pl-ehp-nums">{{ rt.ehp.before }} <span aria-hidden="true">&rarr;</span><span class="visually-hidden">to</span> {{ rt.ehp.after }}</span>
+      {% if rt.ehp.diff %}<span class="pl-ehp-diff">{{ rt.ehp.diff }}{% if rt.ehp.pct %} ({{ rt.ehp.pct }}){% endif %}</span>{% endif %}
+    </p>
+  </header>
+  <p class="muted pl-note">Shown from the stored check: nothing was calculated again. The items are compared with the ones you wear now.</p>
+  {% for pair in pairs %}
+  <div class="pl-pair">
+    <h4 class="pl-rt-pair-h">{% if pair.slot %}{{ pair.slot }}{% else %}Item{% endif %}</h4>
+    {{ diff_pair(pair, uid ~ "-" ~ loop.index) }}
+  </div>
+  {% endfor %}
+  {% if tree %}
+  <div class="pl-tree-show">
+    <h4 class="pl-rt-pair-h">Passive tree with this step's changes</h4>
+    {% if tree.note %}<p class="muted">{{ tree.note }}</p>{% endif %}
+    {{ passive_tree(tree.version, tree.nodes, tree.ascendancy, tree.class_name, tree.notables, tree.changes) }}
+  </div>
+  {% endif %}
+  <div class="pl-delta">
+    <div class="table-wrap">
+      <table class="pl-table">
+        <caption class="visually-hidden">Stats before and after step {{ rt.number }}</caption>
+        <thead><tr><th scope="col">Stat</th><th scope="col" class="num">Before</th><th scope="col" class="num">After</th><th scope="col" class="num">Change</th></tr></thead>
+        <tbody>
+        {% for label, m in rows %}
+          <tr><th scope="row">{{ label }}</th><td class="num">{{ m.before }}</td><td class="num">{{ m.after }}</td><td class="num pl-chg pl-d-{{ m.cls }}">{% if m.arrow %}<span aria-hidden="true">{{ m.arrow }}</span> {% endif %}{{ m.diff }}{% if m.word %} <span class="visually-hidden">{{ m.word }}</span>{% endif %}</td></tr>
+        {% endfor %}
+        {% for r in rt.res if r.diff %}
+          <tr><th scope="row">{{ r.label }} resistance</th><td class="num">{{ r.before }}</td><td class="num">{{ r.after }}</td><td class="num pl-chg pl-d-{{ r.cls }}">{% if r.arrow %}<span aria-hidden="true">{{ r.arrow }}</span> {% endif %}{{ r.diff }} <span class="visually-hidden">{{ r.word }}</span></td></tr>
+        {% endfor %}
+        {% if rt.carry and rt.carry.diff %}
+          <tr><th scope="row">Carry damage</th><td class="num">{{ rt.carry.before }}</td><td class="num">{{ rt.carry.after }}</td><td class="num pl-chg pl-d-{{ rt.carry.cls }}">{% if rt.carry.arrow %}<span aria-hidden="true">{{ rt.carry.arrow }}</span> {% endif %}{{ rt.carry.diff }} <span class="visually-hidden">{{ rt.carry.word }}</span></td></tr>
+        {% endif %}
+        </tbody>
+      </table>
+    </div>
+  </div>
+  <p class="pl-actions">
+    {% if rt_page is defined and rt_page %}<a class="pl-btn-sec" href="/l/{{ league.slug }}/planner/{{ plan.id }}?tab=route#route-step-{{ rt.number }}">Back to the route</a>
+    {% else %}<button type="button" class="secondary pl-hide" data-pl-dismiss="#route-detail-{{ rt.number }}" hidden>Hide</button>{% endif %}
+  </p>
+</section>

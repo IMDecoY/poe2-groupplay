@@ -341,10 +341,20 @@ def attribute_checks(stats: Stats) -> list[Check]:
     return checks
 
 
+def spirit_needed(stats: Stats) -> float | None:
+    """Spirit all active skills want. PoB caps ``SpiritReserved`` at the total, so an overspent
+    build only shows as a negative ``SpiritUnreserved``."""
+    spirit, reserved = stats.get("Spirit"), stats.get("SpiritReserved")
+    free = stats.get("SpiritUnreserved")
+    if spirit is not None and free is not None and free < 0:
+        return spirit - free
+    return reserved
+
+
 def spirit_check(stats: Stats) -> list[Check]:
     """Reserved > available -> missing spirit."""
     spirit = stats.get("Spirit")
-    reserved = stats.get("SpiritReserved")
+    reserved = spirit_needed(stats)
     if spirit is None or reserved is None:
         return []
     if reserved > spirit + 1e-9:

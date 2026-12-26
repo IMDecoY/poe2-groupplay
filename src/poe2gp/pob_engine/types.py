@@ -12,7 +12,7 @@ from typing import Any, Protocol
 # limits for anything a user can send to the engine (see spec 2026-12-22-build-planner §4.1)
 MAX_ITEM_TEXT = 6_000  # chars per pasted item
 MAX_CODE_CHARS = 256_000  # PoB code (base64) accepted from a user
-MAX_SWAPS = 8
+MAX_SWAPS = 16  # a full route can touch every slot
 MAX_CUSTOM_MODS = 40
 MAX_CUSTOM_MOD_CHARS = 200
 
@@ -102,7 +102,10 @@ class Engine(Protocol):
 
     def evaluate(
         self, pob_xml: str, swaps: Sequence[Swap] = (), custom_mods: Sequence[str] = ()
-    ) -> EvalResult: ...
+    ) -> EvalResult:
+        """The planner adds ``tree={"alloc": [...], "dealloc": [...]}`` only for a step that
+        edits the passive tree (the real engine takes it; simple fakes need not)."""
+        ...
 
     def list_slots(self, pob_xml: str) -> list[str]: ...
 

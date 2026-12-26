@@ -1251,6 +1251,24 @@ PLAN_XML = (FIX / "pob" / "planner_build.xml").read_text()
 CARRY_REAL = (FIX / "pob" / "carry_build.xml").read_text()
 
 
+def _rare_helmet_xml() -> str:
+    """PLAN_XML with the worn Alpha's Howl turned into a plain rare (worn uniques are never
+    replaced); lines are swapped one for one, the item's roll ranges are stored by line."""
+    head, sep, rest = PLAN_XML.partition('<Item id="13">')
+    item, end, tail = rest.partition("</Item>")
+    assert sep and "Alpha&apos;s Howl" in item
+    for old, new in (
+        ("Rarity: UNIQUE", "Rarity: RARE"),
+        ("Alpha&apos;s Howl", "Grim Crown"),
+        ("+60 to Spirit", "+10 to maximum Mana"),
+        ("Presence Radius is doubled", "+10 to Strength"),
+        ("Packleader", "+10 to Dexterity"),
+    ):
+        assert old in item
+        item = item.replace(old, new)
+    return head + sep + item + end + tail
+
+
 @pytest.fixture(scope="module")
 def real_engine() -> Iterator[PobEngine]:
     pob = _pob_dir()
@@ -1406,7 +1424,8 @@ def test_market_sweep_fixture(real_engine: PobEngine, tmp_path: Path) -> None:
     """T4.6: recorded trade fixtures, real PoB: every fetched item is evaluated, the best
     3 per slot are kept, the price budget and the resistance-safety filter are in the query."""
     conn = _seed_db(tmp_path / "market.db")
-    plan = _make_plan(conn, real_engine, PLAN_XML)
+    xml = _rare_helmet_xml()
+    plan = _make_plan(conn, real_engine, xml)
     planner.set_budget(conn, plan.id, _user(conn), 10.0)
     sent: list[httpx.Request] = []
     env = pf.FinderEnv(
@@ -1421,7 +1440,7 @@ def test_market_sweep_fixture(real_engine: PobEngine, tmp_path: Path) -> None:
     run = pf.run_sync(conn, plan.id, "manual", env)
     assert run is not None and run.status == "done", run
     searches = [json.loads(r.content) for r in sent if r.method == "POST"]
-    assert len(searches) == 2  # the slot search + the unique searched by name
+    assert len(searches) == 1  # a rare is searched by its slot only
     weighted = searches[0]["query"]
     groups = weighted["stats"]
     # PoB's weights as a count group (anonymous searches refuse "weight" groups)
@@ -1437,18 +1456,17 @@ def test_market_sweep_fixture(real_engine: PobEngine, tmp_path: Path) -> None:
     assert weighted["filters"]["type_filters"]["filters"]["category"]["option"] == "armour.helmet"
     safety = groups[-1]["filters"]  # the helmet gives 55% cold: replacements must too
     assert {"id": "pseudo.pseudo_total_cold_resistance", "value": {"min": 55}} in safety
-    assert searches[1]["query"]["name"] == "Alpha's Howl"
     assert searches[0]["sort"] == {"price": "asc"}
     # every priced listing went through PoB (2 listings per search in the fixture)
     rows = conn.execute("SELECT * FROM planner_suggestions").fetchall()
     kept = [r for r in rows if r["lever"] == "replace"]
-    assert len(kept) <= 4 * 2  # 3 best per slot + best overall, for the slot and the unique
+    assert len(kept) <= 4  # 3 best per slot + best overall
     for r in kept:
         assert r["slot"] == "Helmet" and r["cost_kind"] == "trade"
         assert r["cost_div"] == pytest.approx(0.25) and r["trade_url"]
         assert (
             pv.breaks(
-                json.loads(json.dumps(run.base and _base_stats(real_engine))),
+                json.loads(json.dumps(run.base and _base_stats(real_engine, xml))),
                 json.loads(r["stats_json"]),
             )
             == []
@@ -1474,8 +1492,8 @@ def test_market_sweep_fixture(real_engine: PobEngine, tmp_path: Path) -> None:
     )
 
 
-def _base_stats(engine: PobEngine) -> dict[str, float | None]:
-    return engine.evaluate(PLAN_XML).stats
+def _base_stats(engine: PobEngine, xml: str = PLAN_XML) -> dict[str, float | None]:
+    return engine.evaluate(xml).stats
 
 
 @needs_pob
@@ -1563,16 +1581,33 @@ def test_count_group_takes_the_top_positive_weights() -> None:
     )
 
 
-def _market_env(real_engine: PobEngine, trade: TradeClient) -> pf.FinderEnv:
+def _market_env(
+    real_engine: PobEngine, trade: TradeClient, slots: tuple[str, ...] = ("Gloves", "Helmet")
+) -> pf.FinderEnv:
     return pf.FinderEnv(
         engine=real_engine,
         league_name=LEAGUE,
         trade=trade,
         stat_id=_stat_index().stat_id_for,
         levers=("replace",),
-        market_slots=["Helmet"],
+        market_slots=list(slots),
         max_seconds=300,
     )
+
+
+@needs_pob
+def test_worn_unique_is_only_compared_with_itself(real_engine: PobEngine, tmp_path: Path) -> None:
+    """Alpha's Howl is worn because it doubles the Presence radius, not for its EHP: the sweep
+    searches better copies of it and never a different helmet."""
+    conn = _seed_db(tmp_path / "unique.db")
+    plan = _make_plan(conn, real_engine, PLAN_XML)
+    sent: list[httpx.Request] = []
+    env = _market_env(real_engine, _trade_client(sent), slots=("Helmet",))
+    run = pf.run_sync(conn, plan.id, "manual", env)
+    assert run is not None and run.status == "done", run
+    assert run.market_total == run.market_done == 1
+    searches = [json.loads(r.content) for r in sent if r.method == "POST"]
+    assert [b["query"].get("name") for b in searches] == ["Alpha's Howl"]
 
 
 @needs_pob
@@ -1724,6 +1759,9 @@ def test_tree_suggestion_stores_the_engine_path_delta(conn: sqlite3.Connection) 
     delta = json.loads(near["variant_json"])["tree_delta"]
     assert delta["added"] == [99, 100]  # the path PoB takes, including the small passive
     assert delta["removed"] == []
+    # unspent points are free, not a respec: nothing has to be removed
+    assert near["cost_kind"] == "free"
+    assert near["cost_note"] == "uses 2 of your 3 unspent passive points; nothing to remove"
     swap = next(r for r in rows if r["title"] == "Swap Fire Node for Far")
     swap_delta = json.loads(swap["variant_json"])["tree_delta"]
     assert swap_delta == {"added": [197, 198, 199, 200], "removed": [1]}
@@ -2119,3 +2157,847 @@ def test_config_plan_states_and_trade_weight_xml() -> None:
     xml = pc.with_config(FAKE_XML, plan.overrides)
     assert xmlswap.config_inputs(xml) == {"companionInPresence": False}
     assert pc.with_config(FAKE_XML, {}) == FAKE_XML
+
+
+# --------------------------------------------------------------- near misses (spec 2026-12-25 §4.3)
+
+_FIRE_LINE = "{range:0.5}+(-20-20)% to Fire Resistance"
+FIRE_MIN = HELMET.replace(_FIRE_LINE, "{range:0}+(-20-20)% to Fire Resistance")
+PRESENCE_MIN = HELMET + "\nPresence shrinks\n"
+
+
+class NearEngine(FakeEngine):
+    """FakeEngine that records every engine call and shrinks the Presence radius (100 -> 50)
+    on a swap whose item text says "shrink"; the base build (no swap) keeps 100."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.calls: list[str] = []
+
+    def evaluate(  # type: ignore[override]
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+        imported_buffs: str | None = None,
+    ) -> EvalResult:
+        self.calls.append("evaluate")
+        result = super().evaluate(
+            pob_xml, swaps, custom_mods, tree=tree, imported_buffs=imported_buffs
+        )
+        text = swaps[0].item_text if swaps else ""
+        stats = {**result.stats, "PresenceRadius": 50.0 if "shrink" in text else 100.0}
+        return dataclasses.replace(result, stats=stats)
+
+    def export_buffs(  # type: ignore[override]
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+    ) -> str:
+        self.calls.append("export")
+        return super().export_buffs(pob_xml, swaps, custom_mods, tree=tree)
+
+
+def _spy_rolls(monkeypatch: pytest.MonkeyPatch, seen: list[pf.Runner]) -> None:
+    """Replace the rolls lever with one that only captures the runner: the tests score
+    hand-picked variants themselves instead of going through the lever's own candidates."""
+
+    def spy(runner: pf.Runner) -> None:
+        runner.lever = "rolls"
+        seen.append(runner)
+
+    monkeypatch.setitem(pf._LEVER_FUNCS, "rolls", spy)
+
+
+def _run_with_spy(
+    conn: sqlite3.Connection,
+    monkeypatch: pytest.MonkeyPatch,
+    engine: NearEngine,
+    xml: str = FAKE_XML,
+    *,
+    carry: bool = False,
+) -> pf.Runner:
+    plan = _make_plan(conn, engine, xml)
+    if carry:
+        code = xml_to_code(CARRY_XML)
+        planner.link_carry(conn, engine, plan.id, _user(conn), code=code, label="M")
+    seen: list[pf.Runner] = []
+    _spy_rolls(monkeypatch, seen)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("rolls",)))
+    assert run is not None and run.status == "done", run
+    assert seen
+    return seen[0]
+
+
+def test_near_miss_keeps_fixable_drops(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A variant dropped for a fixable reason is a near miss: in ``near`` with its reasons,
+    its option carries the evaluated stats and a U, ``score`` still returns None, and the
+    engine is called exactly as often as for a drop that is not fixable (with a linked carry:
+    neither its buffs nor its damage are calculated)."""
+    engine = NearEngine()
+    runner = _run_with_spy(conn, monkeypatch, engine, carry=True)
+    assert runner.ctx.carry_xml is not None
+
+    cap = pf.Variant(
+        "rolls", "Helmet", "Fire roll to min", "rolls:cap", swaps=[pf.Swap("Helmet", FIRE_MIN)]
+    )
+    before = len(engine.calls)
+    assert runner.score(cap, pf.costs.free()) is None  # a dropped variant scores nothing
+    assert len(engine.calls) - before == 1  # the variant evaluation only: no carry re-scoring
+    near = runner.near["rolls:cap"]
+    assert near.reasons == ["Fire resistance cap no longer met"]
+    assert near.option.stats["FireResist"] == 60.0  # the stats of that evaluation
+    assert isinstance(near.option.value_u, float)
+    assert ("rolls:cap", ["Fire resistance cap no longer met"]) in runner.dropped
+
+    # the same drop as a "You decide" idea is no near miss: those feed the ranked combinations
+    decide = pf.Variant(
+        "goal",
+        "Helmet",
+        "A charm",
+        "goal:decide",
+        swaps=[pf.Swap("Helmet", FIRE_MIN)],
+        meta={"decide": "only works while active"},
+    )
+    assert runner.score(decide, pf.costs.free()) is None
+    assert "goal:decide" not in runner.near
+
+    pres = pf.Variant(
+        "rolls", "Helmet", "Presence shrinks", "rolls:pres", swaps=[pf.Swap("Helmet", PRESENCE_MIN)]
+    )
+    before = len(engine.calls)
+    assert runner.score(pres, pf.costs.free()) is None
+    assert len(engine.calls) - before == 1  # a not-fixable drop costs exactly the same
+    assert ("rolls:pres", ["Presence radius shrinks from 100 to 50"]) in runner.dropped
+    assert "rolls:pres" not in runner.near  # Presence is never a near miss
+
+
+class DamageEngine(NearEngine):
+    """NearEngine with an own damage of 1000, none when the swapped text says "nodamage"."""
+
+    def evaluate(self, pob_xml, swaps=(), custom_mods=(), **kw):  # type: ignore[no-untyped-def,override]
+        result = super().evaluate(pob_xml, swaps, custom_mods, **kw)
+        dead = any("nodamage" in s.item_text for s in swaps)
+        stats = {**result.stats, "DamageDPS": 0.0 if dead else 1000.0}
+        return dataclasses.replace(result, stats=stats)
+
+
+def test_a_drop_that_also_loses_the_damage_is_no_near_miss(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Without a linked carry the build's own damage is the damage: a fixable break (here the
+    fire cap) that also takes all damage away is never repaired by another change."""
+    runner = _run_with_spy(conn, monkeypatch, DamageEngine())
+    assert runner.ctx.carry_xml is None and runner.ctx.base.dps == 1000.0
+    kept = pf.Variant(
+        "rolls", "Helmet", "Fire min", "rolls:cap", swaps=[pf.Swap("Helmet", FIRE_MIN)]
+    )
+    lost = pf.Variant(
+        "rolls",
+        "Helmet",
+        "Fire min, no damage",
+        "rolls:lost",
+        swaps=[pf.Swap("Helmet", FIRE_MIN + "\nnodamage\n")],
+    )
+    assert runner.score(kept, pf.costs.free()) is None
+    assert runner.score(lost, pf.costs.free()) is None
+    assert "rolls:cap" in runner.near and "rolls:lost" not in runner.near
+    assert any(key == "rolls:lost" for key, _ in runner.dropped)  # still recorded as dropped
+
+
+def _near_opt(slot: str, key: str, u: float) -> pf.Option:
+    """A hand-made near-miss option: only its slot, key and U matter to ``_keep_near``."""
+    variant = pf.Variant("rolls", slot, key, key)
+    breakdown = pv.Breakdown(u=u, d_ehp=0.0, d_hit=0.0, d_dps=None, target_progress=0.0)
+    return pf.Option(variant, {"TotalEHP": 1.0}, breakdown, pf.costs.free())
+
+
+def test_near_caps_per_slot_and_keeps_the_better_key(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """At most NEAR_PER_SLOT near misses per slot survive (the highest-U ones); another slot
+    is not affected; the same key keeps the better one."""
+    engine = NearEngine()
+    runner = _run_with_spy(conn, monkeypatch, engine)
+    for i in range(pf.NEAR_PER_SLOT + 2):
+        runner._keep_near(
+            _near_opt("Helmet", f"h{i}", float(i)), ["Fire resistance cap no longer met"]
+        )
+    helmet = {k for k, n in runner.near.items() if n.option.variant.slot == "Helmet"}
+    assert helmet == {"h2", "h3", "h4", "h5", "h6"}  # the highest U survive, the rest go
+
+    runner._keep_near(_near_opt("Gloves", "g0", -1.0), ["Spirit no longer covers the reservations"])
+    assert "g0" in runner.near  # another slot is not affected by the cap
+
+    runner._keep_near(_near_opt("Boots", "b0", 1.0), ["r"])
+    runner._keep_near(_near_opt("Boots", "b0", 99.0), ["r"])
+    assert runner.near["b0"].option.value_u == 99.0  # the same key keeps the better one
+    runner._keep_near(_near_opt("Boots", "b0", 2.0), ["r"])
+    assert runner.near["b0"].option.value_u == 99.0  # ... and a worse one does not replace it
+
+
+def test_record_drops_false_records_nothing(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A re-scoring under a flipped config (``record_drops=False``) lists the variant in
+    neither ``dropped`` nor ``near``; the default records both."""
+    engine = NearEngine()
+    runner = _run_with_spy(conn, monkeypatch, engine)
+    cap = pf.Variant(
+        "rolls", "Helmet", "Fire roll to min", "rolls:cap", swaps=[pf.Swap("Helmet", FIRE_MIN)]
+    )
+    cfg = runner.ctx.config.overrides
+    assert runner._score_with(cap, pf.costs.free(), cfg, record_drops=False) is None
+    assert runner.dropped == [] and runner.near == {}
+    assert runner._score_with(cap, pf.costs.free(), cfg) is None  # the default records
+    assert runner.dropped == [("rolls:cap", ["Fire resistance cap no longer met"])]
+    assert "rolls:cap" in runner.near
+
+
+# --------------------------------------------------------------------------- variant edits
+
+
+class EditEngine(FakeEngine):
+    """FakeEngine that records the build XML of every evaluate/export call."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.seen_xml: list[str] = []
+
+    def evaluate(  # type: ignore[override]
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+        imported_buffs: str | None = None,
+    ) -> EvalResult:
+        self.seen_xml.append(pob_xml)
+        return super().evaluate(
+            pob_xml, swaps, custom_mods, tree=tree, imported_buffs=imported_buffs
+        )
+
+    def export_buffs(  # type: ignore[override]
+        self,
+        pob_xml: str,
+        swaps: Sequence[Swap] = (),
+        custom_mods: Sequence[str] = (),
+        *,
+        tree: dict | None = None,
+    ) -> str:
+        self.seen_xml.append(pob_xml)
+        return super().export_buffs(pob_xml, swaps, custom_mods, tree=tree)
+
+
+def test_variant_edits_reach_evaluate_and_export(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``_evaluate`` and (with a linked carry) ``export_buffs`` measure the variant on the
+    run's XML with the variant's edits applied -- here an attribute move, checked against
+    ``xmledit.attribute_nodes``."""
+    from poe2gp.pob_engine.xmledit import BuildEdits, attribute_nodes
+
+    engine = EditEngine()
+    plan = _make_plan(conn, engine, PLAN_XML)
+    planner.link_carry(conn, engine, plan.id, _user(conn), code=xml_to_code(CARRY_XML), label="M")
+    seen: list[pf.Runner] = []
+    _spy_rolls(monkeypatch, seen)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("rolls",)))
+    assert run is not None and run.status == "done", run
+    runner = seen[0]
+    assert runner.ctx.carry_xml is not None  # the carry is linked: export_buffs is used
+
+    nodes = attribute_nodes(PLAN_XML)
+    assert nodes, "the fixture build has no attribute nodes"
+    node = next(iter(nodes))
+    target = "dex" if nodes[node] != "dex" else "str"
+    edits = BuildEdits(attributes={node: target})
+    variant = pf.Variant("rolls", "Helmet", "move a node", "rolls:attr", edits=edits)
+    edited = pf.apply_edits(PLAN_XML, edits)
+    assert attribute_nodes(edited)[node] == target  # the edit really applied
+
+    engine.seen_xml.clear()
+    assert runner._evaluate(variant) is not None
+    assert engine.seen_xml[-1] == edited  # the evaluation got the edited XML
+
+    engine.seen_xml.clear()
+    runner._dps(
+        variant,
+        dict(runner.ctx.base_stats),
+        runner.ctx.config.overrides,
+        runner.ctx.base,
+        runner.ctx.base_buffs,
+    )
+    assert engine.seen_xml == [edited]  # export_buffs got the edited XML
+
+
+def test_an_edit_that_does_not_apply_rejects_the_variant(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """An edit the engine cannot apply rejects the variant (``score`` -> None) without
+    counting as an engine error: the build is fine, the variant is not."""
+    from poe2gp.pob_engine.xmledit import BuildEdits
+
+    engine = EditEngine()
+    runner = _run_with_spy(conn, monkeypatch, engine)
+    bad = pf.Variant(
+        "rolls", "Helmet", "bad node", "rolls:bad", edits=BuildEdits(attributes={999999: "str"})
+    )
+    assert runner._evaluate(bad) is None
+    assert runner.engine_errors == 0
+    assert runner.score(bad, pf.costs.free()) is None
+    assert runner.engine_errors == 0 and runner.dropped == []
+
+
+# --------------------------------------------------------------------------- budget reserves
+
+
+def _spending_lever(
+    seen: dict[str, float],
+    *,
+    reserves: dict[str, tuple[int, float]] | None = None,
+    clock: list[float] | None = None,
+    trade: TradeClient | None = None,
+    key: str,
+) -> Callable[[pf.Runner], None]:
+    """A lever that spends one evaluation at a time until ``BudgetReached``, advancing the
+    fake ``clock`` when given. Records where it stopped in ``seen[key]`` (the clock value or
+    the run's evaluations); with ``reserves`` also the reserves and the evaluations at its
+    start; with ``trade`` the ``max_wait_s`` of its first call. WHY a factory: the rolls and
+    combo levers of a test differ only in the key they report under."""
+
+    def lever(runner: pf.Runner) -> None:
+        runner.lever = key
+        if reserves is not None:
+            reserves[key] = (runner.reserve_evals, runner.reserve_s)
+            seen[key + "_at_start"] = float(runner.evals)
+        first = trade is not None
+        try:
+            while True:
+                if clock is not None:
+                    clock[0] += 10.0
+                if first and trade is not None:
+                    runner.trade_client()
+                    seen["trade_wait"] = float(trade.max_wait_s)
+                    first = False
+                runner.spend(1)
+        except pf.BudgetReached:
+            seen[key] = clock[0] if clock is not None else float(runner.evals)
+            raise
+
+    return lever
+
+
+def test_reserve_evals_split_between_rolls_and_combo(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With "combo" configured, the early levers stop at ``max_evals - RESERVE_EVALS`` and
+    "combo" then runs with the whole rest; the budget note appears once."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    seen: dict[str, float] = {}
+    reserves: dict[str, tuple[int, float]] = {}
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS, "rolls", _spending_lever(seen, reserves=reserves, key="rolls")
+    )
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS, "combo", _spending_lever(seen, reserves=reserves, key="combo")
+    )
+    run = pf.run_sync(
+        conn,
+        plan.id,
+        "cli",
+        _env(engine, levers=("rolls", "combo"), max_evals=1000, max_seconds=10_000),
+    )
+    assert run is not None and run.status == "done", run
+    assert seen["rolls"] == 1000 - pf.RESERVE_EVALS  # the reserve is held back
+    assert reserves["combo"] == (0, 0.0)  # combo runs without a reserve ...
+    assert seen["combo_at_start"] == 1000 - pf.RESERVE_EVALS  # ... at the rest of the budget
+    assert seen["combo"] == 1000  # ... and can spend up to the full budget
+    assert run.budget_note.count(pf.NOTE_BUDGET) == 1
+
+
+def test_rolls_without_combo_get_the_whole_budget(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """No "combo" configured: no reserve, the single lever spends the whole budget."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    seen: dict[str, float] = {}
+    monkeypatch.setitem(pf._LEVER_FUNCS, "rolls", _spending_lever(seen, key="rolls"))
+    run = pf.run_sync(
+        conn, plan.id, "cli", _env(engine, levers=("rolls",), max_evals=1000, max_seconds=10_000)
+    )
+    assert run is not None and run.status == "done", run
+    assert seen["rolls"] == 1000
+    assert run.budget_note == pf.NOTE_BUDGET
+
+
+def test_a_tiny_budget_runs_without_reserve(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``max_evals <= 2 * RESERVE_EVALS``: the reserve would eat the whole budget, so the
+    run keeps none and both levers spend to the cap."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    seen: dict[str, float] = {}
+    reserves: dict[str, tuple[int, float]] = {}
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS, "rolls", _spending_lever(seen, reserves=reserves, key="rolls")
+    )
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS, "combo", _spending_lever(seen, reserves=reserves, key="combo")
+    )
+    run = pf.run_sync(
+        conn,
+        plan.id,
+        "cli",
+        _env(engine, levers=("rolls", "combo"), max_evals=100, max_seconds=10_000),
+    )
+    assert run is not None and run.status == "done", run
+    assert seen["rolls"] == 100  # no reserve: the full (tiny) budget
+    assert reserves["combo"] == (0, 0.0)
+    assert seen["combo"] == 100
+
+
+def test_reserve_time_and_trade_wait(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Same split for time on a fake clock: the early lever stops at ``max_seconds -
+    RESERVE_S``, combo runs to ``max_seconds``, and ``trade_client().max_wait_s`` respects
+    the reserve while the early lever runs."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    clock = [0.0]
+    seen: dict[str, float] = {}
+    reserves: dict[str, tuple[int, float]] = {}
+    trade = _trade_client()
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS,
+        "rolls",
+        _spending_lever(seen, reserves=reserves, clock=clock, trade=trade, key="rolls"),
+    )
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS, "combo", _spending_lever(seen, reserves=reserves, clock=clock, key="combo")
+    )
+    run = pf.run_sync(
+        conn,
+        plan.id,
+        "cli",
+        _env(
+            engine,
+            levers=("rolls", "combo"),
+            trade=trade,
+            max_evals=100_000,
+            max_seconds=1000.0,
+            clock=lambda: clock[0],
+        ),
+    )
+    assert run is not None and run.status == "done", run
+    assert seen["rolls"] == 1000.0 - pf.RESERVE_S + 10.0  # the first tick past the reserve
+    assert seen["trade_wait"] == pytest.approx(1000.0 - pf.RESERVE_S - 10.0)
+    assert reserves["combo"] == (0, 0.0)
+    assert seen["combo"] == 1000.0 + 10.0  # combo runs to the full max_seconds
+    assert run.budget_note.count(pf.NOTE_BUDGET) == 1
+
+
+# --------------------------------------------------------------------------- "You decide"
+
+
+def _decide_opt(key: str, reason: str, u: float, gap: str = "") -> pf.Option:
+    """A hand-made option; ``reason`` is its "You decide" text ("" makes it a ranked one)."""
+    meta: dict[str, Any] = {"decide": reason} if reason else {}
+    variant = pf.Variant("rolls", "Charm", key, key, meta=meta)
+    breakdown = pv.Breakdown(u=u, d_ehp=0.0, d_hit=0.0, d_dps=None, target_progress=0.0)
+    closed = {"label": "a gap", "closed": True, "fraction": 1.0, "after": 0.0}
+    gaps = [{"key": gap, **closed}] if gap else []
+    return pf.Option(variant, {"TotalEHP": 1.0}, breakdown, pf.costs.free(), gaps)
+
+
+def _decide_lever(options: list[pf.Option], ranked: pf.Option) -> Callable[[pf.Runner], None]:
+    """A lever that puts ``options`` into the runner's "You decide" list and collects the
+    one ranked option the normal way."""
+
+    def lever(runner: pf.Runner) -> None:
+        runner.lever = "rolls"
+        for opt in options:
+            runner.decide.append(opt)
+        runner.collect(ranked)
+
+    return lever
+
+
+def test_decide_options_are_stored_and_shown_separately(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """ "You decide" options: stored, but never ranked (list_suggestions, gap_view, audit);
+    they appear in decide_view highest-U first and in get_suggestion. More than MAX_DECIDE
+    are kept as MAX_DECIDE; one without a reason is not stored."""
+    engine = FakeEngine()
+    user = _user(conn)
+    plan = _make_plan(conn, engine, FAKE_XML)
+    planner.set_targets(
+        conn, plan.id, user, [{"stat": "LightningResist", "op": "<=", "value": -200.0}]
+    )
+    planner.set_steps(
+        conn,
+        engine,
+        plan.id,
+        user,
+        [
+            {
+                "title": "Step",
+                "kind": "jewel",
+                "slot": "Jewel 50864",
+                "custom_mods": ["+21% to Cold Resistance"],
+                "cost_div": 5.0,
+            }
+        ],
+    )
+    gap = "target:LightningResist"
+    # 12 with a reason (U 0..11), one without (U 50, not stored),
+    # and one ranked option sharing the gap for contrast
+    # (the reasoned ones close what the open step closes, so only the filter keeps them out of
+    # its alternatives)
+    cold = "res:ColdResist"
+    decides = [_decide_opt(f"d{i}", f"charm {i}", float(i), cold) for i in range(12)]
+    ranked = _decide_opt("ranked", "", 5.0, gap)
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS,
+        "rolls",
+        _decide_lever(decides + [_decide_opt("nod", "", 50.0)], ranked),
+    )
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("rolls",)))
+    assert run is not None and run.status == "done", run
+
+    view = pf.decide_view(conn, plan.id)
+    decide_ids = {s.id for s in view}
+    assert len(view) == pf.MAX_DECIDE  # "nod" does not use up a place
+    assert [s.value_u for s in view] == [float(i) for i in range(11, 11 - len(view), -1)]
+    assert all(s.decide for s in view)  # every stored row has its reason
+    assert "nod" not in {s.title for s in pf._all_suggestions(conn, run.id)}
+
+    # ranked views: only the ranked option
+    assert [s.title for s in pf.list_suggestions(conn, plan.id, "best")] == ["ranked"]
+    assert [s.title for s in pf.list_suggestions(conn, plan.id, "biggest")] == ["ranked"]
+    groups = {g.key: g for g in pf.gap_view(conn, plan.id)}
+    assert set(groups) == {"res:ColdResist", gap}  # the base res gap plus the target one
+    assert [s.id for s in groups[gap].options] == [ranked.suggestion_id]
+    assert groups["res:ColdResist"].options == []  # no ranked option closes it
+    # the fake engine ignores the step's line: give the step numbers that close the cold gap
+    base = planner.get_current(conn, plan)
+    assert base is not None
+    fixed = {**base.stats, "ColdResist": base.stats["ColdResistMax"]}
+    conn.execute(
+        "UPDATE planner_steps SET expected_json = ?, base_snapshot_id = ? WHERE plan_id = ?",
+        (json.dumps(fixed), base.id, plan.id),
+    )
+    audit = pf.audit(conn, plan.id)
+    assert audit[0].gap_keys == [cold]
+    assert audit and all(
+        set(row.alternative_ids).isdisjoint(decide_ids) for row in audit
+    )  # decide never audits as an alternative
+
+    sug = view[0]
+    got = pf.get_suggestion(conn, plan.id, sug.id)
+    assert got.decide == sug.decide and got.title == sug.title
+
+    # a second plan with more than MAX_DECIDE options and no reason-less one: exactly MAX_DECIDE
+    plan2 = _make_plan(conn, FakeEngine(), FAKE_XML, title="Decide cap")
+    many = [_decide_opt(f"m{i}", f"charm {i}", float(i), gap) for i in range(10)]
+    monkeypatch.setitem(
+        pf._LEVER_FUNCS, "rolls", _decide_lever(many, _decide_opt("r2", "", 1.0, gap))
+    )
+    run2 = pf.run_sync(conn, plan2.id, "cli", _env(FakeEngine(), levers=("rolls",)))
+    assert run2 is not None and run2.status == "done", run2
+    view2 = pf.decide_view(conn, plan2.id)
+    assert len(view2) == pf.MAX_DECIDE
+    assert [s.value_u for s in view2] == [float(i) for i in range(9, 9 - pf.MAX_DECIDE, -1)]
+
+
+# --------------------------------------------------------------------------- the goal (G0)
+
+GOAL_XML = "<PathOfBuilding2><Character Name='Goal'/></PathOfBuilding2>"
+
+
+class GoallessEngine(FakeEngine):
+    """FakeEngine that refuses the goal build: its item texts raise EngineError for it."""
+
+    def item_texts(self, xml: str) -> dict[str, EquippedItem]:
+        if "Goal" in xml:
+            from poe2gp.pob_engine.types import EngineError
+
+            raise EngineError("the goal build is refused")
+        return super().item_texts(xml)
+
+
+def _make_goal_plan(
+    conn: sqlite3.Connection, engine: Any, *, goal_xml: str = GOAL_XML
+) -> planner.Plan:
+    """A plan whose goal snapshot is ``goal_xml`` (role 'goal' makes goal_snapshot_id point
+    at it); re-read so the caller sees the plan that now has the goal."""
+    plan = _make_plan(conn, engine, FAKE_XML)
+    planner.import_snapshot(conn, engine, plan.id, _user(conn), xml=goal_xml, role="goal")
+    return planner.get_plan(conn, plan.id)
+
+
+def _goal_lever(
+    monkeypatch: pytest.MonkeyPatch, seen: list[pf.Context], stubs: list[pf.Runner] | None = None
+) -> None:
+    """Wrap the goal lever so the context it is handed is recorded, and (with ``stubs``) so the
+    goal module's own stub is seen. WHY: the lever is a stub until batch B3b, so these tests
+    read what ``_context`` prepared for it rather than its variants."""
+    real = pf._LEVER_FUNCS["goal"]
+
+    def lever(runner: pf.Runner) -> None:
+        seen.append(runner.ctx)
+        real(runner)
+
+    monkeypatch.setitem(pf._LEVER_FUNCS, "goal", lever)
+    if stubs is not None:
+        monkeypatch.setattr(pf.planner_goal, "lever_goal", stubs.append)
+
+
+def test_goal_snapshot_reaches_the_run_context(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G0-9: a plan with a goal snapshot hands the run the goal's XML, the items the engine
+    reads out of it and the stats stored with it; the "goal" lever sees all three."""
+    engine = FakeEngine()
+    plan = _make_goal_plan(conn, engine)
+    goal = planner.get_goal(conn, plan)
+    assert goal is not None and goal.role == "goal"
+    seen: list[pf.Context] = []
+    stubs: list[pf.Runner] = []
+    _goal_lever(monkeypatch, seen, stubs)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("goal",)))
+    assert run is not None and run.status == "done", run
+    assert len(stubs) == 1  # the lever reached the goal module
+    ctx = seen[0]
+    assert ctx.goal_xml == goal.xml
+    assert ctx.goal_items == engine.item_texts(goal.xml)
+    assert ctx.goal_stats == goal.stats  # the snapshot's stored stats, not a re-measurement
+    assert ctx.items == engine.item_texts(FAKE_XML)  # the current build is read as it was
+
+
+def test_without_a_goal_the_goal_lever_does_nothing(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G0-9: no goal snapshot -> nothing goal-shaped on the context, and the "goal" lever
+    returns before the goal module: there is nothing to move toward."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    seen: list[pf.Context] = []
+    stubs: list[pf.Runner] = []
+    _goal_lever(monkeypatch, seen, stubs)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("goal",)))
+    assert run is not None and run.status == "done", run
+    ctx = seen[0]
+    assert ctx.goal_xml is None and ctx.goal_items == {} and ctx.goal_stats == {}
+    assert stubs == []  # the lever stopped at the missing goal
+    assert ctx.items  # the current build was still read
+
+
+def test_a_refused_goal_build_leaves_the_goal_unset(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """G0-9: an engine that refuses the goal's XML ends the run "done" with the goal unset —
+    the goal is an extra, never a reason to fail the whole run."""
+    engine = GoallessEngine()
+    plan = _make_goal_plan(conn, engine)
+    seen: list[pf.Context] = []
+    stubs: list[pf.Runner] = []
+    _goal_lever(monkeypatch, seen, stubs)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("goal",)))
+    assert run is not None and run.status == "done" and run.error is None, run
+    ctx = seen[0]
+    assert ctx.goal_xml is None and ctx.goal_items == {} and ctx.goal_stats == {}
+    assert stubs == []  # the goal module is not asked about a goal that was refused
+    assert ctx.items  # the current build was still read
+
+
+def test_the_goal_lever_grows_the_trade_budget(conn: sqlite3.Connection) -> None:
+    """G0-10: the goal lever gets its own share of the trade budget on top of the rest's
+    (spec 2026-12-25 §4.5); a plan without a goal leaves the client's budget alone."""
+    engine = FakeEngine()
+    plan = _make_goal_plan(conn, engine)
+    trade = _trade_client()
+    before = (trade.max_searches, trade.max_fetches)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("goal",), trade=trade))
+    assert run is not None and run.status == "done", run
+    assert (trade.max_searches, trade.max_fetches) == (
+        before[0] + pf.GOAL_SEARCHES,
+        before[1] + pf.GOAL_FETCHES,
+    )
+
+
+def test_without_a_goal_the_trade_budget_stays(conn: sqlite3.Connection) -> None:
+    """G0-10: no goal snapshot -> no extra searches or fetches are handed to the run."""
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    trade = _trade_client()
+    before = (trade.max_searches, trade.max_fetches)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("goal",), trade=trade))
+    assert run is not None and run.status == "done", run
+    assert (trade.max_searches, trade.max_fetches) == before
+
+
+# --------------------------------------------------------------------------- combinations, route
+
+
+def _single(i: int, lever: str = "rolls", u: float = 0.05) -> pf.Option:
+    """A hand-made ranked option (``lever`` "combo": a combination)."""
+    key = f"{lever}:{i}"
+    variant = pf.Variant(lever, f"Slot {i}", key, key)
+    breakdown = pv.Breakdown(u=u, d_ehp=0.0, d_hit=0.0, d_dps=None, target_progress=0.0)
+    return pf.Option(variant, {"TotalEHP": 1.0}, breakdown, pf.costs.free(), [])
+
+
+def _old_select(
+    options: Sequence[pf.Option],
+    budget_div: float | None,
+    gaps: list[dict[str, Any]],
+    places: int = 60,
+) -> list[pf.Option]:
+    """``select_options`` as it was before the combinations (A10), for ``places`` rows."""
+    chosen: list[pf.Option] = []
+
+    def add(opt: pf.Option) -> None:
+        if opt not in chosen and len(chosen) < places:
+            chosen.append(opt)
+
+    best = pv.rank_best_value(options)[: pf.TOP_PER_VIEW]
+    big = pv.rank_biggest(options, budget_div)[: pf.TOP_PER_VIEW]
+    for opt in [*best, *big]:
+        for alt in opt.alternatives:
+            add(alt)
+    for opt in [*best, *big]:
+        add(opt)
+    for gap in gaps:
+        closing = sorted(
+            (o for o in options if str(gap["key"]) in o.gap_keys and o.value_u >= pv.MIN_VALUE),
+            key=lambda o: (o.cost.div is None, o.cost.div or 0.0, -o.value_u),
+        )
+        for opt in closing[: pf.GAP_OPTIONS]:
+            add(opt)
+    return chosen
+
+
+GAPS = [{"key": f"res:G{g}"} for g in range(6)]
+
+
+def _many_singles() -> list[pf.Option]:
+    """70 ranked singles: the best 30 fill both views, 6 gaps have 5+ closers each, so the old
+    selection fills all 60 places."""
+    singles = [_single(i, u=0.2 - 0.001 * i) for i in range(70)]
+    for opt in singles[40:]:
+        g = int(opt.variant.key.split(":")[1]) % 6
+        opt.gaps = [{"key": f"res:G{g}", "closed": True, "label": "x"}]
+    return singles
+
+
+def test_select_options_without_combinations_is_unchanged() -> None:
+    singles = _many_singles()
+    for budget in (None, 5.0):
+        assert pf.select_options(singles, budget, GAPS) == _old_select(singles, budget, GAPS)
+    assert len(pf.select_options(singles, None, GAPS)) == pf.MAX_STORED
+    assert pf.select_options(singles, None, []) == _old_select(singles, None, [])
+
+
+def test_sixty_singles_do_not_crowd_out_the_combinations() -> None:
+    singles = _many_singles()
+    combos = [_single(i, "combo", u=0.0051 + 0.0001 * i) for i in range(12)]  # worse than singles
+    chosen = pf.select_options([*singles, *combos], None, GAPS)
+    assert len(chosen) == pf.MAX_STORED
+    stored_combos = [o for o in chosen if o.lever == "combo"]
+    assert stored_combos == sorted(combos, key=lambda o: -o.value_u)[:10]  # the best ten
+    assert pf.COMBO_PLACES == 10
+    rest = [o for o in chosen if o.lever != "combo"]
+    assert rest == _old_select(singles, None, GAPS, places=50)
+
+
+def test_unused_combination_places_go_to_the_singles() -> None:
+    singles = _many_singles()
+    combos = [_single(i, "combo") for i in range(3)]
+    chosen = pf.select_options([*singles, *combos], None, GAPS)
+    assert len(chosen) == pf.MAX_STORED
+    assert sum(o.lever == "combo" for o in chosen) == 3
+    assert [o for o in chosen if o.lever != "combo"] == _old_select(singles, None, GAPS, 57)
+
+
+def test_a_combination_as_a_patch_alternative_does_not_use_a_single_place() -> None:
+    singles = _many_singles()
+    combo = _single(0, "combo")
+    singles[0].alternatives = [combo]
+    chosen = pf.select_options([*singles, combo], None, GAPS)
+    assert chosen.count(combo) == 1 and len(chosen) == pf.MAX_STORED
+
+
+def _route_lever(route: dict[str, Any] | None, options: list[pf.Option]) -> Callable[..., None]:
+    def lever(runner: pf.Runner) -> None:
+        runner.lever = "combo"
+        for opt in options:
+            runner.collect(opt)
+        runner.route = route
+
+    return lever
+
+
+def test_the_route_is_stored_with_the_suggestions_and_read_back(
+    conn: sqlite3.Connection, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    stored = _single(1, "combo", u=0.3)
+    route = {
+        "steps": [
+            {"title": "A", "suggestion_key": stored.variant.key, "cost": {"div": 0.0}},
+            {"title": "B", "suggestion_key": "not:stored", "cost": {"div": 1.0}},
+        ],
+        "goal": {"TotalEHP": 0.5},
+        "start": {"TotalEHP": 100.0},
+        "not_reached": [{"title": "C", "reason": "price unknown"}],
+        "partial": False,
+    }
+    monkeypatch.setitem(pf._LEVER_FUNCS, "combo", _route_lever(route, [stored]))
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("combo",)))
+    assert run is not None and run.status == "done", run
+    again = pf.get_run(conn, run.id)
+    assert again.route is not None
+    row = conn.execute(
+        "SELECT id FROM planner_suggestions WHERE run_id = ? AND lever = 'combo'", (run.id,)
+    ).fetchone()
+    assert [s.get("suggestion_id") for s in again.route["steps"]] == [row["id"], None]
+    assert again.route["not_reached"] == route["not_reached"] and again.route["partial"] is False
+    assert again.route["steps"][0]["title"] == "A"
+
+
+def test_an_invalid_stored_route_reads_as_none(conn: sqlite3.Connection) -> None:
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("rolls",)))
+    assert run is not None and run.route is None  # no route written
+    for text in ("{not json", "[1, 2]", '"text"', ""):
+        conn.execute("UPDATE planner_finder_runs SET route_json = ? WHERE id = ?", (text, run.id))
+        assert pf.get_run(conn, run.id).route is None
+    conn.execute(
+        "UPDATE planner_finder_runs SET route_json = '{\"steps\": []}' WHERE id = ?", (run.id,)
+    )
+    assert pf.get_run(conn, run.id).route == {"steps": []}
+
+
+def test_the_real_combo_lever_runs_in_a_run_without_a_goal(conn: sqlite3.Connection) -> None:
+    engine = FakeEngine()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("rolls", "combo")))
+    assert run is not None and run.status == "done", run
+    assert run.route is None  # A6: no route without a goal
+    assert pf.LEVERS[-1] == "combo" and "combo" in pf._LEVER_FUNCS

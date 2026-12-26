@@ -341,7 +341,8 @@ def test_unpriced_method_is_not_recommended_ahead_of_a_priced_one() -> None:
 
 
 def test_likely_rules_count_as_badged() -> None:
-    plan = _plan()
+    # item level 64: above it the basic Forgemark is labelled CONFLICT, not LIKELY
+    plan = plan_methods(BASE, 64, TARGETS, PRICES, DATA)
     likely = [m for m in plan.methods if m.kind != "buy" and "LIKELY" in m.labels]
     assert likely and all(m.badge in ("LIKELY", "UNVERIFIED", "CONFLICT") for m in likely)
     clean = _method("clean", 12.0)

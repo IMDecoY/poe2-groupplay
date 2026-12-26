@@ -3,7 +3,7 @@
 # Sparse clone of src + runtime/lua + LICENSE; images and old TreeData versions stripped.
 FROM docker.io/alpine/git:2.47.2 AS pob
 
-ARG POB_REF=4ca8cb203a5220c38c9be970bf7124c62391b790
+ARG POB_REF=e149e23ace8f0af29a50b385d0703c28b3b74701
 
 RUN git clone -c core.symlinks=false --filter=blob:none --no-checkout \
         https://github.com/PathOfBuildingCommunity/PathOfBuilding-PoE2 /pob \

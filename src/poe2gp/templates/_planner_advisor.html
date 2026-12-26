@@ -1,21 +1,27 @@
 {#- Upgrade advisor panel. Served inside planner.html and alone by GET .../advisor (htmx polling). -#}
-{% from "_planner_macros.html" import csrf, needs_block %}
+{% from "_planner_macros.html" import csrf, needs_block, stat_line, goal_line, part_line %}
 {% set plan_url = "/l/" ~ league.slug ~ "/planner/" ~ plan.id %}
-{% macro option_row(row, suffix="", with_actions=true) %}
+{% macro option_row(row, suffix="", with_actions=true, level="h3") %}
 {% set sug = row.sug %}
 <li class="pl-adv-row pl-adv-{{ sug.lever }}{% if row.temporary %} pl-adv-temp{% endif %}" id="sug-{{ sug.id }}{{ suffix }}">
   <div class="pl-adv-head">
     <span class="pl-lever">{{ row.lever }}</span>
     {% if sug.slot and sug.lever != "tree" %}<span class="pl-slot-tag">{{ sug.slot }}</span>{% endif %}
-    <h4 class="pl-adv-title">{{ sug.title }}</h4>
+    <{{ level }} class="pl-adv-title">{{ sug.title }}</{{ level }}>
   </div>
-  {% if row.tree %}<p class="pl-adv-detail">{{ row.tree }}.</p>{% elif sug.detail %}<p class="pl-adv-detail muted">{{ sug.detail }}</p>{% endif %}
+  {% if row.reason %}<p class="pl-adv-reason"><span aria-hidden="true">&#9888;</span> <strong>Why it is not ranked:</strong> {{ row.reason }}</p>{% endif %}
+  {% if row.tree %}<p class="pl-adv-detail">{{ row.tree }}.</p>{% elif sug.detail and not row.parts %}<p class="pl-adv-detail muted">{{ sug.detail }}</p>{% endif %}
   {% if row.chips %}
   <ul class="pl-chips" aria-label="What it changes">
     {% for c in row.chips %}<li class="pl-chip pl-d-{{ c.cls }}"><span class="pl-chip-label">{{ c.label }}</span> {% if c.arrow %}<span aria-hidden="true">{{ c.arrow }}</span> {% endif %}<strong>{{ c.text }}</strong><span class="visually-hidden"> ({{ c.word }})</span></li>{% endfor %}
   </ul>
   {% else %}<p class="muted pl-adv-detail">No change in the tracked stats.</p>{% endif %}
-  {{ needs_block(row.needs, row.loses) }}
+  {% if row.parts %}
+  <ul class="pl-parts" aria-label="Parts of this combination">
+    {% for p in row.parts %}{{ part_line(p, "p" ~ sug.id ~ suffix ~ "-" ~ loop.index) }}{% endfor %}
+  </ul>
+  {% endif %}
+  {{ needs_block(row.needs, row.loses, row.worse) }}
   {% if row.fixes %}<p class="pl-adv-fixes"><span class="muted">Fixes:</span> {{ row.fixes|join(", ") }}</p>{% endif %}
   <p class="pl-adv-cost">
     <strong class="pl-price">{{ row.cost.text }}</strong>
@@ -23,7 +29,7 @@
     {% if row.cost.per_div %}<span class="pl-vpd" title="Value score per divine">value {{ row.cost.per_div }} per div</span>{% endif %}
     {% if row.cost.net and row.temporary %}<span class="muted">net {{ row.cost.net }} div after resale</span>{% endif %}
   </p>
-  {% if row.cost.note %}<p class="muted pl-adv-note">{{ row.cost.note }}</p>{% endif %}
+  {% if row.cost.note and not row.parts %}<p class="muted pl-adv-note">{{ row.cost.note }}</p>{% endif %}
   {% if row.temporary %}<p class="pl-adv-patch"><span aria-hidden="true">&#9888;</span> {{ row.temporary }}</p>{% endif %}
   {% if row.fulfils %}<p class="pl-adv-fulfils"><span aria-hidden="true">&#10003;</span> <strong>Plan fit:</strong> this option {{ row.fulfils }}. It is what that step buys, so it is no patch.</p>{% endif %}
   {% if row.warning %}<p class="pl-alert pl-alert-warn pl-adv-warning" role="note"><strong>Patch warning.</strong> {{ row.warning }}</p>{% endif %}
@@ -46,7 +52,7 @@
     </form>
     {% endif %}
     <form method="post" action="{{ plan_url }}/suggestions/{{ sug.id }}/step" class="pl-inline">
-      {{ csrf(csrf_token) }}<button type="submit" class="secondary">Add as step</button>
+      {{ csrf(csrf_token) }}<button type="submit" class="secondary">{% if row.step_count > 1 %}Add as {{ row.step_count }} steps{% else %}Add as step{% endif %}</button>
     </form>
   </div>
   {% endif %}
@@ -55,7 +61,7 @@
 {% endmacro %}
 
 <section class="panel pl-advisor" id="advisor" aria-labelledby="adv-h"
-  hx-get="{{ plan_url }}/advisor?tab={{ adv.tab }}" hx-trigger="advisor-refresh" hx-target="#advisor" hx-swap="outerHTML">
+  hx-get="{{ plan_url }}/advisor{% if adv.tab_param %}?tab={{ adv.tab_param }}{% endif %}" hx-trigger="advisor-refresh" hx-target="#advisor" hx-swap="outerHTML">
   <div class="pl-sec-head">
     <h2 id="adv-h">Upgrade advisor</h2>
     {% if can_edit and adv.has_current %}
@@ -122,7 +128,8 @@
   </details>
   {% endif %}
 
-  {% if adv.show %}<div class="pl-adv-show pl-adv-show-page">{% with sh = adv.show %}{% include "_planner_suggestion_show.html" %}{% endwith %}</div>{% endif %}
+  {% if adv.show and adv.show.route_detail %}<div class="pl-adv-show pl-adv-show-page">{% with rt = adv.show.route_detail.rt, rt_pairs = adv.show.route_detail.pairs, rt_tree = adv.show.route_detail.tree_view, rt_page = true %}{% include "_planner_route_show.html" %}{% endwith %}</div>
+  {% elif adv.show %}<div class="pl-adv-show pl-adv-show-page">{% with sh = adv.show %}{% include "_planner_suggestion_show.html" %}{% endwith %}</div>{% endif %}
 
   {% if adv.counts %}
   <nav class="pl-tabs" aria-label="Advisor views">
@@ -131,11 +138,71 @@
        hx-get="{{ plan_url }}/advisor?tab={{ key }}" hx-target="#advisor" hx-swap="outerHTML">{{ label }}{% if adv.counts and adv.counts.get(key) is not none %} <span class="pl-count">{{ adv.counts[key] }}</span>{% endif %}</a>
     {% endfor %}
   </nav>
-  {% if adv.tab == "gaps" %}
+  {% if adv.tab == "route" and adv.route %}
+    {% set rv = adv.route %}
+    <div class="pl-rt">
+      <p class="pl-rt-intro">Follow the steps in this order: each one works on top of the ones before.</p>
+      {% if rv.partial %}<p class="pl-alert pl-alert-warn" role="note">The check ran out of time, so the route may go on beyond the last step shown.</p>{% endif %}
+      {% if rv.progress %}
+      <section class="pl-goal-box" aria-labelledby="rt-goal-h">
+        <h3 id="rt-goal-h">How far the route gets you</h3>
+        <ul class="pl-goal-lines">{% for line in rv.progress %}{{ goal_line(line) }}{% endfor %}</ul>
+      </section>
+      {% endif %}
+      {% if rv.steps %}
+      <ol class="pl-rt-list" aria-label="Steps of the route">
+        {% for st in rv.steps %}{% set n = st.number %}
+        <li class="pl-rt-step{% if st.in_plan %} pl-rt-inplan{% endif %}" id="route-step-{{ n }}">
+          <div class="pl-step-num" aria-hidden="true">{{ n }}</div>
+          <div class="pl-step-main">
+            <h3 class="pl-step-title"><span class="visually-hidden">Step {{ n }}: </span>{{ st.title }}</h3>
+            <p class="pl-adv-cost">
+              <strong class="pl-price">{{ st.cost.text }}</strong>
+              {% if st.cost.kind %}<span class="pl-pill pl-pill-kind">{{ st.cost.kind }}</span>{% endif %}
+              <span class="muted">Total so far: {{ st.total.text }}</span>
+            </p>
+            {% if st.cost.note and not st.parts %}<p class="muted pl-adv-note">{{ st.cost.note }}</p>{% endif %}
+            {% if st.parts %}<ul class="pl-parts" aria-label="What this step changes">{% for p in st.parts %}{{ part_line(p, "rt" ~ n ~ "-" ~ loop.index, true) }}{% endfor %}</ul>{% endif %}
+            <ul class="pl-rt-stats" aria-label="What this step does to your build">
+              {{ stat_line("Effective HP", st.ehp, true) }}
+              {% if st.armour.after != "?" %}{{ stat_line("Armour", st.armour) }}{% endif %}
+              {% if st.es.after != "?" %}{{ stat_line("Energy shield", st.es) }}{% endif %}
+              {% for r in st.res if r.diff %}{{ stat_line(r.label ~ " resistance", r) }}{% endfor %}
+              {% if st.carry and st.carry.diff %}{{ stat_line("Carry damage", st.carry) }}{% endif %}
+            </ul>
+            {% if st.shares %}<p class="muted pl-rt-share">Of your goal after this step: {% for sh in st.shares %}{{ sh.label }} {{ sh.text }}{{ ", " if not loop.last }}{% endfor %}.</p>{% endif %}
+            <div class="pl-actions pl-adv-actions">
+              <a class="pl-btn-sec" href="{{ plan_url }}/route/{{ n }}/show" rel="nofollow"
+                 hx-get="{{ plan_url }}/route/{{ n }}/show" hx-target="#route-detail-{{ n }}" hx-swap="innerHTML">Show details<span class="visually-hidden"> of step {{ n }}</span></a>
+              {% if can_edit %}
+                {% if st.in_plan %}<span class="pl-pill pl-pill-bought pl-rt-inplan-tag"><span aria-hidden="true">&#10003;</span> In your plan</span>
+                {% elif st.addable %}
+                <form method="post" action="{{ plan_url }}/route/{{ n }}/step" class="pl-inline">
+                  {{ csrf(csrf_token) }}<input type="hidden" name="run_id" value="{{ rv.run_id }}"><button type="submit" class="secondary">{{ st.add_label }}</button>
+                </form>
+                {% endif %}
+              {% endif %}
+            </div>
+            <div id="route-detail-{{ n }}" class="pl-adv-show" aria-live="polite"></div>
+          </div>
+        </li>
+        {% endfor %}
+      </ol>
+      {% else %}
+      <p class="pl-empty">No step gets you closer within your budget and the rules.</p>
+      {% endif %}
+      {% if rv.not_reached %}
+      <details class="pl-notreached"{% if not rv.steps %} open{% endif %}>
+        <summary>Not reached ({{ rv.not_reached|length }})</summary>
+        <ul>{% for nr in rv.not_reached %}<li><strong>{{ nr.title }}</strong>{% if nr.reason %} <span class="muted">&ndash; {{ nr.reason }}</span>{% endif %}</li>{% endfor %}</ul>
+      </details>
+      {% endif %}
+    </div>
+  {% elif adv.tab == "gaps" %}
     {% for g in adv.gaps %}{% set gi = loop.index %}
     <div class="pl-adv-gap">
       <h3>{{ g.label }}</h3>
-      {% if g.rows %}<ol class="pl-adv-list">{% for row in g.rows %}{{ option_row(row, "-g" ~ gi) }}{% endfor %}</ol>
+      {% if g.rows %}<ol class="pl-adv-list">{% for row in g.rows %}{{ option_row(row, "-g" ~ gi, true, "h4") }}{% endfor %}</ol>
       {% else %}<p class="muted">No stored option closes this yet.</p>{% endif %}
     </div>
     {% else %}
@@ -150,6 +217,13 @@
   {% endif %}
   {% elif adv.has_current and adv.active %}
   <p class="pl-empty">Results appear here when the check finishes.</p>
+  {% endif %}
+  {% if adv.decide %}
+  <details class="pl-decide" id="adv-decide"{% if not adv.route %} open{% endif %}>
+    <summary>You decide <span class="pl-count">{{ adv.decide|length }}</span></summary>
+    <p class="pl-decide-note">PoB cannot judge these fairly, so they are not ranked.</p>
+    <ol class="pl-adv-list">{% for row in adv.decide %}{{ option_row(row, "-d") }}{% endfor %}</ol>
+  </details>
   {% endif %}
   <p class="muted pl-adv-foot">Every option was measured in PoB on one scale: effective HP, the weakest max hit and damage count the same. Prices are live instant-buyout listings, poe.ninja or estimates, labelled as such.</p>
 </section>

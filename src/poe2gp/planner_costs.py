@@ -57,6 +57,16 @@ def respec(points: int) -> Cost:
     return Cost(0.0, "respec", f"respec, {points} point{'s' if points != 1 else ''}")
 
 
+def free_points(points: int, unspent: int) -> Cost:
+    """Allocating with points the build has not spent yet: nothing is removed, nothing costs."""
+    return Cost(
+        0.0,
+        "free",
+        f"uses {points} of your {unspent} unspent passive point{'s' if unspent != 1 else ''};"
+        " nothing to remove",
+    )
+
+
 def unknown(note: str) -> Cost:
     return Cost(None, "unknown", note)
 

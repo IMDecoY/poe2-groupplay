@@ -122,7 +122,8 @@ POE2DB_CLASS_TO_REPOE: dict[str, tuple[str, ...]] = {
     "Targes": ("Targe",),
 }
 
-ESSENCE_RE = re.compile(r"^(Lesser |Greater |Perfect )?Essence of ")
+# "Bloodbound Essence" is an essence by name only (no "Essence of " prefix, no tier).
+ESSENCE_RE = re.compile(r"^(Lesser |Greater |Perfect )?Essence of |^Bloodbound Essence$")
 ESSENCE_TIER = {"Lesser ": "lesser", "Greater ": "greater", "Perfect ": "perfect"}
 BONE_SUFFIXES = ("Jawbone", "Rib", "Collarbone", "Cranium")
 # Forgemark materials by EXACT name (a suffix test also caught the plain "Gold" currency),

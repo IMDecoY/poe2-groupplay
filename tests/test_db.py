@@ -67,6 +67,7 @@ def test_migrate_fresh(tmp_path: Path) -> None:
             22,
             23,
             24,
+            25,
         ]
         tables = _tables(conn)
         assert EXPECTED_TABLES <= tables, f"missing: {EXPECTED_TABLES - tables}"
@@ -197,7 +198,26 @@ def test_migration_008_keeps_data_and_adds_gear_schema(tmp_path: Path) -> None:
             "INSERT INTO claims (source_id, league_id, entity_type, entity_id, quote)"
             " VALUES (1, 1, 'build', 1, 'q')"
         )
-        assert migrate(conn) == [8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        assert migrate(conn) == [
+            8,
+            9,
+            10,
+            11,
+            12,
+            13,
+            14,
+            15,
+            16,
+            17,
+            18,
+            19,
+            20,
+            21,
+            22,
+            23,
+            24,
+            25,
+        ]
         assert conn.execute("SELECT COUNT(*) FROM claims").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM build_items").fetchone()[0] == 1
         assert conn.execute("SELECT COUNT(*) FROM character_gear").fetchone()[0] == 1
@@ -231,7 +251,7 @@ def test_migration_009_keeps_method_items_and_adds_waystone_tier(tmp_path: Path)
             "VALUES (1, 1, 'map', 'T16', 'core', 'research'), "
             "(2, 1, 'tablet', 'Breach Tablet', 'optional', 'user')"
         )
-        assert migrate(conn) == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        assert migrate(conn) == [9, 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
         assert conn.execute("SELECT COUNT(*) FROM method_items").fetchone()[0] == 2
         rows = conn.execute(
             "SELECT id, method_id, kind, name, priority, source FROM method_items ORDER BY id"
@@ -269,7 +289,7 @@ def test_migration_010_adds_ref_pob_column_to_populated_db(tmp_path: Path) -> No
             "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
         )
         conn.execute("INSERT INTO builds (id, league_id, slug, name) VALUES (1, 1, 'b', 'B')")
-        assert migrate(conn) == [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        assert migrate(conn) == [10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
         row = conn.execute("SELECT name, ref_pob_json FROM builds").fetchone()
         assert (row["name"], row["ref_pob_json"]) == ("B", None)
         conn.execute("UPDATE builds SET ref_pob_json = '{}' WHERE id = 1")
@@ -285,7 +305,7 @@ def test_migration_011_adds_facts_json_default_to_populated_db(tmp_path: Path) -
             "INSERT INTO leagues (id, slug, name, status) VALUES (1, 'fr', 'FR', 'legacy')"
         )
         conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
-        assert migrate(conn) == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24]
+        assert migrate(conn) == [11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 21, 22, 23, 24, 25]
         row = conn.execute("SELECT name, facts_json FROM farm_methods").fetchone()
         assert (row["name"], row["facts_json"]) == ("M", "[]")
     finally:
@@ -418,6 +438,84 @@ def test_rebuild_migration_tolerates_unrelated_orphans(tmp_path: Path) -> None:
         conn.close()
 
 
+def test_migration_025_rebuild_keeps_suggestions(tmp_path: Path) -> None:
+    # spec goal-route-advisor A8: every suggestion, patch link, step, run and both indexes survive
+    conn = connect(tmp_path / "t.db")
+    try:
+        _migrate_up_to(conn, 24)
+        conn.execute("INSERT INTO leagues (slug, name, status) VALUES ('l', 'L', 'current')")
+        conn.execute("INSERT INTO users (id, username, pw_hash) VALUES (1, 'u', 'x')")
+        conn.execute(
+            "INSERT INTO planner_plans (id, league_id, user_id, title, created_at, updated_at) "
+            "VALUES (1, 1, 1, 'P', 't', 't')"
+        )
+        conn.execute(
+            "INSERT INTO planner_snapshots (id, plan_id, role, source, pob_code, "
+            "created_by, created_at) VALUES (1, 1, 'current', 'code', 'c', 1, 't')"
+        )
+        conn.execute(
+            "INSERT INTO planner_steps (id, plan_id, position, title, kind, "
+            "custom_mods, cost_div, status, updated_at) "
+            "VALUES (7, 1, 1, 'S', 'gear', '+1 m', 2.5, 'next', 't')"
+        )
+        conn.execute(
+            "INSERT INTO planner_finder_runs (id, plan_id, snapshot_id, trigger, created_at) "
+            "VALUES (3, 1, 1, 'manual', 't')"
+        )
+        conn.execute(
+            "INSERT INTO planner_suggestions "
+            "(id, run_id, plan_id, lever, slot, title, detail, variant_json, stats_json, "
+            "delta_json, value_u, cost_div, net_cost_div, cost_kind, cost_note, "
+            "temporary_step_id, patch_warning, patch_json, gaps_json, trade_url) "
+            "VALUES (5, 3, 1, 'rolls', 'Weapon 2', 'T', 'd', '{\"v\":1}', '{\"s\":2}', "
+            "'{\"d\":3}', 4.5, 1.5, 3.0, 'instant', 'note', 7, 'warn', '{\"p\":1}', "
+            "'[\"g\"]', 'https://x/1')"
+        )
+        conn.commit()
+        before = dict(conn.execute("SELECT * FROM planner_suggestions").fetchone())
+        assert migrate(conn) == [25]
+        after = dict(conn.execute("SELECT * FROM planner_suggestions").fetchone())
+        assert after == before
+        # step/run/plan rows still exist, with their links and the new columns
+        assert conn.execute("SELECT * FROM planner_steps WHERE id = 7").fetchone() is not None
+        assert conn.execute("SELECT * FROM planner_finder_runs WHERE id = 3").fetchone() is not None
+        run = conn.execute("SELECT route_json FROM planner_finder_runs").fetchone()
+        assert run["route_json"] is None
+        step = conn.execute("SELECT edits_json, keep_runes FROM planner_steps").fetchone()
+        assert step["edits_json"] is None
+        assert step["keep_runes"] == 0  # old steps keep today's numbers (runes are not carried)
+        indexes = {
+            r["name"] for r in conn.execute("SELECT name FROM sqlite_master WHERE type='index'")
+        }
+        assert {"planner_suggestions_run_idx", "planner_suggestions_plan_idx"} <= indexes
+        # the widened CHECK accepts the new levers and still refuses everything else
+        conn.execute(
+            "INSERT INTO planner_suggestions (run_id, plan_id, lever, title, value_u) "
+            "VALUES (3, 1, 'goal', 'G', 1.0)"
+        )
+        conn.execute(
+            "INSERT INTO planner_suggestions (run_id, plan_id, lever, title, value_u) "
+            "VALUES (3, 1, 'combo', 'C', 2.0)"
+        )
+        with pytest.raises(sqlite3.IntegrityError):
+            conn.execute(
+                "INSERT INTO planner_suggestions (run_id, plan_id, lever, title, value_u) "
+                "VALUES (3, 1, 'nonsense', 'N', 3.0)"
+            )
+        # the FKs still work: deleting the step nulls the link, deleting the run cascades
+        conn.execute("DELETE FROM planner_steps WHERE id = 7")
+        assert (
+            conn.execute(
+                "SELECT temporary_step_id FROM planner_suggestions WHERE id = 5"
+            ).fetchone()[0]
+            is None
+        )
+        conn.execute("DELETE FROM planner_finder_runs WHERE id = 3")
+        assert conn.execute("SELECT COUNT(*) FROM planner_suggestions").fetchone()[0] == 0
+    finally:
+        conn.close()
+
+
 def test_migration_019_adds_method_item_details(tmp_path: Path) -> None:
     conn = connect(tmp_path / "t.db")
     try:
@@ -426,7 +524,7 @@ def test_migration_019_adds_method_item_details(tmp_path: Path) -> None:
         conn.execute("INSERT INTO farm_methods (id, league_id, slug, name) VALUES (1, 1, 'm', 'M')")
         conn.execute("INSERT INTO method_items (method_id, kind, name) VALUES (1, 'tablet', 'T')")
         conn.commit()
-        assert migrate(conn) == [19, 20, 21, 22, 23, 24]
+        assert migrate(conn) == [19, 20, 21, 22, 23, 24, 25]
         row = conn.execute("SELECT count, mods_json FROM method_items").fetchone()
         assert (row["count"], row["mods_json"]) == (None, None)
     finally:

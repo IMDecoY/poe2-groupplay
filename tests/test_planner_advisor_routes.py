@@ -6,7 +6,8 @@ from __future__ import annotations
 
 import json
 import sqlite3
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -36,6 +37,8 @@ from poe2gp import auth, db, planner, planner_finder
 from poe2gp.config import Settings
 from poe2gp.pob_engine.types import EvalResult
 from poe2gp.web import planner_routes
+
+ROOT = Path(__file__).resolve().parent.parent
 
 
 class DpsEngine(FakeEngine):
@@ -220,11 +223,11 @@ def test_advisor_triggered(
     finally:
         conn.close()
     page = owner.get(base).text
-    assert "420/1500" in page and "market 6/14 slots" in page
+    assert f"420/{planner_finder.MAX_EVALS}" in page and "market 6/14 slots" in page
     assert 'hx-trigger="every 3s"' in page and "part=status" in page
     assert 'hx-trigger="advisor-refresh"' in page  # one refresh of the whole panel at the end
     status = owner.get(base + "/advisor?part=status")
-    assert status.status_code == 200 and "420/1500" in status.text
+    assert status.status_code == 200 and f"420/{planner_finder.MAX_EVALS}" in status.text
     assert "hx-trigger" in status.text and "HX-Trigger" not in status.headers
     assert 'id="advisor"' not in status.text  # only the status piece, forms stay untouched
     frag = owner.get(base + "/advisor")
@@ -897,3 +900,1334 @@ def test_queued_run_texts(owner: TestClient, engine: FakeEngine, started: Any) -
     seed_run(owner, plan, status="queued", phase="starting", finished_at=None)
     taken = owner.get(base + "/advisor?part=status").text
     assert "Starting" in taken and "Waiting for a free slot" not in taken
+
+
+# --------------------------------------------------------------------------- steps of options (B5a)
+
+GEM_XML = (
+    '<Gem nameSpec="Time Snap" gemId="Metadata/Items/Gem/SkillGemAscendancyTimeSnap"'
+    ' level="21" quality="20"/>'
+)
+GEM_EDITS = {
+    "gems": [{"group": 0, "anchor": "Time Snap", "replace": "Fireball", "gem_xml": GEM_XML}],
+    "attributes": {},
+}
+ATTR_EDITS = {"gems": [], "attributes": {"3025": "dex", "3026": "dex"}}
+TREE = {"alloc": [51052], "dealloc": [7]}
+HOSTILE = "Evil <script>alert(1)</script>"
+
+
+def _part(title: str, lever: str, slot: str, change: dict[str, Any], div: float | None) -> dict:
+    cost = {"div": div, "kind": "trade" if div else "free", "note": "", "trade_url": None}
+    base = {"lever": lever, "slot": slot, "swaps": [], "custom_mods": [], "tree": None, "meta": {}}
+    return {
+        "title": title,
+        "lever": lever,
+        "slot": slot,
+        "change": {**base, **change},
+        "cost": cost,
+    }
+
+
+ITEM_PART = _part(
+    "Nightfall",
+    "replace",
+    "Weapon 2",
+    {"swaps": [{"slot": "Weapon 2", "item_text": SWAP_ITEM, "keep_runes": True}]},
+    4.0,
+)
+ATTR_PART = _part(
+    "Switch 2 attribute nodes",
+    "combo",
+    "Passive tree",
+    {"edits": ATTR_EDITS, "meta": {"switch": True}},
+    0.0,
+)
+
+
+def _variant(lever: str, slot: str, change: dict[str, Any]) -> str:
+    base = {"lever": lever, "slot": slot, "swaps": [], "custom_mods": [], "meta": {}}
+    return json.dumps({**base, **change})
+
+
+def _steps(owner: TestClient, plan: planner.Plan) -> list[planner.Step]:
+    conn = _db(owner)
+    try:
+        return planner.get_steps(conn, plan.id)
+    finally:
+        conn.close()
+
+
+def _add_step(owner: TestClient, plan: planner.Plan, sid: int) -> Any:
+    return post(owner, plan_url(plan) + f"/suggestions/{sid}/step")
+
+
+def test_an_item_option_becomes_one_step_with_its_runes_and_price(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    sid = seed_suggestion(
+        owner,
+        plan,
+        run,
+        title=HOSTILE,
+        variant_json=_variant(
+            "replace",
+            "Weapon 2",
+            {"swaps": ITEM_PART["change"]["swaps"], "custom_mods": ["+5 to Dex"]},
+        ),
+    )
+    assert "suggestion_step" in _add_step(owner, plan, sid).headers["location"]
+    [step] = _steps(owner, plan)
+    assert (step.kind, step.slot, step.item_text) == ("gear", "Weapon 2", SWAP_ITEM)
+    assert step.keep_runes is True and step.custom_mods == ["+5 to Dex"]
+    assert step.title == HOSTILE  # stored as text; every page escapes it
+    assert step.cost_div == 4.0 and step.est_cost == "4 div"
+    assert step.trade_url == "https://www.pathofexile.com/trade2/search/x"
+    assert step.stale and step.expected is None  # no engine call here
+
+
+def test_gem_attribute_and_tree_options_keep_their_edits(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    common = {"cost_div": None, "cost_kind": "unknown", "trade_url": None}
+    gem = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        slot="Skill gems",
+        title="Add Time Snap",
+        variant_json=_variant("goal", "Skill gems", {"edits": GEM_EDITS}),
+        **common,
+    )
+    attr = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        slot="Passive tree",
+        title="Switch nodes",
+        variant_json=_variant("combo", "Passive tree", {"edits": ATTR_EDITS}),
+        **common,
+    )
+    tree = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="tree",
+        slot="Passive tree",
+        title="Respec",
+        variant_json=_variant(
+            "tree",
+            "Passive tree",
+            {"tree": TREE, "tree_delta": {"added": [1, 2, 3], "removed": [7]}},
+        ),
+        **common,
+    )
+    for sid in (gem, attr, tree):
+        assert "suggestion_step" in _add_step(owner, plan, sid).headers["location"]
+    by_title = {s.title: s for s in _steps(owner, plan)}
+    g, a, t = by_title["Add Time Snap"], by_title["Switch nodes"], by_title["Respec"]
+    assert (g.kind, g.slot, g.item_text) == ("gem", None, None)
+    assert g.edits is not None and g.edits["gems"][0]["gem_xml"] == GEM_XML
+    assert (a.kind, a.slot) == ("tree", None)
+    assert a.edits == ATTR_EDITS
+    assert (t.kind, t.slot) == ("tree", None)
+    assert t.edits == {"tree": TREE}  # what the lever asked for, not PoB's path (tree_delta)
+    assert _add_step(owner, plan, tree).headers["location"].count("suggestion_step_exists")
+
+
+def test_a_combination_is_one_step_per_part_with_part_prices(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    combo = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        title="Nightfall + Switch 2 attribute nodes",
+        detail="Nightfall: best listing\nSwitch 2 attribute nodes: 2 nodes become Dexterity nodes",
+        cost_div=4.0,
+        variant_json=_variant(
+            "combo",
+            "Weapon 2",
+            {
+                "swaps": ITEM_PART["change"]["swaps"],
+                "edits": ATTR_EDITS,
+                "meta": {"parts": [ITEM_PART, ATTR_PART]},
+            },
+        ),
+    )
+    assert "suggestion_step" in _add_step(owner, plan, combo).headers["location"]
+    first, second = _steps(owner, plan)
+    assert (first.title, first.slot, first.keep_runes, first.cost_div) == (
+        "Nightfall",
+        "Weapon 2",
+        True,
+        4.0,
+    )
+    assert first.edits is None and "best listing" in first.detail
+    assert (second.title, second.kind, second.cost_div) == (
+        "Switch 2 attribute nodes",
+        "tree",
+        0.0,
+    )
+    assert second.edits == ATTR_EDITS
+    assert "2 nodes become Dexterity nodes" in second.detail
+
+
+def test_only_the_missing_parts_of_a_combination_are_added(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    part_id = seed_suggestion(
+        owner,
+        plan,
+        run,
+        title="Nightfall",
+        variant_json=_variant("replace", "Weapon 2", {"swaps": ITEM_PART["change"]["swaps"]}),
+    )
+    combo = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        title="Both",
+        variant_json=_variant("combo", "Weapon 2", {"meta": {"parts": [ITEM_PART, ATTR_PART]}}),
+    )
+    assert "suggestion_step" in _add_step(owner, plan, part_id).headers["location"]
+    assert "suggestion_step" in _add_step(owner, plan, combo).headers["location"]
+    titles = [s.title for s in _steps(owner, plan)]
+    assert titles == ["Nightfall", "Switch 2 attribute nodes"]  # the item was not added twice
+    assert "suggestion_step_exists" in _add_step(owner, plan, combo).headers["location"]
+    assert len(_steps(owner, plan)) == 2
+
+
+def test_a_done_step_does_not_count_as_already_in_the_plan(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    sid = seed_suggestion(owner, plan, seed_run(owner, plan))
+    assert "suggestion_step" in _add_step(owner, plan, sid).headers["location"]
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_steps SET status = 'done'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert "suggestion_step_exists" not in _add_step(owner, plan, sid).headers["location"]
+    assert len(_steps(owner, plan)) == 2
+
+
+def test_you_decide_rows_become_steps_with_the_reason_and_without_custom_mods(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    reason = "only works while the charm is active; PoB counts it as always active"
+    swaps = [{"slot": "Charm 1", "item_text": SWAP_ITEM, "keep_runes": False}]
+    charm = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        slot="Charm 1",
+        title="Charm in Charm 1",
+        detail="a charm from your goal build",
+        variant_json=_variant(
+            "goal",
+            "Charm 1",
+            {"swaps": swaps, "custom_mods": ["+5 to Dex"], "meta": {"decide": reason}},
+        ),
+    )
+    gem = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        slot="Skill gems",
+        title="Use Time Snap instead of Fireball",
+        variant_json=_variant(
+            "goal",
+            "Skill gems",
+            {"edits": GEM_EDITS, "meta": {"decide": "Fireball is lost"}},
+        ),
+    )
+    assert "suggestion_step" in _add_step(owner, plan, charm).headers["location"]
+    assert "suggestion_step" in _add_step(owner, plan, gem).headers["location"]
+    c, g = _steps(owner, plan)
+    assert c.detail.startswith(reason) and c.item_text == SWAP_ITEM and c.custom_mods == []
+    assert g.detail.startswith("Fireball is lost") and g.kind == "gem" and g.edits is not None
+    # they are not ranked options: the panel lists them in their own block data only
+    conn = _db(owner)
+    try:
+        assert planner_finder.list_suggestions(conn, plan.id, "best") == []
+    finally:
+        conn.close()
+
+
+def test_keep_as_candidate_only_for_exactly_one_item_swap(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    swaps = ITEM_PART["change"]["swaps"]
+    other = [{"slot": "Weapon 1", "item_text": SWAP_ITEM, "keep_runes": False}]
+    variants = {
+        "item": {"swaps": swaps},
+        "edits": {"swaps": swaps, "edits": ATTR_EDITS},
+        "tree": {"swaps": swaps, "tree": TREE},
+        "parts": {"swaps": swaps, "meta": {"parts": [ITEM_PART]}},
+        "two swaps": {"swaps": swaps + other},
+        "decide": {"swaps": swaps, "meta": {"decide": "x"}},
+    }
+    ids = {
+        name: seed_suggestion(
+            owner,
+            plan,
+            run,
+            title=name,
+            variant_json=_variant("replace", "Weapon 2", change),
+        )
+        for name, change in variants.items()
+    }
+    conn = _db(owner)
+    try:
+        can = {
+            name: av.row_view(planner_finder.get_suggestion(conn, plan.id, sid), carry=False)[
+                "can_keep"
+            ]
+            for name, sid in ids.items()
+        }
+    finally:
+        conn.close()
+    assert can == {
+        "item": True,
+        "edits": False,
+        "tree": False,
+        "parts": False,
+        "two swaps": False,
+        "decide": False,
+    }
+    for name, sid in ids.items():
+        r = post(owner, plan_url(plan) + f"/suggestions/{sid}/keep")
+        if name == "item":
+            assert r.status_code == 303 and "suggestion_kept" in r.headers["location"]
+        else:
+            assert r.status_code == 400 and "Add it as a step" in r.text, name
+    conn = _db(owner)
+    try:
+        assert len(planner.list_candidates(conn, plan.id)) == 1
+    finally:
+        conn.close()
+
+
+def test_show_handles_combinations_slotless_rows_and_several_swaps(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    two = [
+        {"slot": "Weapon 2", "item_text": SWAP_ITEM, "keep_runes": False},
+        {"slot": "Weapon 1", "item_text": SWAP_ITEM.replace("Nightfall", "Dawn"), "keep_runes": 0},
+    ]
+    many = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        slot="",
+        title="Two items",
+        variant_json=_variant("combo", "", {"swaps": two, "meta": {"parts": [ITEM_PART]}}),
+    )
+    gem = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        slot="",
+        title="A gem",
+        variant_json=_variant("goal", "", {"edits": GEM_EDITS, "meta": {"decide": "r"}}),
+    )
+    for sid in (many, gem):
+        r = post(owner, plan_url(plan) + f"/suggestions/{sid}/show", headers=HX)
+        assert r.status_code == 200, sid
+    conn = _db(owner)
+    try:
+        sug = planner_finder.get_suggestion(conn, plan.id, many)
+        from poe2gp.web import planner_advisor_routes as routes
+
+        view = routes._show_view(conn, planner.get_plan(conn, plan.id), sug)
+    finally:
+        conn.close()
+    assert len(view["pairs"]) == 2 and view["pair"] is view["pairs"][0]
+    assert [p["slot"] for p in view["pairs"]] == ["Weapon 2", "Weapon 1"]
+    assert view["parts"][0]["title"] == "Nightfall"
+
+
+# --------------------------------------------------------------------------- the route (B5a)
+
+
+def _stats(ehp: float | None, **more: float | None) -> dict[str, float | None]:
+    return {"TotalEHP": ehp, "Armour": 1000.0, "EnergyShield": 50.0, "ColdResist": 60.0, **more}
+
+
+def route_json(**over: Any) -> dict[str, Any]:
+    step1 = {
+        "title": HOSTILE,
+        "suggestion_key": None,
+        "parts": [ITEM_PART],
+        "cost": ITEM_PART["cost"],
+        "total_cost_div": 4.0,
+        "stats": _stats(66000.0, ColdResist=75.0),
+        "value_u": 0.1,
+        "carry_dps": 120_000.0,
+        "goal": {"TotalEHP": 0.66, "Armour": 1.2, "EnergyShield": None},
+    }
+    step2 = {
+        **step1,
+        "title": "Switch nodes",
+        "parts": [ATTR_PART],
+        "cost": ATTR_PART["cost"],
+        "total_cost_div": 4.0,
+        "stats": _stats(70000.0, ColdResist=75.0),
+        "carry_dps": 130_000.0,
+        "goal": {"TotalEHP": 1.4, "Armour": 1.2, "EnergyShield": None},
+    }
+    route = {
+        "steps": [step1, step2],
+        "goal": {"TotalEHP": 0.6, "Armour": 1.0, "EnergyShield": None},
+        "start": {**_stats(60000.0, ColdResist=60.0), "carry_dps": 100_000.0},
+        "not_reached": [{"title": "Mageblood <b>", "reason": "price unknown"}],
+        "partial": False,
+    }
+    return {**route, **over}
+
+
+@pytest.fixture
+def routed(owner: TestClient, engine: FakeEngine, started: Any) -> tuple[planner.Plan, int]:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan, route_json=json.dumps(route_json()))
+    return plan, run
+
+
+def _route_post(owner: TestClient, plan: planner.Plan, index: int, run_id: Any, **kw: Any) -> Any:
+    url = plan_url(plan) + f"/route/{index}/step"
+    return post(owner, url, {"run_id": str(run_id)}, **kw)
+
+
+def test_route_step_adds_steps_one_to_index_in_order(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    assert "suggestion_step" in _route_post(owner, plan, 2, run).headers["location"]
+    first, second = _steps(owner, plan)
+    assert (first.title, first.slot, first.keep_runes) == ("Nightfall", "Weapon 2", True)
+    assert (second.title, second.edits) == ("Switch 2 attribute nodes", ATTR_EDITS)
+    assert first.detail.startswith("Step 1 of the route to your goal.")
+    # again, and a smaller index: nothing is missing
+    assert "suggestion_step_exists" in _route_post(owner, plan, 2, run).headers["location"]
+    assert "suggestion_step_exists" in _route_post(owner, plan, 1, run).headers["location"]
+    assert len(_steps(owner, plan)) == 2
+
+
+def test_route_step_adds_only_what_is_missing(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    assert _route_post(owner, plan, 1, run).status_code == 303
+    assert [s.title for s in _steps(owner, plan)] == ["Nightfall"]
+    assert "suggestion_step" in _route_post(owner, plan, 2, run).headers["location"]
+    assert [s.title for s in _steps(owner, plan)] == ["Nightfall", "Switch 2 attribute nodes"]
+
+
+def test_a_missing_earlier_route_step_goes_before_the_later_one_already_in_the_plan(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    assert _route_post(owner, plan, 2, run).status_code == 303
+    conn = _db(owner)
+    try:
+        conn.execute("DELETE FROM planner_steps WHERE title = ?", ("Nightfall",))
+        conn.commit()
+    finally:
+        conn.close()
+    # asking for step 2 again adds the missing step 1 BEFORE step 2 (the route order)
+    assert "suggestion_step" in _route_post(owner, plan, 2, run).headers["location"]
+    assert [s.title for s in _steps(owner, plan)] == ["Nightfall", "Switch 2 attribute nodes"]
+    assert [s.position for s in _steps(owner, plan)] == [1, 2]
+
+
+@pytest.mark.parametrize("held", [(2,), (1,), (3,), (1, 3), (2, 3), ()])
+def test_missing_route_steps_each_go_to_their_own_place(
+    owner: TestClient, engine: FakeEngine, started: Any, held: tuple[int, ...]
+) -> None:
+    """Whatever part of the route the plan holds: "Add steps 1-3" ends in the route's order."""
+    plan = make_plan(owner)
+    route = route_json()
+    third = json.loads(json.dumps(route["steps"][0]))
+    third["title"] = "Third"
+    third["parts"][0]["title"] = "Third"
+    third["parts"][0]["change"]["swaps"][0].update(slot="Helmet", item_text="Third helmet")
+    route["steps"].append(third)
+    run = seed_run(owner, plan, route_json=json.dumps(route))
+    assert _route_post(owner, plan, 3, run).status_code == 303
+    want = [(s.slot, s.item_text) for s in _steps(owner, plan)]
+    assert len(want) == 3
+    conn = _db(owner)
+    try:
+        for step in _steps(owner, plan):
+            if step.position not in held:
+                conn.execute("DELETE FROM planner_steps WHERE id = ?", (step.id,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert _route_post(owner, plan, 3, run).status_code == 303
+    assert [(s.slot, s.item_text) for s in _steps(owner, plan)] == want
+
+
+def test_a_step_deleted_in_the_same_moment_is_a_message_not_an_error(
+    owner: TestClient, routed: tuple[planner.Plan, int], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    plan, run = routed
+
+    def gone(*_a: Any, **_k: Any) -> None:
+        raise LookupError("no such step")
+
+    monkeypatch.setattr(planner, "add_steps", gone)
+    answer = _route_post(owner, plan, 2, run)
+    assert answer.status_code == 409
+    assert "Nothing was added" in answer.text
+
+
+def test_route_step_checks_owner_csrf_run_index_and_league(
+    owner: TestClient,
+    stranger: TestClient,
+    engine: FakeEngine,
+    routed: tuple[planner.Plan, int],
+) -> None:
+    plan, run = routed
+    use_engine(stranger, engine)
+    url = plan_url(plan) + "/route/1/step"
+    assert post(stranger, url, {"run_id": str(run)}).status_code == 403
+    assert owner.post(url, data={"run_id": str(run)}, follow_redirects=False).status_code == 403
+    for bad in ("", "abc", "-1", str(run + 99), " "):
+        r = post(owner, url, {"run_id": bad})
+        assert r.status_code == 400 and "out of date" in r.text, bad
+    for index in (0, 3, 99):
+        assert _route_post(owner, plan, index, run).status_code == 404, index
+    elsewhere = plan_url(plan, "elsewhere") + "/route/1/step"
+    assert post(owner, elsewhere, {"run_id": str(run)}).status_code == 404
+    assert _steps(owner, plan) == []
+
+
+def test_route_step_refuses_a_stale_run_and_another_plans_run(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    old = seed_run(owner, plan, route_json=json.dumps(route_json()))
+    fresh = seed_run(owner, plan, route_json=json.dumps(route_json()))
+    # the newest run is the one that counts: an older run id is out of date
+    r = _route_post(owner, plan, 1, old)
+    assert fresh > old and r.status_code == 400 and "out of date" in r.text
+    assert _route_post(owner, plan, 1, fresh).status_code == 303
+    other = make_plan(owner, title="Other")
+    other_run = seed_run(owner, other, route_json=json.dumps(route_json()))
+    r = _route_post(owner, plan, 1, other_run)
+    assert r.status_code == 400  # another plan's run is not this plan's current run
+    # the plan changed since the run: it is stale
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_finder_runs SET snapshot_id = NULL WHERE id = ?", (fresh,))
+        conn.commit()
+    finally:
+        conn.close()
+    assert _route_post(owner, plan, 1, fresh).status_code == 400
+
+
+def test_route_step_without_a_route_or_with_a_broken_one_is_404(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)  # no route
+    assert _route_post(owner, plan, 1, run).status_code == 404
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_finder_runs SET route_json = '{\"steps\": 5'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert _route_post(owner, plan, 1, run).status_code == 404
+    assert owner.get(plan_url(plan) + "/route/1/show").status_code == 404
+
+
+def test_route_step_is_all_or_nothing_when_the_plan_is_full(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    conn = _db(owner)
+    try:
+        user = _user(owner, "owner")
+        filler = [{"title": f"S{i}", "kind": "other"} for i in range(planner.MAX_STEPS - 1)]
+        planner.add_steps(conn, plan.id, user, filler)
+    finally:
+        conn.close()
+    r = _route_post(owner, plan, 2, run)
+    assert r.status_code == 400 and "at most" in r.text
+    assert len(_steps(owner, plan)) == planner.MAX_STEPS - 1  # neither of the two was added
+
+
+def test_route_show_is_readable_by_members_and_escapes_the_title(
+    owner: TestClient, stranger: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, _run = routed
+    for client in (owner, stranger):
+        r = client.get(plan_url(plan) + "/route/1/show")
+        assert r.status_code == 200
+        assert "&lt;script&gt;" in r.text and "<script>alert(1)" not in r.text
+    assert owner.get(plan_url(plan) + "/route/9/show").status_code == 404
+    assert owner.get(plan_url(plan) + "/route/0/show").status_code == 404
+    assert owner.get(plan_url(plan, "elsewhere") + "/route/1/show").status_code == 404
+
+
+# --------------------------------------------------------------------------- route view model
+
+
+def _view(owner: TestClient, plan: planner.Plan, **kw: Any) -> dict[str, Any] | None:
+    from poe2gp.web import planner_advisor_view as av
+
+    conn = _db(owner)
+    try:
+        run = planner_finder.current_run(conn, plan.id)
+        return av.route_view(conn, planner.get_plan(conn, plan.id), run, **kw)
+    finally:
+        conn.close()
+
+
+def test_route_view_numbers_shares_and_in_plan(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    view = _view(owner, plan)
+    assert view is not None and [s["number"] for s in view["steps"]] == [1, 2]
+    s1, s2 = view["steps"]
+    assert s1["title"] == HOSTILE and s1["parts"][0]["kind"] == "item"
+    assert s1["parts"][0]["slot"] == "Weapon 2" and s1["parts"][0]["lever"] == "Replace"
+    assert s2["parts"][0]["kind"] == "attribute" and "2 attribute nodes" in s2["parts"][0]["text"]
+    assert (s1["ehp"]["before"], s1["ehp"]["after"]) == ("60,000", "66,000")
+    assert (s1["ehp"]["diff"], s1["ehp"]["pct"], s1["ehp"]["cls"]) == ("+6,000", "+10.0%", "up")
+    assert (s2["ehp"]["before"], s2["ehp"]["after"]) == ("66,000", "70,000")  # previous step
+    assert [r["label"] for r in s1["res"]] == ["Fire", "Cold", "Lightning", "Chaos"]
+    cold = s1["res"][1]
+    assert (cold["before"], cold["after"], cold["diff"]) == ("60%", "75%", "+15%")
+    assert s1["total"] == {"div": 4.0, "text": "4 div"} and s1["cost"]["text"] == "4 div"
+    assert s2["cost"]["text"] == "free" and s2["total"]["text"] == "4 div"
+    # shares: 0..100 bar, text may pass 100
+    assert s2["goal"]["ehp"]["before"]["text"] == "66%"
+    over = s2["goal"]["ehp"]["after"]
+    assert (over["text"], over["bar"], over["over"], over["value"]) == ("140%", 100.0, True, 140.0)
+    assert s1["goal"]["es"]["after"] is None  # the goal has no such value
+    assert view["start"]["goal"]["ehp"]["text"] == "60%"
+    assert view["not_reached"] == [{"title": "Mageblood <b>", "reason": "price unknown"}]
+    assert view["partial"] is False and s1["carry"] is None  # no carry: no damage line
+    assert (s1["in_plan"], s2["in_plan"], s1["suggestion_id"]) == (False, False, None)
+    assert _route_post(owner, plan, 1, run).status_code == 303
+    view = _view(owner, plan)
+    assert view is not None
+    assert [s["in_plan"] for s in view["steps"]] == [True, False]
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_steps SET status = 'skipped'")
+        conn.commit()
+    finally:
+        conn.close()
+    view = _view(owner, plan)
+    assert view is not None and view["steps"][0]["in_plan"] is False
+
+
+def test_route_view_shows_carry_damage_only_with_a_carry(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    route = route_json()
+    with_carry = av.build_route(route, carry=True)
+    assert with_carry is not None
+    carry = with_carry["steps"][0]["carry"]
+    assert (carry["before"], carry["after"], carry["pct"]) == ("100,000", "120,000", "+20.0%")
+    without = av.build_route(route, carry=False)
+    assert without is not None and without["steps"][0]["carry"] is None
+
+
+def test_route_view_keeps_the_price_labels_of_made_up_prices(
+    owner: TestClient, engine: FakeEngine
+) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    route = route_json()
+    route["steps"][0]["cost"] = {"div": 12.0, "kind": "estimate", "note": "a guess"}
+    route["steps"][1]["cost"] = {"div": None, "kind": "unknown", "note": ""}
+    view = av.build_route(route)
+    assert view is not None
+    assert view["steps"][0]["cost"]["kind"] == "estimate"
+    assert view["steps"][0]["cost"]["text"] == "12 div"
+    assert view["steps"][1]["cost"]["text"] == "price unknown"
+    assert view["steps"][1]["cost"]["kind"] == ""
+
+
+@pytest.mark.parametrize(
+    "route",
+    [
+        None,
+        [],
+        "x",
+        {},
+        {"steps": 5, "start": {}},
+        {"steps": [1], "start": {}},
+        {"steps": [], "start": []},
+        {"steps": []},
+    ],
+)
+def test_route_view_has_no_view_without_a_valid_shape(route: Any) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    assert av.build_route(route) is None
+
+
+def test_route_view_survives_missing_keys_and_null_stats() -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    hollow = {"steps": [{}, {"stats": None, "parts": [1, {"change": 5}, {"title": 3}]}]}
+    view = av.build_route({**hollow, "start": {}, "not_reached": [None, {"title": 1}]})
+    assert view is not None and len(view["steps"]) == 2
+    step = view["steps"][0]
+    assert step["ehp"]["after"] == "?" and step["ehp"]["diff"] == "" and step["title"] == ""
+    assert step["cost"]["text"] == "price unknown" and step["total"]["text"] == "?"
+    assert step["goal"]["ehp"] == {"before": None, "after": None}
+    assert view["steps"][1]["parts"][1]["kind"] == "other"
+    assert view["not_reached"] == [{"title": "1", "reason": ""}]
+    junk = {"steps": [{"stats": {"TotalEHP": float("nan"), "ColdResist": "x"}}], "start": {}}
+    assert av.build_route(junk) is not None
+
+
+def test_route_view_is_none_for_broken_stored_json(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    seed_run(owner, plan, route_json="not json at all")
+    assert _view(owner, plan) is None
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_finder_runs SET route_json = '[1, 2]'")
+        conn.commit()
+    finally:
+        conn.close()
+    assert _view(owner, plan) is None
+
+
+def test_decide_rows_carry_their_reason(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    from poe2gp.web import planner_advisor_view as av
+
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        title=HOSTILE,
+        variant_json=_variant("goal", "Weapon 2", {"meta": {"decide": "it is lost <b>"}}),
+    )
+    seed_suggestion(owner, plan, run, title="Ranked")
+    conn = _db(owner)
+    try:
+        rows = av.decide_rows(conn, planner.get_plan(conn, plan.id))
+        ranked = [s.title for s in planner_finder.list_suggestions(conn, plan.id, "best")]
+    finally:
+        conn.close()
+    assert [r["reason"] for r in rows] == ["it is lost <b>"] and rows[0]["sug"].title == HOSTILE
+    assert ranked == ["Ranked"]  # a "You decide" row is never ranked
+
+
+# --------------------------------------------------------------------------- tabs
+
+
+def _ctx(owner: TestClient, plan: planner.Plan, tab: str = "") -> dict[str, Any]:
+    from poe2gp.web import planner_advisor_view as av
+
+    conn = _db(owner)
+    try:
+        return av.advisor_context(conn, planner.get_plan(conn, plan.id), tab)
+    finally:
+        conn.close()
+
+
+def test_the_route_tab_is_first_and_the_default_when_a_route_exists(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, _run = routed
+    ctx = _ctx(owner, plan)
+    assert ctx["tab"] == "route" and ctx["tabs"][0] == ("route", "Route to goal")
+    assert [k for k, _ in ctx["tabs"]] == ["route", "best", "biggest", "gaps"]
+    assert ctx["route"] is not None and ctx["counts"]["route"] == 2
+    assert _ctx(owner, plan, "best")["tab"] == "best"  # an explicit tab wins
+    assert _ctx(owner, plan, "gaps")["tab"] == "gaps"
+    assert _ctx(owner, plan, "bogus")["tab"] == "route"  # unknown: the default, no error
+    panel = owner.get(plan_url(plan) + "/advisor")
+    assert panel.status_code == 200
+    assert owner.get(plan_url(plan) + "/advisor?tab=nonsense").status_code == 200
+
+
+def test_without_a_route_there_is_no_route_tab_and_best_is_the_default(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    seed_suggestion(owner, plan, run)
+    ctx = _ctx(owner, plan)
+    assert ctx["tab"] == "best" and [k for k, _ in ctx["tabs"]] == ["best", "biggest", "gaps"]
+    assert ctx["route"] is None and ctx["decide"] == []
+    assert _ctx(owner, plan, "route")["tab"] == "best"  # a tab the plan does not have
+    assert owner.get(plan_url(plan) + "/advisor?tab=route").status_code == 200
+
+
+def test_context_without_a_run_or_a_build_has_empty_route_data(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    ctx = _ctx(owner, plan)
+    assert ctx["route"] is None and ctx["decide"] == [] and ctx["tab"] == "best"
+
+
+def test_a_stale_run_shows_no_route(owner: TestClient, routed: tuple[planner.Plan, int]) -> None:
+    plan, run = routed
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_finder_runs SET snapshot_id = NULL WHERE id = ?", (run,))
+        conn.commit()
+    finally:
+        conn.close()
+    ctx = _ctx(owner, plan)
+    assert ctx["route"] is None and ctx["tab"] == "best"
+
+
+# --------------------------------------------------------------------------- A9, real engine
+
+REAL_XML = (Path(__file__).parent / "fixtures" / "pob" / "planner_build.xml").read_text()
+NEW_HELM = (
+    "Rarity: RARE\nTest Helm\nPlumed Cap\nItem Level: 80\nSockets: S S\nRune: None\nRune: None\n"
+    "LevelReq: 61\nImplicits: 0\n+90 to maximum Life\n"
+)
+
+
+@pytest.fixture(scope="module")
+def real_engine() -> Iterator[Any]:
+    import os
+
+    pob = None
+    for cand in (os.environ.get("POE2GP_TEST_POB_DIR"), str(ROOT / ".cache" / "pob")):
+        if cand and (Path(cand) / "src" / "HeadlessWrapper.lua").is_file():
+            pob = Path(cand)
+            break
+    if pob is None:
+        pytest.skip("no PoB install (POE2GP_TEST_POB_DIR or <repo>/.cache/pob)")
+    from poe2gp.pob_engine import PobEngine
+
+    engine = PobEngine(pob, timeout=120)
+    yield engine
+    engine.close()
+
+
+def test_a_combination_added_as_steps_has_the_numbers_of_the_combination(
+    owner: TestClient, real_engine: Any, started: Any
+) -> None:
+    """A9: a market-like item (its runes move over) + attribute switches, added as steps and
+    recalculated: the last step is ONE evaluation of the folded parts, and the first step is
+    the item alone. Without keep_runes the numbers would differ."""
+    from poe2gp import planner_combos as pc
+    from poe2gp import planner_costs as costs
+    from poe2gp.planner_options import Variant
+    from poe2gp.pob_engine import xmledit
+    from poe2gp.pob_engine.types import Swap
+    from poe2gp.pob_engine.xmledit import BuildEdits, apply_edits
+
+    use_engine(owner, real_engine)
+    conn = _db(owner)
+    try:
+        user = _user(owner, "owner")
+        plan = planner.create_plan(conn, league_id=_league(conn), user=user, title="Real")
+        planner.import_snapshot(conn, real_engine, plan.id, user, xml=REAL_XML, role="current")
+        plan = planner.get_plan(conn, plan.id)
+    finally:
+        conn.close()
+    nodes = [n for n, a in xmledit.attribute_nodes(REAL_XML).items() if a == "str"][:2]
+    assert len(nodes) == 2
+    item = Variant(
+        "replace", "Helmet", "Test Helm", "replace:Helmet:x",
+        swaps=[Swap("Helmet", NEW_HELM, keep_runes=True)],
+    )  # fmt: skip
+    switch = Variant(
+        "combo", "Passive tree", "Switch 2 attribute nodes", "combo:attr",
+        edits=BuildEdits(attributes={n: "int" for n in nodes}), meta={"switch": True},
+    )  # fmt: skip
+    combo = pc.combine([pc.Part(item, costs.Cost(3.0, "trade", "")), pc.Part(switch, costs.free())])
+    run = seed_run(owner, plan)
+    sid = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        slot="Helmet",
+        title=combo.title,
+        detail=combo.detail,
+        variant_json=json.dumps(combo.as_json()),
+        cost_div=3.0,
+        trade_url=None,
+    )
+    assert "suggestion_step" in _add_step(owner, plan, sid).headers["location"]
+    conn = _db(owner)
+    try:
+        steps = planner.recalc_steps(conn, real_engine, plan.id, _user(owner, "owner"))
+    finally:
+        conn.close()
+    assert [s.keep_runes for s in steps] == [True, False] and not any(s.stale for s in steps)
+    alone = real_engine.evaluate(REAL_XML, [Swap("Helmet", NEW_HELM, keep_runes=True)]).stats
+    folded = real_engine.evaluate(
+        apply_edits(REAL_XML, combo.edits), [Swap("Helmet", NEW_HELM, keep_runes=True)]
+    ).stats
+    assert steps[0].expected == alone and steps[1].expected == folded
+    without = real_engine.evaluate(
+        apply_edits(REAL_XML, combo.edits), [Swap("Helmet", NEW_HELM, keep_runes=False)]
+    ).stats
+    assert without != folded  # the flag matters: this is what the step now keeps
+
+
+# --------------------------------------------------------------------------- the page (B5b)
+
+
+def _panel(client: TestClient, plan: planner.Plan, tab: str = "") -> str:
+    url = plan_url(plan) + "/advisor" + (f"?tab={tab}" if tab else "")
+    r = client.get(url)
+    assert r.status_code == 200
+    return r.text
+
+
+def test_route_tab_is_first_and_shows_steps_progress_and_buttons_to_the_owner(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    html = _panel(owner, plan)
+    assert html.index("Route to goal") < html.index("Best value")
+    assert "Follow the steps in this order: each one works on top of the ones before." in html
+    assert "How far the route gets you" in html
+    assert html.count('class="pl-goal-line"') == 2  # Effective HP and armour; ES is unknown
+    assert '<progress class="pl-goal-bar' in html and "goal passed after the route" in html
+    assert html.count('id="route-step-') == 2 and "Of your goal after this step" in html
+    assert "60,000" in html and "66,000" in html and "Total so far: 4 div" in html
+    assert "Mageblood &lt;b&gt;" in html and "Not reached (1)" in html
+    assert "Add to my plan" in html and "Add steps 1-2 to my plan" in html
+    assert f'name="run_id" value="{run}"' in html and "/route/2/step" in html
+    assert 'href="' + plan_url(plan) + '/route/1/show"' in html and 'rel="nofollow"' in html
+    assert "Cold resistance" in html and "Fire resistance" not in html  # only what changes
+
+
+def test_route_tab_others_see_details_but_no_add_button(
+    owner: TestClient, stranger: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, _run = routed
+    html = _panel(stranger, plan)
+    assert "/route/1/show" in html and "/route/1/step" not in html
+    assert "Add to my plan" not in html and "run_id" not in html
+
+
+def test_route_tab_marks_steps_in_the_plan(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    assert "suggestion_step" in _route_post(owner, plan, 1, run).headers["location"]
+    html = _panel(owner, plan)
+    assert html.count("In your plan") == 1 and "/route/1/step" not in html
+    assert "/route/2/step" in html and "Add to my plan" in html  # step 1 is there: no "1-2"
+    assert "Add steps 1-2" not in html
+
+
+def test_route_tab_without_steps_or_partial_or_without_a_goal(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    seed_run(owner, plan, route_json=json.dumps(route_json(steps=[], partial=True)))
+    html = _panel(owner, plan)
+    assert "No step gets you closer within your budget and the rules." in html
+    assert '<details class="pl-notreached" open>' in html  # the list is open without steps
+    assert "ran out of time" in html and "pl-rt-step" not in html
+    plain = make_plan(owner)
+    seed_run(owner, plain)
+    html = _panel(owner, plain)
+    assert "Route to goal" not in html and "pl-rt" not in html
+    assert "Route to goal" not in _panel(owner, plain, "route")
+
+
+def test_you_decide_block_is_outside_the_ranked_list(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    sid = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        title="Odd <i>one</i>",
+        variant_json=_variant("goal", "Weapon 2", {"meta": {"decide": "it is lost <b>"}}),
+    )
+    ranked = seed_suggestion(owner, plan, run, title="Ranked one")
+    for tab in ("route", "best", "biggest", "gaps"):
+        html = _panel(owner, plan, tab)
+        assert "PoB cannot judge these fairly, so they are not ranked." in html
+        assert f'id="sug-{sid}-d"' in html and "Odd &lt;i&gt;one&lt;/i&gt;" in html
+        assert "it is lost &lt;b&gt;" in html and "Why it is not ranked" in html
+        assert '<details class="pl-decide" id="adv-decide">' in html  # closed: a route exists
+    best = _panel(owner, plan, "best")
+    assert f'id="sug-{ranked}"' in best and f'id="sug-{sid}"' not in best
+    assert best.index("Ranked one") < best.index("You decide")
+    assert "From your goal" in best
+
+
+def test_you_decide_is_open_without_a_route(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        variant_json=_variant("goal", "Weapon 2", {"meta": {"decide": "why"}}),
+    )
+    assert '<details class="pl-decide" id="adv-decide" open>' in _panel(owner, plan)
+
+
+def test_a_combination_lists_its_parts_and_adds_as_several_steps(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        slot="",
+        title="Nightfall plus nodes",
+        variant_json=_variant("combo", "", {"meta": {"parts": [ITEM_PART, ATTR_PART]}}),
+    )
+    html = _panel(owner, plan, "best")
+    assert "Add as 2 steps" in html and 'class="pl-parts"' in html
+    assert html.count('class="pl-part ') == 2 and "pl-adv-combo" in html
+    assert "Switch 2 attribute nodes" in html and "4 div" in html and "free" in html
+    assert 'class="pl-slot-tag"></span>' not in html  # no empty slot tag
+    single = seed_suggestion(owner, plan, run, title="Single")
+    assert "Add as step" in _panel(owner, plan, "best") and single
+
+
+def test_route_show_fragment_and_plain_link_both_work(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, _run = routed
+    frag = owner.get(plan_url(plan) + "/route/2/show", headers=HX)
+    assert frag.status_code == 200 and "<html" not in frag.text
+    assert 'id="route-show-2"' in frag.text and "Stats before and after step 2" in frag.text
+    assert "70,000" in frag.text and "Cold resistance" not in frag.text  # unchanged at step 2
+    first = owner.get(plan_url(plan) + "/route/1/show", headers=HX)
+    assert "Cold resistance" in first.text and "&lt;script&gt;alert(1)" in first.text
+    plain = owner.get(plan_url(plan) + "/route/1/show")
+    assert plain.status_code == 200 and "<html" in plain.text
+    assert 'id="route-page-1"' in plain.text and "Back to the route" in plain.text
+    assert "Follow the steps in this order" in plain.text  # the panel is on the page too
+
+
+def test_page_ids_are_unique_and_new_tabs_links_have_rel(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    import re
+
+    plan, _run = routed
+    seed_suggestion(
+        owner,
+        plan,
+        routed[1],
+        lever="goal",
+        variant_json=_variant("goal", "Weapon 2", {"meta": {"decide": "why"}}),
+    )
+    html = _panel(owner, plan)
+    ids = re.findall(r'\bid="([^"]+)"', html)
+    assert len(ids) == len(set(ids)), [i for i in ids if ids.count(i) > 1]
+    for tag in re.findall(r"<a [^>]*>", html):
+        if 'target="_blank"' in tag:
+            assert "noopener" in tag and "noreferrer" in tag
+
+
+def test_tree_partial_marks_switched_attribute_nodes() -> None:
+    from jinja2 import Environment, FileSystemLoader
+
+    root = Path(__file__).parent.parent / "src" / "poe2gp" / "templates"
+    env = Environment(loader=FileSystemLoader(root), autoescape=True)
+    macro = env.get_template("_tree.html").module.passive_tree
+    base = {
+        "added": [],
+        "removed": [],
+        "focus": [5, 6],
+        "added_rows": [],
+        "removed_rows": [],
+        "exact": True,
+    }
+    sw = [
+        {"id": 5, "name": "Attribute", "from": "str", "to": "int"},
+        {"id": 6, "name": "Attri<b>", "from": "", "to": "dex"},
+    ]
+    html = str(macro("0_5", [1], "", "Monk", [], {**base, "switched": sw}))
+    assert 'data-switched="5:str:int,6::dex"' in html
+    assert "Switch to another attribute (2)" in html and "Strength" in html
+    assert "pt-sw-sw" in html and "Nothing to remove" not in html
+    plain = str(macro("0_5", [1], "", "Monk", [], {**base, "switched": []}))
+    assert "data-switched" not in plain and "pt-sw-sw" not in plain
+    assert "Nothing to remove" in plain
+    root = Path(__file__).parent.parent / "src" / "poe2gp" / "static"
+    js, css = (root / "tree.js").read_text(), (root / "tree.css").read_text()
+    assert "data-switched" in js and "pt-mark-sw" in css and "pt-glyph-sw" in css
+
+
+# --------------------------------------------------------------------------- fix round 1 (B5)
+
+
+def _decide_option(owner: TestClient, plan: planner.Plan, run: int, **cols: Any) -> int:
+    return seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="goal",
+        variant_json=_variant("goal", "Weapon 2", {"meta": {"decide": "why"}}),
+        **cols,
+    )
+
+
+def test_f1_hide_in_you_decide_targets_its_own_box(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    sid = _decide_option(owner, plan, run)
+    html = _panel(owner, plan, "best")
+    assert f'hx-target="#adv-show-{sid}-d"' in html
+    r = post(
+        owner,
+        plan_url(plan) + f"/suggestions/{sid}/show",
+        {"box": f"adv-show-{sid}-d"},
+        headers=HX,
+    )
+    assert r.status_code == 200 and f'data-pl-dismiss="#adv-show-{sid}-d"' in r.text
+
+
+def test_f2_a_panel_opened_before_the_first_check_lands_on_the_route_later(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    import re
+
+    plan = make_plan(owner)
+    first = _panel(owner, plan)
+    assert "advisor?tab=" not in first  # no tab was picked: none is written into the address
+    seed_run(owner, plan, route_json=json.dumps(route_json()))
+    addr = re.search(r'hx-get="([^"]+/advisor[^"]*)" hx-trigger="advisor-refresh"', first)
+    assert addr is not None
+    later = owner.get(addr.group(1).replace("&amp;", "&"), headers=HX)
+    assert later.status_code == 200 and 'aria-current="page"' in later.text
+    assert 'class="pl-tab pl-tab-on" aria-current="page"' in later.text
+    assert "Route to goal" in later.text and "pl-rt-step" in later.text
+    picked = _panel(owner, plan, "biggest")
+    assert 'advisor?tab=biggest" hx-trigger="advisor-refresh"' in picked
+
+
+def test_f2_the_status_poll_does_not_pin_a_tab(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    seed_run(owner, plan, status="running")
+    html = _panel(owner, plan)
+    assert "part=status" in html and "part=status&amp;tab=" not in html
+    assert "part=status&amp;tab=gaps" in _panel(owner, plan, "gaps").replace("&amp;amp;", "&amp;")
+
+
+def test_f3_add_as_n_steps_counts_the_steps_that_are_really_added(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    two = [
+        {"slot": "Weapon 2", "item_text": SWAP_ITEM, "keep_runes": False},
+        {"slot": "Weapon 1", "item_text": SWAP_ITEM.replace("Nightfall", "Dawn"), "keep_runes": 0},
+    ]
+    both = _part("Two items", "replace", "Weapon 2", {"swaps": two}, 4.0)
+    sid = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        slot="",
+        title="Two parts",
+        variant_json=_variant("combo", "", {"meta": {"parts": [both, ATTR_PART]}}),
+    )
+    assert "Add as 3 steps" in _panel(owner, plan, "best")  # 2 parts, 3 steps
+    assert (
+        "suggestion_step"
+        in post(owner, plan_url(plan) + f"/suggestions/{sid}/step").headers["location"]
+    )
+    assert len(_steps(owner, plan)) == 3
+
+
+def test_f4_the_same_item_with_another_runes_flag_is_another_step(
+    owner: TestClient, routed: tuple[planner.Plan, int]
+) -> None:
+    plan, run = routed
+    _route_post(owner, plan, 1, run)
+    conn = _db(owner)
+    try:
+        conn.execute("UPDATE planner_steps SET keep_runes = 0")
+        conn.commit()
+    finally:
+        conn.close()
+    assert "suggestion_step" in _route_post(owner, plan, 1, run).headers["location"]
+    assert [s.keep_runes for s in _steps(owner, plan)] == [False, True]
+
+
+def _damaged_route() -> dict[str, Any]:
+    route = route_json()
+    route["steps"][1] = {**route["steps"][1], "parts": [{"title": "x", "change": "broken"}]}
+    return route
+
+
+def test_f5_a_damaged_step_does_not_hide_the_route(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    plan = make_plan(owner)
+    run = seed_run(owner, plan, route_json=json.dumps(_damaged_route()))
+    view = _view(owner, plan)
+    assert view is not None and [s["number"] for s in view["steps"]] == [1, 2]
+    assert [s["addable"] for s in view["steps"]] == [True, False]
+    assert view["steps"][1]["in_plan"] is False
+    html = _panel(owner, plan)
+    assert "/route/1/step" in html and "/route/2/step" not in html and "pl-rt-step" in html
+    r = _route_post(owner, plan, 2, run)
+    assert r.status_code == 400 and "cannot be added" in r.text
+    assert _steps(owner, plan) == []  # not even step 1
+
+
+def test_f8_the_header_slot_belongs_to_the_item_named_next_to_it(
+    owner: TestClient, engine: FakeEngine, started: Any
+) -> None:
+    from poe2gp.web import planner_advisor_routes as routes
+
+    plan = make_plan(owner)
+    run = seed_run(owner, plan)
+    two = [
+        {"slot": "Weapon 2", "item_text": SWAP_ITEM, "keep_runes": False},
+        {"slot": "Weapon 1", "item_text": SWAP_ITEM.replace("Nightfall", "Dawn"), "keep_runes": 0},
+    ]
+    sid = seed_suggestion(
+        owner,
+        plan,
+        run,
+        lever="combo",
+        slot="Belt",
+        variant_json=_variant("combo", "Belt", {"swaps": two}),
+    )
+    conn = _db(owner)
+    try:
+        sug = planner_finder.get_suggestion(conn, plan.id, sid)
+        view = routes._show_view(conn, planner.get_plan(conn, plan.id), sug)
+    finally:
+        conn.close()
+    assert view["slot"] == "Weapon 2" and view["new_name"] == "Nightfall"
+
+
+def test_f9_f11_f12_page_details(owner: TestClient, routed: tuple[planner.Plan, int]) -> None:
+    import re
+
+    plan, run = routed
+    _decide_option(owner, plan, run)
+    seed_suggestion(owner, plan, run)
+    assert '<h3 class="pl-adv-title">' in _panel(owner, plan, "best")
+    assert '<h3 class="pl-adv-title">' in _panel(owner, plan, "route")  # "You decide" rows
+    assert '<h4 class="pl-adv-title">' in _panel(owner, plan, "gaps")  # below their h3
+    assert '<h4 class="pl-adv-title">' not in _panel(owner, plan, "best")
+    plain = owner.get(plan_url(plan) + "/route/1/show").text
+    frag = owner.get(plan_url(plan) + "/route/1/show", headers=HX).text
+    ids = re.findall(r'\bid="([^"]+)"', plain)
+    assert len(ids) == len(set(ids)), [i for i in ids if ids.count(i) > 1]
+    assert 'id="route-page-1"' in plain and 'id="route-show-1"' in frag
+    inner = re.findall(r'\bid="([^"]+)"', frag)
+    assert not set(inner) & {i for i in ids if i.startswith("tip-")}  # page vs opened box
+
+
+def test_f9_carry_row_only_when_it_changes() -> None:
+    from jinja2 import Environment, FileSystemLoader
+
+    root = Path(__file__).parent.parent / "src" / "poe2gp" / "templates"
+    env = Environment(loader=FileSystemLoader(root), autoescape=True)
+    env.filters["trade_href"] = lambda v: v
+    from poe2gp.web import planner_advisor_view as av
+
+    def render(before: float, after: float) -> str:
+        m = av.metric(before, after)
+        rt = {
+            "number": 1,
+            "title": "t",
+            "ehp": m,
+            "armour": m,
+            "es": m,
+            "res": [],
+            "carry": av.metric(before, after),
+        }
+        return env.get_template("_planner_route_show.html").render(rt=rt)
+
+    assert "Carry damage" not in render(100.0, 100.0)
+    assert "Carry damage" in render(100.0, 200.0)
+
+
+def test_an_option_that_widens_an_open_gap_says_so(owner: TestClient) -> None:
+    """Fire is 7 % under its cap today: an option that takes 11 % more must not look like a
+    pure gain, in the list, in "You decide" and in its details."""
+    plan = make_plan(owner)
+    gap = {"key": "res:FireResist", "label": "Missing 7% Fire resistance."}
+    gap |= {"kind": "res", "stat": "FireResist", "deficit": 7.0}
+    run_id = seed_run(owner, plan, base={"has_damage": False, "gaps": [gap]})
+    worse = {"TotalEHP": 72000.0, "FireResist": 57.0, "FireResistMax": 75.0}
+    ranked = seed_suggestion(owner, plan, run_id, stats_json=json.dumps(worse))
+    text = "Fire resistance: 18% under its cap instead of 7%"
+    page = owner.get(f"{plan_url(plan)}/advisor?tab=best").text
+    assert text in page
+    assert text in post(owner, f"{plan_url(plan)}/suggestions/{ranked}/show", headers=HX).text
+
+
+@pytest.mark.parametrize(
+    ("fire", "expected"),
+    [(57.0, True), (68.0, False), (70.0, False), (75.0, False), (None, False)],
+)
+def test_widened_gaps_only_names_what_gets_worse(fire: float | None, expected: bool) -> None:
+    from types import SimpleNamespace
+
+    from poe2gp.web import planner_advisor_view as adv
+
+    gap = {"key": "res:FireResist", "kind": "res", "stat": "FireResist", "deficit": 7.0}
+    sug: Any = SimpleNamespace(stats={"FireResist": fire, "FireResistMax": 75.0})
+    assert bool(adv.widened_gaps(sug, {"gaps": [gap, "damaged"]})) is expected
+    assert adv.widened_gaps(sug, None) == []
