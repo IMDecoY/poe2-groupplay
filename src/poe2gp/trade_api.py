@@ -428,7 +428,7 @@ def _trade_url(league_name: str, search_id: str, query: Mapping[str, Any]) -> st
     kwargs = _link_kwargs(query)
     if kwargs is not None:
         return links.trade_url(league_name, **kwargs)
-    return f"{BASE_URL}{SEARCH_PATH}{quote(league_name)}/{search_id}"
+    return f"{links.TRADE_BASE}{quote(league_name, safe='')}/{search_id}"
 
 
 def search_url(league_name: str, search_id: str, query: Mapping[str, Any]) -> str:

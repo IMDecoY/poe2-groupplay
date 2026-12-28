@@ -364,7 +364,7 @@ def _checks(
         return extra + planner_checks.all_checks(
             after,
             goal,
-            _targets(conn, plan.id),
+            _targets(conn, plan),
             plan.overcap_warn,
             before=before,
             after=after,
@@ -420,7 +420,7 @@ def _show_view(
         if extra_slot and extra_card and extra_card["name"]:
             others[extra_slot] = extra_card["name"]
     after = _after_result(sug, name, slot, others)
-    targets = _targets(conn, plan.id)
+    targets = _targets(conn, plan)
     key_rows, other_rows = pv.result_rows(before.stats, sug.stats, targets)
     checks = _checks(conn, plan, before, after, slot, list(others))
     run = planner_finder.get_run(conn, sug.run_id)
@@ -443,6 +443,7 @@ def _show_view(
         "needs": row["needs"],
         "loses": row["loses"],
         "worse": row["worse"],
+        "gives_up": row["gives_up"],
         "parts": row["parts"],
         "reason": row["reason"],
         "ehp": pv.ehp_headline(before.stats, sug.stats),

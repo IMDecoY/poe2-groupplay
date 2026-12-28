@@ -1486,7 +1486,7 @@ def _show_data(ctx: _PlannerCtx, plan_id: int) -> dict[str, Any]:
     plan = ctx.plan(plan_id)
     current = planner.get_current(ctx.conn, plan)
     goal = planner.get_goal(ctx.conn, plan)
-    targets = planner.get_targets(ctx.conn, plan_id=plan_id)
+    targets = planner.active_targets(ctx.conn, plan)
     checks = planner_checks.all_checks(current, goal, targets, plan.overcap_warn) if current else []
     adv = _advisor_data(ctx, plan)
     return {
@@ -1716,6 +1716,8 @@ def _pl_target(ctx: _PlannerCtx, args: argparse.Namespace) -> int:
         _out(f"{t.stat} {t.op} {t.value:g} {t.label}".rstrip())
     if not targets:
         _out("no targets")
+    if plan.goal_snapshot_id:
+        _out("note: not used while the plan has a goal build; the goal build sets the targets")
     return 0
 
 

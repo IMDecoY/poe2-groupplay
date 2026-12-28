@@ -90,9 +90,7 @@ NOTICES = {
     "suggestion_exists": "That item is already one of your candidates.",
     "suggestion_step": "Added as a step. Press Recalculate to get its numbers.",
     "suggestion_step_exists": "That is already one of your steps.",
-    "target_saved": "Target saved.",
-    "target_removed": "Target removed.",
-    "goal_saved": "Goal build saved. The page now compares your build with it.",
+    "goal_saved": "Goal build saved. Its gear, skills and passive tree are shown under Goal build.",
     "goal_cleared": "Goal build removed.",
 }
 
@@ -286,8 +284,8 @@ def _slot_choices(engine: Engine, snapshot: planner.Snapshot | None) -> list[str
         return []
 
 
-def _targets(conn: sqlite3.Connection, plan_id: int) -> list[dict[str, Any]]:
-    return [pv.target_dict(t) for t in planner.get_targets(conn, plan_id=plan_id)]
+def _targets(conn: sqlite3.Connection, plan: planner.Plan) -> list[dict[str, Any]]:
+    return [pv.target_dict(t) for t in planner.active_targets(conn, plan)]
 
 
 def _list_cards(
@@ -361,7 +359,7 @@ def _result_view(
 ) -> dict[str, Any]:
     """What the result card shows for one evaluated item."""
     goal = planner.get_goal(conn, plan)
-    targets = _targets(conn, plan.id)
+    targets = _targets(conn, plan)
     # judge the build *after* the swap; before/after drive the delta and the socket warning
     checks = planner_checks.all_checks(
         result, goal, targets, plan.overcap_warn, before=before, after=result, slot=slot
@@ -399,12 +397,12 @@ def _plan_context(
 ) -> dict[str, Any]:
     current = planner.get_current(conn, plan)
     goal = planner.get_goal(conn, plan)
-    targets = _targets(conn, plan.id)
+    targets = _targets(conn, plan)
     steps = planner.get_steps(conn, plan.id)
     stats = current.stats if current else {}
     goal_stats = goal.stats if goal else None
     checks = planner_checks.all_checks(current, goal, targets, plan.overcap_warn) if current else []
-    catalog = gear_view.get_catalog() if current else None
+    catalog = gear_view.get_catalog() if current or goal else None
     cards = pv.step_cards(steps, stats, catalog)
     audits = adv.step_audits(conn, plan.id)
     for card in cards:
@@ -447,12 +445,6 @@ def _plan_context(
         "info": current.info if current else {},
         "goal_info": goal.info if goal else {},
         "targets": targets,
-        "target_rows": [
-            {"id": t.id, "text": pv.target_text(pv.target_dict(t)), "label": t.label}
-            for t in planner.get_targets(conn, plan_id=plan.id)
-        ],
-        "target_stats": [(k, pv.label(k)) for k in TARGET_STATS],
-        "target_texts": [pv.target_text(t) for t in targets],
         "ehp_bars": pv.size_bars(stats, tile_goal, targets, (("TotalEHP", "Effective HP"),)),
         "hit_bars": pv.size_bars(stats, tile_goal, targets, pv.HIT_STATS),
         "res_bars": pv.res_bars(stats, tile_goal, targets, plan.overcap_warn),
@@ -483,6 +475,15 @@ def _plan_context(
             adv.idea_slots(conn, plan.id) if current else {},
         )
         if current
+        else None,
+        "goal_build": planner_visuals.goal_view(
+            goal.pob_code,
+            goal.slots,
+            current.pob_code if current else "",
+            current.slots if current else {},
+            catalog,
+        )
+        if goal
         else None,
         "candidates": cand_cards,
         "bought_count": bought,
@@ -659,11 +660,13 @@ def planner_plan(
     notice: str = "",
     step: int | None = None,
     tab: str = "",
+    edit: bool = False,
     user: User = Depends(require_user),
     league: Any = Depends(league_dep),
     conn: sqlite3.Connection = Depends(get_conn),
     engine: Engine = Depends(planner_engine),
 ) -> HTMLResponse:
+    """The plan. ``edit``: with the form for its details (owner and admins only)."""
     plan = _plan_or_404(conn, league, plan_id)
     return _plan_page(
         request,
@@ -673,6 +676,7 @@ def planner_plan(
         engine,
         plan,
         notice=notice[:30],
+        form={"edit": edit},
         selected_step=step,
         tab=tab,
     )
@@ -707,7 +711,7 @@ def planner_edit(
             overcap_warn=overcap_warn,
         )
     except ValueError as exc:
-        return _fail(request, conn, league, user, engine, plan, str(exc), 400)
+        return _fail(request, conn, league, user, engine, plan, str(exc), 400, form={"edit": True})
     return _redirect(_plan_url(league, plan.id, notice="plan_saved"))
 
 
@@ -846,7 +850,7 @@ def planner_goal(
     except (EngineError, EngineInputError, ValueError) as exc:
         status, message = _engine_problem(exc)
         return _fail(request, conn, league, user, engine, plan, message, status, form=echo)
-    return _redirect(_plan_url(league, plan.id, notice="goal_saved"))
+    return _redirect(_plan_url(league, plan.id, notice="goal_saved", anchor="goal-build"))
 
 
 @router.post("/l/{slug}/planner/{plan_id}/goal/clear")
@@ -1605,87 +1609,3 @@ def step_delete(
     except (ValueError, KeyError, LookupError) as exc:
         return _step_problem(request, conn, league, user, engine, plan, exc)
     return _step_done(conn, league, plan.id, "step_deleted", "next")
-
-
-# --------------------------------------------------------------------------- targets
-
-TARGET_STATS: tuple[str, ...] = (
-    *planner_checks.WHITELIST,
-    *(key for key, _ in pv.HIT_STATS),
-)
-
-
-def _save_targets(
-    request: Request,
-    conn: sqlite3.Connection,
-    league: Any,
-    user: User,
-    engine: Engine,
-    plan: planner.Plan,
-    targets: list[dict[str, Any]],
-    notice: str,
-) -> Response:
-    try:
-        planner.set_targets(conn, plan.id, user, targets)
-    except ValueError as exc:
-        return _fail(request, conn, league, user, engine, plan, str(exc), 400)
-    return _redirect(_plan_url(league, plan.id, notice=notice, anchor="stats"))
-
-
-def _target_rows(conn: sqlite3.Connection, plan_id: int) -> list[dict[str, Any]]:
-    return [
-        {"stat": t.stat, "op": t.op, "value": t.value, "label": t.label}
-        for t in planner.get_targets(conn, plan_id=plan_id)
-    ]
-
-
-@router.post("/l/{slug}/planner/{plan_id}/targets")
-def target_add(
-    request: Request,
-    plan_id: int,
-    stat: str = Form("", max_length=64),
-    op: str = Form("<=", max_length=2),
-    value: str = Form("", max_length=30),
-    label: str = Form("", max_length=200),
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    engine: Engine = Depends(planner_engine),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    """Add (or replace, one per stat) a target such as "Lightning resistance <= -200"."""
-    plan = _owned_plan(conn, league, plan_id, user)
-    if stat not in TARGET_STATS:
-        return _fail(request, conn, league, user, engine, plan, "Pick a stat for the target.", 400)
-    if op not in ("<=", ">="):
-        return _fail(request, conn, league, user, engine, plan, "Pick at most or at least.", 400)
-    try:
-        number = float(value.replace(",", "."))
-    except ValueError:
-        return _fail(request, conn, league, user, engine, plan, "The target needs a number.", 400)
-    targets = [t for t in _target_rows(conn, plan.id) if t["stat"] != stat]
-    targets.append({"stat": stat, "op": op, "value": number, "label": label.strip()[:200]})
-    return _save_targets(request, conn, league, user, engine, plan, targets, "target_saved")
-
-
-@router.post("/l/{slug}/planner/{plan_id}/targets/{target_id}/delete")
-def target_delete(
-    request: Request,
-    plan_id: int,
-    target_id: int,
-    user: User = Depends(require_user),
-    league: Any = Depends(league_dep),
-    conn: sqlite3.Connection = Depends(get_conn),
-    engine: Engine = Depends(planner_engine),
-    _csrf: None = Depends(csrf_protect),
-) -> Response:
-    plan = _owned_plan(conn, league, plan_id, user)
-    current = planner.get_targets(conn, plan_id=plan.id)
-    if not any(t.id == target_id for t in current):
-        raise HTTPException(status_code=404, detail="Target not found")
-    keep = [
-        {"stat": t.stat, "op": t.op, "value": t.value, "label": t.label}
-        for t in current
-        if t.id != target_id
-    ]
-    return _save_targets(request, conn, league, user, engine, plan, keep, "target_removed")

@@ -1999,10 +1999,10 @@ def test_tree_partial_marks_switched_attribute_nodes() -> None:
     html = str(macro("0_5", [1], "", "Monk", [], {**base, "switched": sw}))
     assert 'data-switched="5:str:int,6::dex"' in html
     assert "Switch to another attribute (2)" in html and "Strength" in html
-    assert "pt-sw-sw" in html and "Nothing to remove" not in html
+    assert "pt-sw-sw" in html and "names no passive to remove" not in html
     plain = str(macro("0_5", [1], "", "Monk", [], {**base, "switched": []}))
     assert "data-switched" not in plain and "pt-sw-sw" not in plain
-    assert "Nothing to remove" in plain
+    assert "names no passive to remove" in plain
     root = Path(__file__).parent.parent / "src" / "poe2gp" / "static"
     js, css = (root / "tree.js").read_text(), (root / "tree.css").read_text()
     assert "data-switched" in js and "pt-mark-sw" in css and "pt-glyph-sw" in css

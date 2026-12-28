@@ -87,7 +87,6 @@ class GoalEngine:
         self.marker_gain: dict[str, float] = {}
         self.slot_bonus: dict[str, float] = {}
         self.path_extra = 0  # path nodes PoB adds on top of the requested ones
-        self.unspent = 5
         self.fixed: set[int] = set()  # node ids tree_info lists as ascendancy
         self.refuse: set[str] = set()  # XML text PoB rejects
         self.unavailable = False
@@ -149,7 +148,7 @@ class GoalEngine:
         if self.tree_error:
             raise EngineError("tree_info failed")
         allocated = [{"id": n, "name": "Ascendant", "ascendancy": True} for n in self.fixed]
-        return {"points_budget": 10, "points_used": 10 - self.unspent, "allocated": allocated}
+        return {"points_budget": 10, "points_used": 0, "allocated": allocated}
 
     def item_texts_from_trade(self, listings: Sequence[dict[str, Any]]) -> list[str]:
         return [self.listing_text[str(x["id"])] for x in listings]
@@ -555,41 +554,42 @@ def set_nodes(add: Sequence[int], drop: Sequence[int]) -> Callable[[ET.Element],
     return change
 
 
-def tree_engine(unspent: int) -> GoalEngine:
+def tree_engine(path_extra: int = 0) -> GoalEngine:
     engine = GoalEngine()
-    engine.unspent = unspent
-    engine.path_extra = 1  # PoB walks one more node to reach the goal's node
+    engine.path_extra = path_extra  # nodes PoB walks on the way to the goal's node
     return engine
 
 
-def test_tree_parts_within_the_unspent_points_are_kept(conn: sqlite3.Connection) -> None:
+def test_goal_passives_always_come_with_the_ones_to_remove(conn: sqlite3.Connection) -> None:
     goal = goal_of(set_nodes([99001], [440]))
-    runner = run_lever(conn, tree_engine(unspent=2), goal)
-    free, swap = runner.options["goal:tree:99001:"], runner.options["goal:tree:99001:440"]
-    assert free.cost.kind == "free" and "2 of your 2 unspent" in free.cost.note
-    assert swap.cost.kind == "respec" and swap.cost.note == "respec, 3 points"
-    assert free.title == "Take node 99001 from the goal's tree"
-    assert swap.variant.tree == {"alloc": [99001], "dealloc": [440]}
-    assert swap.variant.meta["alloc"] == ["node 99001"]
-
-
-def test_tree_parts_over_the_unspent_points_are_dropped(conn: sqlite3.Connection) -> None:
-    goal = goal_of(set_nodes([99001], [440]))
-    runner = run_lever(conn, tree_engine(unspent=1), goal)
-    # 2 nodes added with nothing removed needs 2 points: dropped; with 440 removed it fits
+    runner = run_lever(conn, tree_engine(), goal)
+    # taking 99001 alone would need a point the build may not have: not offered
     assert list(runner.options) == ["goal:tree:99001:440"]
+    swap = runner.options["goal:tree:99001:440"]
+    assert swap.cost.kind == "respec" and swap.cost.note == "respec, 2 points"
+    assert swap.variant.tree == {"alloc": [99001], "dealloc": [440]}
+    assert swap.variant.meta["alloc"] == ["node 99001"] and swap.variant.meta["dealloc"]
+
+
+def test_a_path_that_takes_more_than_it_removes_is_dropped(conn: sqlite3.Connection) -> None:
+    # PoB needs one more node on the way: 2 taken, 1 given back
+    runner = run_lever(conn, tree_engine(path_extra=1), goal_of(set_nodes([99001], [440])))
+    assert not runner.options
 
 
 def test_ascendancy_nodes_are_not_compared(conn: sqlite3.Connection) -> None:
-    engine = tree_engine(unspent=3)
+    engine = tree_engine()
     engine.fixed = {440}
-    runner = run_lever(conn, engine, goal_of(set_nodes([99001], [440])))
-    assert list(runner.options) == ["goal:tree:99001:"]  # 440 is not a node to drop
+    runner = make_runner(conn, engine, goal_xml=goal_of(set_nodes([99001], [440])))
+    seen = spy_scores(runner)
+    pg.lever_goal(runner)
+    # 440 is not a node to drop, so there is nothing to give back for 99001
+    assert not [v for v in seen if v.tree] and not runner.options
 
 
 def test_trees_that_differ_too_much_are_reported(conn: sqlite3.Connection) -> None:
     many = range(99_000, 99_000 + pg.MAX_TREE_NODES + 1)
-    runner = make_runner(conn, tree_engine(3), goal_xml=goal_of(set_nodes(list(many), [])))
+    runner = make_runner(conn, tree_engine(), goal_xml=goal_of(set_nodes(list(many), [])))
     seen = spy_scores(runner)
     pg.lever_goal(runner)
     assert seen == []
@@ -603,8 +603,8 @@ def test_trees_that_differ_too_much_are_reported(conn: sqlite3.Connection) -> No
 
 
 def test_tree_evaluations_are_capped_and_the_best_five_kept(conn: sqlite3.Connection) -> None:
-    goal = goal_of(set_nodes(range(99_001, 99_041), []))  # 40 goal-only nodes
-    runner = make_runner(conn, tree_engine(unspent=10), goal_xml=goal)
+    goal = goal_of(set_nodes(range(99_001, 99_041), [440, 506]))  # 40 goal-only nodes
+    runner = make_runner(conn, tree_engine(), goal_xml=goal)
     seen = spy_scores(runner)
     pg.lever_goal(runner)
     assert len([v for v in seen if v.tree is not None]) == pg.MAX_TREE_EVALS
@@ -1019,23 +1019,15 @@ def test_replacements_and_charms_that_break_a_cap_leave_no_near_miss(
     assert "goal:gem:10:+:Magnified Area II" in runner.near
 
 
-def test_tree_near_misses_over_the_unspent_points_are_dropped(conn: sqlite3.Connection) -> None:
-    engine = tree_engine(unspent=1)
+def test_a_tree_near_miss_must_give_back_what_it_takes(conn: sqlite3.Connection) -> None:
+    goal = goal_of(set_nodes([99001], [440]))
+    engine = tree_engine()
     engine.tree_break = True
-    runner = run_lever(conn, engine, goal_of(set_nodes([99001], [440])))
-    assert list(runner.near) == ["goal:tree:99001:440"]  # the 2-point part does not fit
-    near = runner.near["goal:tree:99001:440"].option
-    assert (near.cost.kind, near.cost.note) == ("respec", "respec, 3 points")
-
-
-def test_a_tree_near_miss_within_the_unspent_points_gets_the_real_cost(
-    conn: sqlite3.Connection,
-) -> None:
-    engine = tree_engine(unspent=2)
-    engine.tree_break = True
-    runner = run_lever(conn, engine, goal_of(set_nodes([99001], [])))
-    near = runner.near["goal:tree:99001:"].option
-    assert near.cost.kind == "free" and "2 of your 2 unspent" in near.cost.note
+    near = run_lever(conn, engine, goal).near["goal:tree:99001:440"].option
+    assert (near.cost.kind, near.cost.note) == ("respec", "respec, 2 points")
+    longer = tree_engine(path_extra=1)  # 2 taken, 1 given back: no near miss either
+    longer.tree_break = True
+    assert not run_lever(conn, longer, goal).near
 
 
 def with_attr_node(node: int, attr: str) -> Callable[[ET.Element], None]:
@@ -1049,12 +1041,12 @@ def with_attr_node(node: int, attr: str) -> Callable[[ET.Element], None]:
 
 
 def test_a_goal_attribute_node_without_a_choice_is_named(conn: sqlite3.Connection) -> None:
-    goal = goal_of(set_nodes([99001], []), with_attr_node(99001, "int"))
-    runner = run_lever(conn, tree_engine(unspent=3), goal)
-    detail = runner.options["goal:tree:99001:"].variant.detail
+    goal = goal_of(set_nodes([99001], [440]), with_attr_node(99001, "int"))
+    runner = run_lever(conn, tree_engine(), goal)
+    detail = runner.options["goal:tree:99001:440"].variant.detail
     assert "attribute not chosen yet (node 99001" in detail
-    plain = run_lever(conn, tree_engine(unspent=3), goal_of(set_nodes([99002], [])))
-    assert "attribute" not in plain.options["goal:tree:99002:"].variant.detail
+    plain = run_lever(conn, tree_engine(), goal_of(set_nodes([99002], [440])))
+    assert "attribute" not in plain.options["goal:tree:99002:440"].variant.detail
 
 
 def test_a_full_slot_of_better_near_misses_does_not_hide_the_probe(
@@ -1172,9 +1164,9 @@ def test_an_active_gem_the_build_already_uses_is_not_proposed(conn: sqlite3.Conn
 
 
 def test_a_tree_part_that_does_not_fit_pushes_no_near_miss_out(conn: sqlite3.Connection) -> None:
-    engine = tree_engine(unspent=0)
+    engine = tree_engine(path_extra=1)
     engine.tree_break = True
-    runner = make_runner(conn, engine, goal_xml=goal_of(set_nodes([99001], [])))
+    runner = make_runner(conn, engine, goal_xml=goal_of(set_nodes([99001], [440])))
     fillers = near_filler(runner, "Passive tree", first=-5.0)  # all worse than the tree part
     pg.lever_goal(runner)
     assert set(runner.near) == set(fillers)

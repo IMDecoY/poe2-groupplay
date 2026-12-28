@@ -42,6 +42,9 @@ class Variant:
     # small losses the percentages hide ("0.4% of the carry's damage"), set by every scoring
     # under the run's config and stored together with ``loses``
     side_losses: list[str] = field(default_factory=list)
+    # lines of the replaced items that go away: [{slot, line, effect}] (effect: what the line
+    # does for this build, measured for stored options; "" when not measured)
+    gives_up: list[dict[str, str]] = field(default_factory=list)
 
     def as_json(self) -> dict[str, Any]:
         """What "Keep as candidate" / "Add as step" need, without an engine call."""
@@ -65,6 +68,8 @@ class Variant:
             out["needs"] = self.needs
         if self.loses or self.side_losses:
             out["loses"] = [*self.loses, *self.side_losses]
+        if self.gives_up:
+            out["gives_up"] = self.gives_up
         return out
 
 

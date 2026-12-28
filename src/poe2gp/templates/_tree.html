@@ -36,7 +36,7 @@
   {% for to_key, by_to in switched | groupby("to") %}{% for from_key, same in by_to | groupby("from") %}<li class="pt-chg-sw"><span>{% if from_key in attr_names %}{{ attr_names[from_key] }} <span aria-hidden="true">&rarr;</span><span class="visually-hidden">to</span> {% else %}Switch to {% endif %}{{ attr_names.get(to_key, "another attribute") }}</span>{% if same | length > 1 %} <span class="pt-times">&times; {{ same | length }}</span>{% endif %}</li>
   {% endfor %}{% endfor %}
   </ul>{% endif %}
-  {% if not changes.removed_rows and not switched %}<p class="muted">Nothing to remove: this change only allocates passives (with unspent points, or after a respec named in the title).</p>{% endif %}
+  {% if not changes.removed_rows and not switched %}<p class="muted">This older result names no passive to remove. Run the advisor again for one that does.</p>{% endif %}
 </details>
 {%- else -%}
 <div class="passive-tree" role="img" data-version="{{ version }}" data-rev="{{ tree_rev(version) if tree_rev is defined else 0 }}" data-nodes="{{ node_list | join(',') }}" data-ascendancy="{{ ascendancy or '' }}" data-class="{{ class_name or '' }}" aria-label="Passive tree: {{ node_list | length }} allocated passives{% if keystones %}, keystones: {{ keystones | join(', ') }}{% endif %}">Loading passive tree&hellip;</div>

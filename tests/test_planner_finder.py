@@ -1669,8 +1669,8 @@ def test_refused_slot_search_skips_only_that_slot(real_engine: PobEngine, tmp_pa
 
 
 class TreeEngine(FakeEngine):
-    """FakeEngine plus a tree: 3 unspent points, a fire node that is overcapped (dropping it
-    changes nothing), "Near" (2 points, fits) and "Far" (4 points, needs the freed point); each
+    """FakeEngine plus a tree: PoB believes in 3 unspent points; a fire node that is overcapped
+    and a filler (dropping either changes nothing), "Near" (2 points) and "Far" (4 points); each
     allocated notable adds 1000 EHP."""
 
     def tree_info(self, xml: str, max_points: int = 6) -> dict:
@@ -1693,6 +1693,8 @@ class TreeEngine(FakeEngine):
                     "free": True,  # quest reward: no point to free
                     "stats": ["+5% to Fire Resistance"],
                 },
+                {"id": 3, "name": "Filler", "type": "Normal", "depends": 1, "stats": ["z"]},
+                {"id": 4, "name": "Trunk", "type": "Normal", "depends": 3, "stats": ["z"]},
             ],
             "candidates": [
                 {"id": 100, "name": "Near", "type": "Notable", "path_length": 2, "stats": ["x"]},
@@ -1734,17 +1736,44 @@ class TreeEngine(FakeEngine):
         return dataclasses.replace(result, stats=stats, info=info)
 
 
-def test_tree_swaps_only_when_the_freed_point_is_needed(conn: sqlite3.Connection) -> None:
+def test_every_passive_to_take_comes_with_the_ones_to_remove(conn: sqlite3.Connection) -> None:
     engine = TreeEngine()
     plan = _make_plan(conn, engine, FAKE_XML)
     run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("tree",)))
     assert run is not None and run.status == "done", run
+    rows = [r for r in _all_rows(conn) if r["lever"] == "tree"]
+    titles = {r["title"] for r in rows}
+    # "Near" takes 2 points, so two end passives go; quest rewards and trunk nodes never do
+    assert titles == {"Take Near (2 points), drop Fire Node, Filler"}
+    # PoB's 3 "unspent" points are not trusted: nothing is offered without a removal, and "Far"
+    # (4 points) has too few passives to give back
+    for row in rows:
+        delta = json.loads(row["variant_json"])["tree_delta"]
+        assert len(delta["removed"]) >= len(delta["added"]) > 0
+
+
+def test_a_removal_on_the_way_is_replaced_by_another(conn: sqlite3.Connection) -> None:
+    """PoB keeps a dropped passive that the path to the notable needs: another one goes."""
+
+    class OnTheWay(TreeEngine):
+        def tree_info(self, xml: str, max_points: int = 6) -> dict:
+            info = super().tree_info(xml, max_points)
+            info["allocated"].append(
+                {"id": 5, "name": "Spare", "type": "Normal", "depends": 1, "stats": ["z"]}
+            )
+            return info
+
+        def evaluate(self, *args: Any, tree: dict | None = None, **kw: Any) -> EvalResult:
+            if tree and tree.get("alloc") and 1 in tree.get("dealloc", []):
+                tree = {**tree, "dealloc": [n for n in tree["dealloc"] if n != 1]}
+            return super().evaluate(*args, tree=tree, **kw)
+
+    engine = OnTheWay()
+    plan = _make_plan(conn, engine, FAKE_XML)
+    run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("tree",)))
+    assert run is not None and run.status == "done", run
     titles = {r["title"] for r in _all_rows(conn) if r["lever"] == "tree"}
-    assert "Allocate Near (2 points)" in titles
-    assert "Swap Fire Node for Near" not in titles  # same gain as allocating, minus a node
-    assert "Swap Fire Node for Far" in titles  # Far needs 4, only 3 unspent
-    assert not any(t.startswith("Allocate Far") for t in titles)
-    assert not any("Tattoo" in t for t in titles)  # quest rewards are never dropped or swapped
+    assert titles == {"Take Near (2 points), drop Filler, Spare"}
 
 
 def test_tree_suggestion_stores_the_engine_path_delta(conn: sqlite3.Connection) -> None:
@@ -1755,16 +1784,11 @@ def test_tree_suggestion_stores_the_engine_path_delta(conn: sqlite3.Connection) 
     run = pf.run_sync(conn, plan.id, "cli", _env(engine, levers=("tree",)))
     assert run is not None and run.status == "done", run
     rows = [r for r in _all_rows(conn) if r["lever"] == "tree"]
-    near = next(r for r in rows if r["title"] == "Allocate Near (2 points)")
+    near = next(r for r in rows if r["title"].startswith("Take Near"))
     delta = json.loads(near["variant_json"])["tree_delta"]
-    assert delta["added"] == [99, 100]  # the path PoB takes, including the small passive
-    assert delta["removed"] == []
-    # unspent points are free, not a respec: nothing has to be removed
-    assert near["cost_kind"] == "free"
-    assert near["cost_note"] == "uses 2 of your 3 unspent passive points; nothing to remove"
-    swap = next(r for r in rows if r["title"] == "Swap Fire Node for Far")
-    swap_delta = json.loads(swap["variant_json"])["tree_delta"]
-    assert swap_delta == {"added": [197, 198, 199, 200], "removed": [1]}
+    # the path PoB takes, including the small passive on the way
+    assert delta == {"added": [99, 100], "removed": [1, 3]}
+    assert near["cost_kind"] == "respec" and near["cost_note"] == "respec, 4 points"
     # non-tree suggestions carry no tree_delta
     plan2 = _make_plan(conn, FakeEngine(), FAKE_XML, title="NoTree")
     run2 = pf.run_sync(conn, plan2.id, "cli", _env(FakeEngine()))

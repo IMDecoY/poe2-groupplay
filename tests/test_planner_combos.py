@@ -58,7 +58,7 @@ def unique(name: str, *tokens: str, extra: str = "") -> str:
 
 
 class ComboEngine:
-    """EHP 10000 plus the ``EHP`` tokens of the swapped texts, 300 per tree node added, 100
+    """EHP 10000 plus the ``EHP`` tokens of the swapped texts, 400 per tree node added, 100
     less per node removed, ``synergy`` per pair of added nodes and 5 per Intelligence point
     above 90. Str / Dex / Int start at 200 / 100 / 90 and move ``per_node`` per attribute node
     switched (at most ``node_cap`` nodes count); tokens ``STR`` ``DEX`` ``INT`` add to them and
@@ -71,7 +71,6 @@ class ComboEngine:
         self.synergy = 0.0
         self.base_attr = {"str": 200.0, "dex": 100.0, "int": 90.0}
         self.base_fire = 75.0
-        self.unspent = 10
         self.refuse_text = ""
         self.unavailable = False
         self.error = False
@@ -83,7 +82,7 @@ class ComboEngine:
         return True
 
     def tree_info(self, xml: str, max_points: int = 6) -> dict[str, Any]:
-        return {"points_budget": 10, "points_used": 10 - self.unspent, "allocated": []}
+        return {"points_budget": 10, "points_used": 0, "allocated": []}
 
     def _attributes(self, xml: str) -> dict[str, float]:
         now = xmledit.attribute_nodes(xml)
@@ -122,7 +121,7 @@ class ComboEngine:
         info: dict[str, Any] = {}
         if tree:
             added, removed = list(tree.get("alloc", [])), list(tree.get("dealloc", []))
-            ehp += 300 * len(added) - 100 * len(removed)
+            ehp += 400 * len(added) - 100 * len(removed)
             ehp += self.synergy * len(added) * (len(added) - 1) / 2
             info["tree_delta"] = {"added": added, "removed": removed, "points_delta": 0}
         stats: dict[str, float | None] = {
@@ -209,8 +208,8 @@ def tree_variant(node: int) -> Variant:
         "Passive tree",
         f"Allocate {node}",
         f"tree:add:{node}",
-        tree={"alloc": [node]},
-        meta={"alloc": [f"node {node}"]},
+        tree={"alloc": [node], "dealloc": [node + 5000]},  # every passive taken gives one back
+        meta={"alloc": [f"node {node}"], "dealloc": [f"node {node + 5000}"]},
     )
 
 
@@ -236,7 +235,6 @@ def fresh(engine: ComboEngine, runner: pf.Runner, variant: Variant) -> dict[str,
 
 
 def ctx_of(runner: pf.Runner) -> pf.Context:
-    runner.ctx.unspent = 10
     return runner.ctx
 
 
@@ -306,18 +304,14 @@ def test_compatible_refuses_a_shared_attribute_node(conn: sqlite3.Connection) ->
     assert not pc.compatible(a, drop, ctx)  # the node would no longer be allocated
 
 
-def test_compatible_counts_the_unspent_points(conn: sqlite3.Connection) -> None:
+def test_compatible_never_takes_more_passives_than_it_removes(conn: sqlite3.Connection) -> None:
     runner = make_runner(conn, ComboEngine())
     ctx = runner.ctx
-    ctx.unspent = 3
     big = Variant("tree", "Passive tree", "big", "big", tree={"alloc": [1, 2]})
     small = Variant("tree", "Passive tree", "small", "small", tree={"alloc": [3, 4]})
-    assert not pc.compatible(big, small, ctx)  # 4 points, 3 unspent
-    assert pc.compatible(big, swap_variant("Helmet", rare("Hat")), ctx)
-    ctx.unspent = None  # unknown counts as none
+    assert not pc.compatible(big, small, ctx)
     assert not pc.compatible(big, swap_variant("Helmet", rare("Hat")), ctx)
     freed = Variant("tree", "Passive tree", "freed", "freed", tree={"dealloc": [8, 9]})
-    ctx.unspent = 1
     assert pc.compatible(big, freed, ctx)  # 2 added - 2 removed
 
 
@@ -514,7 +508,7 @@ def test_a_pair_that_beats_the_sum_of_its_parts_is_kept(conn: sqlite3.Connection
     [pair] = combos(runner)
     assert pair.value_u >= a.value_u + b.value_u + pc.GAIN_OVER_PARTS
     assert pair.stats == fresh(engine, runner, pair.variant)
-    assert pair.variant.tree == {"alloc": [1, 2], "dealloc": []}
+    assert pair.variant.tree == {"alloc": [1, 2], "dealloc": [5001, 5002]}
 
 
 def test_a_pair_that_only_adds_up_is_not_kept(conn: sqlite3.Connection) -> None:
@@ -724,7 +718,7 @@ def test_a_budget_stop_keeps_the_combinations_found(conn: sqlite3.Connection) ->
     runner = make_runner(conn, engine)
     for node in (1, 2, 3, 4):
         add(runner, tree_variant(node))
-    runner.env.max_evals = runner.evals + 1 + 4  # the point count and 4 measurements
+    runner.env.max_evals = runner.evals + 4  # 4 measurements
     pc.lever_combo(runner)
     assert pc.NOTE_COMBO_BUDGET in runner.notes
     assert 1 <= len(combos(runner)) <= 4
@@ -772,7 +766,6 @@ def test_one_refused_combination_does_not_end_the_lever(conn: sqlite3.Connection
 
 def route_runner(conn: sqlite3.Connection, engine: ComboEngine, **kw: Any) -> pf.Runner:
     runner = make_runner(conn, engine, goal=True, **kw)
-    runner.ctx.unspent = 10
     return runner
 
 
@@ -922,12 +915,14 @@ def test_every_step_equals_one_evaluation_of_all_steps_so_far(conn: sqlite3.Conn
     assert route is not None and len(route["steps"]) >= 2
     by_slot: dict[str, Swap] = {}
     alloc: list[int] = []
+    dealloc: list[int] = []
     for step in route["steps"]:
         for part in step["parts"]:  # fold every PART of the step, one after the other
             for raw in part["change"]["swaps"]:
                 by_slot[raw["slot"]] = Swap(raw["slot"], raw["item_text"])
             alloc += (part["change"]["tree"] or {}).get("alloc", [])
-        tree = {"alloc": sorted(set(alloc)), "dealloc": []} if alloc else None
+            dealloc += (part["change"]["tree"] or {}).get("dealloc", [])
+        tree = {"alloc": sorted(set(alloc)), "dealloc": sorted(set(dealloc))} if alloc else None
         want = engine.evaluate(runner.ctx.xml, list(by_slot.values()), tree=tree).stats
         for key, value in step["stats"].items():
             assert value == want[key], (step["title"], key)
@@ -1169,7 +1164,6 @@ def test_the_reasons_of_candidates_that_failed_in_the_last_state(
     engine = ComboEngine()
     engine.base_fire = 60.0
     runner = route_runner(conn, engine)
-    runner.ctx.unspent = 3
     buy(runner, "Gloves", "Cap Mitts", 8000, 0, "[FIRE+15]")
     buy(runner, "Boots", "Greedy Boots", 5000, 0, "[FIRE-20]")  # loses the cap again
     buy(runner, "Amulet", "Late Pendant", 1000, 0)
@@ -1187,7 +1181,7 @@ def test_the_reasons_of_candidates_that_failed_in_the_last_state(
     assert route is not None
     reasons = {n["title"]: n["reason"] for n in route["not_reached"]}
     assert reasons["Greedy Boots in Boots"] == "Fire resistance cap no longer met"
-    assert reasons["Allocate five nodes"] == "needs more passive points than you have unspent"
+    assert reasons["Allocate five nodes"] == "takes more passives than it removes"
     assert reasons["Late Pendant in Amulet"] == "adds too little on top of the route"
 
 
@@ -1802,7 +1796,9 @@ def test_the_route_folds_each_part_of_a_combination_onto_its_state(
     engine = ComboEngine()
     runner = route_runner(conn, engine)
     first = Option(
-        Variant("tree", "Passive tree", "Take 5", "tree:add:5", tree={"alloc": [5]}),
+        Variant(
+            "tree", "Passive tree", "Take 5", "tree:add:5", tree={"alloc": [5], "dealloc": [6]}
+        ),
         {},
         pv.Breakdown(0.2, 0, 0, None, 0),
         costs.free(),
@@ -1821,8 +1817,10 @@ def test_the_route_folds_each_part_of_a_combination_onto_its_state(
     runner.options[both.variant.key] = both
     pc.build_route(runner)
     trees = [t for _slots, t, _attrs in engine.evaluated if t is not None]
-    # once alone and once on top of the first step (pre-merged it would cancel to no tree edit)
-    assert trees.count({"alloc": [], "dealloc": [5]}) >= 2
+    # on top of the first step the second drop wins (pre-merged only the 6 would be dropped)
+    assert {"alloc": [], "dealloc": [5, 6]} in [
+        {"alloc": t["alloc"], "dealloc": sorted(t["dealloc"])} for t in trees
+    ]
 
 
 def test_equal_gains_prefer_the_candidate_with_fewer_parts() -> None:

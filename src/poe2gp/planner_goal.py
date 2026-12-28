@@ -424,21 +424,20 @@ def _node_names(*infos: dict[str, Any]) -> dict[int, str]:
 def _tree_choices(
     goal_only: list[int], current_only: list[int]
 ) -> list[tuple[list[int], list[int]]]:
-    """(allocate, drop) pairs, the most telling first: every goal node together (with nothing
-    / all of the current-only nodes dropped), each alone, then single drops. WHY ordered: the
-    evaluations are capped, and the whole-goal pair answers the most."""
+    """(allocate, drop) pairs, the most telling first: every goal node together for all of the
+    current-only nodes, each alone for one, then each for all of them. WHY ordered: the
+    evaluations are capped, and the whole-goal pair answers the most. A pair that drops fewer
+    nodes than it takes is left out: every passive to take must come with one to remove."""
     whole = [goal_only] if len(goal_only) > 1 else []
     singles = [[n] for n in goal_only]
     drop_all = [current_only] if current_only else []
     drop_each = [[n] for n in current_only] if len(current_only) > 1 else []
     tiers = [
-        [(a, d) for a in whole for d in [[], *drop_all]],
-        [(a, []) for a in singles],
-        [(a, d) for a in singles for d in drop_all],
-        [(a, d) for a in whole for d in drop_each],
+        [(a, d) for a in whole for d in drop_all],
         [(a, d) for a in singles for d in drop_each],
+        [(a, d) for a in singles for d in drop_all],
     ]
-    return [pair for tier in tiers for pair in tier]
+    return [(a, d) for tier in tiers for a, d in tier if len(d) >= len(a)]
 
 
 def _id_key(ids: list[int]) -> str:
@@ -475,31 +474,28 @@ def _tree_variant(alloc: list[int], drop: list[int], names: dict[int, str]) -> V
     )
 
 
-def _tree_cost(variant: Variant, unspent: int) -> costs.Cost | None:
-    """The price of what PoB really changed, or None when it used more points than the build
-    has unspent (spec: kept only when added - removed <= the really unspent points)."""
+def _tree_cost(variant: Variant) -> costs.Cost | None:
+    """The price of what PoB really changed, or None when it takes more passives than it gives
+    back: every passive to take must come with one to remove."""
     delta = variant.tree_delta
     if not delta:
         return None
     added, removed = len(delta.get("added", [])), len(delta.get("removed", []))
-    if added - removed > unspent:
+    if added > removed:
         return None
     variant.meta["points"] = added + removed
-    if removed == 0:
-        return costs.free_points(added, unspent)
     return costs.respec(added + removed)
 
 
-def _tidy_tree_near(
-    runner: Runner, variant: Variant, unspent: int, before: dict[str, Near]
-) -> None:
-    """A tree near miss is judged like a tree option: PoB's real path must fit the unspent
-    points, else ``runner.near`` goes back to ``before`` (it may have pushed a real near miss
-    out of the slot's top 5); a valid one gets the cost of what PoB changed."""
+def _tidy_tree_near(runner: Runner, variant: Variant, before: dict[str, Near]) -> None:
+    """A tree near miss is judged like a tree option: PoB's real path must not take
+    more passives than it gives back, else ``runner.near`` goes back to ``before`` (it may have
+    pushed a real near miss out of the slot's top 5); a valid one gets the cost of what PoB
+    changed."""
     near = runner.near.get(variant.key)
     if near is None:
         return
-    cost = _tree_cost(variant, unspent)
+    cost = _tree_cost(variant)
     if cost is None:
         runner.near.clear()
         runner.near.update(before)
@@ -523,7 +519,6 @@ def _tree(runner: Runner) -> None:
     runner.spend(1)
     info = runner.engine.tree_info(ctx.xml, 6)
     goal_info = _goal_tree_info(runner)
-    unspent = int(info.get("points_budget", 0)) - int(info.get("points_used", 0))
     now, goal = xmledit.allocated_nodes(ctx.xml), xmledit.allocated_nodes(ctx.goal_xml or "")
     goal_only = sorted(goal - now - _fixed_nodes(goal_info))
     current_only = sorted(now - goal - _fixed_nodes(info))
@@ -541,8 +536,8 @@ def _tree(runner: Runner) -> None:
         variant = _tree_variant(alloc, drop, names)
         before = dict(runner.near)
         option = _score(runner, variant, costs.respec(len(alloc) + len(drop)))
-        cost = _tree_cost(variant, unspent) if option is not None else None
-        _tidy_tree_near(runner, variant, unspent, before)
+        cost = _tree_cost(variant) if option is not None else None
+        _tidy_tree_near(runner, variant, before)
         _note_attributes(variant, goal_attrs, names)
         if _worth(option) and cost is not None:
             option.cost = cost

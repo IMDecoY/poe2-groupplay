@@ -6,7 +6,9 @@ are PoB's numbers, and keeps a plan per character:
 
 - **Current** snapshot: the build as it is now (imported from a pobb.in link or a PoB code).
 - **Goal** snapshot and/or goal text: where the build should end up.
-- **Targets**: stat conditions you care about, e.g. `LightningResist <= -200` (Doryani) or `TotalEHP >= 90000`.
+- **Targets**: with a goal build they come from it: an elemental resistance the goal keeps below -60
+  (Doryani) must go at least that low instead of up to its cap. Targets set with `planner target`
+  only count for a plan without a goal build; the page has no form for them.
 - **Steps**: an ordered upgrade list. Each step can carry an item text and/or extra mod lines; the
   planner computes the **cumulative expected stats** after the step and all earlier open steps.
 - **Candidates**: items you evaluated and kept (before/after, checks). "Bought" turns a candidate into
@@ -105,7 +107,7 @@ nothing is changed. Schema below.
 ### `planner target <id> (--set "STAT<=VALUE" ... [--label TEXT ...] | --clear)`
 
 `--set` replaces all targets with the given ones; repeat it for several. Give one `--label` per `--set`
-or none. Without `--set`/`--clear` the current targets are listed. Syntax: `Stat`, then `>=` or `<=`,
+or none. A goal build overrides them (the command says so). Without `--set`/`--clear` the current targets are listed. Syntax: `Stat`, then `>=` or `<=`,
 then a number: `"LightningResist<=-200"`, `"TotalEHP>=90000"`. A target on a resistance replaces the
 normal cap rule for it. For `<=` targets a lower value counts as better in the delta table.
 
@@ -281,7 +283,7 @@ Which sites are read and which need a paste:
   it below; the pasted code keeps that page as the goal's source link.
 
 Setting a goal costs one evaluation and one import from the same limits as the import form.
-"Remove goal build" drops the comparison; the goal *text* (plan settings) is untouched. No step
+"Remove goal build" (in "Edit plan") drops the comparison; the text "What the plan is for" is untouched. No step
 recalculation or upgrade check is started: neither uses the goal.
 
 ## Upgrade advisor
@@ -291,6 +293,15 @@ roll a line to its maximum (or minimum, for lines that should be low), quality t
 tree nodes (remove a node that only feeds an overcapped resistance, add a nearby notable, or both),
 and swapping in items from the trade site (`replace`, instant buyout only). It never writes steps or
 candidates; the owner decides (web: "Keep as candidate", "Add as step").
+
+### The page: details, edit mode, goal build
+
+The plan's details, "Update current build" and the goal are at the top. Title, character name, the
+text and the overcap warning can only be changed after "Edit plan"; only the plan's owner (and an
+admin) gets that button, and the server refuses changes by anyone else. Section "Goal build" shows the whole
+goal: gear with pictures and modifiers (marked: you wear it / other mods / you don't wear it), skills
+with their supports (missing ones marked), and your tree with the way to the goal's tree (green to take,
+red to remove, amber to switch).
 
 ### Route to goal, combinations, "You decide"
 
@@ -307,6 +318,22 @@ A combination (several changes that only work together) lists its parts; "Add as
 them in order. Options the calculation cannot judge fairly are not ranked: they sit in the
 "You decide" box under every tab, each with the reason. On the passive tree, an attribute node
 that is switched to another attribute gets an amber dotted ring and an arrow symbol.
+
+### Support builds: the job first
+
+A plan with a linked carry is a support build. For it the advisor never recommends a change that
+
+- makes the curses weaker or smaller, or leaves more Spirit missing;
+- costs the carry more than 1% damage;
+- gives up a line of the replaced item that works for the group and that no total shows (allies or
+  enemies in your Presence, granted skills, companions, slows, cooldown recovery, exposure, charm slots).
+
+However much EHP it adds. Such a change can only appear under "You decide", with its reason. In the value
+scale a support build also gets `0.50 * ln(curse strength'/curse strength) + 0.25 * ln(curse area'/curse area)`.
+
+For every plan, each gear suggestion lists under "You give up" the lines the new item lacks or has lower,
+with what each line does for this build (measured by removing it in PoB). Every tree suggestion names the
+passives to remove: an export does not say reliably how many points are unspent, so none are assumed.
 
 ### Value scale
 

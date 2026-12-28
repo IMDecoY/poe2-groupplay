@@ -769,7 +769,7 @@ def _candidate_checks(
     goal = get_goal(conn, plan) if plan.goal_snapshot_id else None
     targets = [
         {"stat": t.stat, "op": t.op, "value": t.value, "label": t.label}
-        for t in get_targets(conn, plan_id=plan.id)
+        for t in active_targets(conn, plan)
     ]
     # the checks judge the build AFTER the swap; before/after only feed the
     # delta and empty-socket parts
@@ -1788,6 +1788,29 @@ def get_targets(conn: sqlite3.Connection, *, plan_id: int) -> list[Target]:
         "SELECT * FROM planner_targets WHERE plan_id = ? ORDER BY id", (plan_id,)
     ).fetchall()
     return [_target(r) for r in rows]
+
+
+# the campaign's penalty alone puts a resistance at -60: a goal build below that wants it negative
+GOAL_NEGATIVE_RES = -60.0
+_GOAL_RES = ("FireResist", "ColdResist", "LightningResist")
+
+
+def active_targets(conn: sqlite3.Connection, plan: Plan) -> list[Target]:
+    """The targets every check and the advisor work with.
+
+    With a goal build they come from it: an elemental resistance the goal keeps deliberately
+    negative (Doryani's Prototype) must go at least that low instead of up to its cap. The
+    stored targets (``planner target``) only count for a plan without a goal build.
+    """
+    goal = get_goal(conn, plan)
+    if goal is None:
+        return get_targets(conn, plan_id=plan.id)
+    out: list[Target] = []
+    for stat in _GOAL_RES:
+        value = goal.stats.get(stat)
+        if value is not None and value < GOAL_NEGATIVE_RES:
+            out.append(Target(0, plan.id, stat, "<=", float(value), "from the goal build"))
+    return out
 
 
 def set_targets(

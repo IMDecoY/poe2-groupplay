@@ -42,6 +42,7 @@ from typing import TYPE_CHECKING, Any, NamedTuple
 from . import planner_checks
 from . import planner_conditions as conds
 from . import planner_costs as costs
+from . import planner_support as support
 from . import planner_value as pv
 from .planner_options import Change, Option, Variant, merge, variant_change
 from .pob_engine import xmledit, xmlswap
@@ -84,7 +85,7 @@ MAX_REASONS = 10  # items listed with the reason they are not on the route
 TOO_LITTLE = "adds too little on top of the route"
 GAP_LOSS = "gains too little for what it takes from {names}"  # a value already too low
 GAP_UNIT = 10.0  # the route: this many points of an open gap weigh like a target (W_TARGET)
-NO_POINTS = "needs more passive points than you have unspent"
+NO_POINTS = "takes more passives than it removes"
 NO_MEASURE = "PoB could not measure it"
 LOST_DAMAGE = "damage lost"
 NO_BUDGET = "not measured: budget reached"
@@ -213,25 +214,6 @@ def _has_room(runner: Runner) -> bool:
         return True
     evals_left = runner.env.max_evals - runner.reserve_evals - runner.evals
     return evals_left > ROUTE_KEEP_EVALS and _seconds_left(runner) > ROUTE_KEEP_SECONDS
-
-
-def _unspent(runner: Runner) -> int:
-    """Unspent passive points of the current build (read once per run; 0 when PoB cannot
-    tell, so no combination spends points the build may not have)."""
-    ctx = runner.ctx
-    if ctx.unspent is None:
-        runner.spend(1)
-        try:
-            info = runner.engine.tree_info(ctx.xml, 6)
-            ctx.unspent = max(
-                0, int(info.get("points_budget", 0)) - int(info.get("points_used", 0))
-            )
-        except EngineUnavailable:
-            raise
-        except (EngineError, EngineInputError, TypeError, ValueError) as exc:
-            log.info("combo: no passive point count: %s", exc)
-            ctx.unspent = 0
-    return ctx.unspent
 
 
 # --------------------------------------------------------------------------- combining
@@ -401,8 +383,8 @@ def _node_clash(variants: Sequence[Variant]) -> str:
 
 
 def _limit_clash(variants: Sequence[Variant], ctx: Context) -> str:
-    if sum(_net_points(v) for v in variants) > (ctx.unspent or 0):
-        return "more passive points than you have unspent"
+    if sum(_net_points(v) for v in variants) > 0:
+        return NO_POINTS
     if len({s.slot for v in variants for s in v.swaps}) > MAX_SWAPS:
         return "too many item changes"
     if sum(len(v.edits.gems) for v in variants if v.edits is not None) > MAX_GEM_EDITS:
@@ -426,8 +408,8 @@ def incompatibility(variants: Sequence[Variant], ctx: Context) -> str:
 
 def compatible(a: Variant, b: Variant, ctx: Context) -> bool:
     """True when ``a`` and ``b`` can be done together: different gear slots, no unique worn
-    twice, "Limited to" kept, no shared passive or attribute node, within the unspent points
-    and the swap / gem / attribute limits."""
+    twice, "Limited to" kept, no shared passive or attribute node, no more
+    passives taken than removed, and the swap / gem / attribute limits."""
     return not incompatibility([a, b], ctx)
 
 
@@ -756,7 +738,9 @@ def _sum_u(runner: Runner, total: _Sum) -> float:
     ctx = runner.ctx
     dps = ctx.base.dps * (1.0 + total.d_dps) if ctx.base.dps is not None else None
     measure = pv.measure(total.stats, dps if dps is not None and dps > 0 else None)
-    return pv.value(ctx.base, measure, ctx.base_stats, total.stats, ctx.targets_norm).u
+    return pv.value(
+        ctx.base, measure, ctx.base_stats, total.stats, ctx.targets_norm, support=ctx.support
+    ).u
 
 
 def _start(runner: Runner) -> _Sum:
@@ -996,7 +980,6 @@ def lever_combo(runner: Runner) -> None:
     try:
         _fixes(runner, fixes)
         _record_fixes(runner, search, fixes)
-        _unspent(runner)
         _search(runner, search, fixes)
     except (_Stop, _budget_error()):
         runner.note(NOTE_COMBO_BUDGET)
@@ -1113,7 +1096,7 @@ class _Try:
 @dataclass
 class _Assessed:
     """One route evaluation and what it says: ``why`` is "" when the state is valid (holds
-    against the build and against the state before it, within the unspent points)."""
+    against the build and against the state before it, taking no more passives than it removes)."""
 
     option: Option | None
     stats: dict[str, float | None] | None
@@ -1393,7 +1376,7 @@ class _RouteBuilder:
     ) -> _Assessed:
         """ONE evaluation of ``change`` and what it says: it is valid when it holds against the
         build AND against the route before it (a cap or requirement an earlier step won is not
-        lost again), and uses no more passive points than are unspent. The reason comes from
+        lost again), and takes no more passives than it removes. The reason comes from
         the same evaluation, never from another one. "damage lost" is said only when the
         carry's damage really fell; a failed carry evaluation is "PoB could not measure it"."""
         variant = self._route_variant(change, guard)
@@ -1407,6 +1390,14 @@ class _RouteBuilder:
                 [
                     *pv.breaks(self.ctx.base_stats, stats, targets),
                     *pv.breaks(before, stats, targets),
+                    *(
+                        [
+                            *support.stat_breaks(self.ctx.base_stats, stats),
+                            *support.stat_breaks(before, stats),
+                        ]
+                        if self.ctx.support
+                        else []
+                    ),
                 ]
             )
         )
@@ -1414,7 +1405,7 @@ class _RouteBuilder:
             why = "; ".join(reasons)
         elif option is None:
             why = NO_MEASURE if self.runner.engine_errors > errors else LOST_DAMAGE
-        elif _net_points(option.variant) > (self.ctx.unspent or 0):
+        elif _net_points(option.variant) > 0:
             why = NO_POINTS
         else:
             why = ""
@@ -1500,6 +1491,7 @@ class _RouteBuilder:
             detail="\n".join(_part_line(p.variant) for p in parts),
             loses=list(old.variant.loses),
             side_losses=list(old.variant.side_losses),
+            gives_up=[dict(row) for row in old.variant.gives_up],
             meta={"parts": listed},
         )
         flags = (False,) * len(own) + (True,) * (len(parts) - len(own))
@@ -1805,7 +1797,6 @@ def build_route(runner: Runner) -> dict[str, Any] | None:
         return None
     builder = _RouteBuilder(runner)
     try:
-        _unspent(runner)
         builder.cands = builder.candidates()
         builder.greedy(builder.cands)
     except _budget_error():

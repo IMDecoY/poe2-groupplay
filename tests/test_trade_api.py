@@ -19,6 +19,7 @@ from poe2gp.trade_api import (
     TradeQueryRejected,
     TradeRateLimited,
     cheapest_div,
+    search_url,
 )
 
 FIXTURES = Path(__file__).parent / "fixtures" / "trade"
@@ -543,3 +544,10 @@ def test_429_without_state_header_penalizes_under_the_lock() -> None:
     lock = limiter.policy_lock("search")
     assert lock.acquire(blocking=False)
     lock.release()
+
+
+def test_link_for_a_filtered_search_opens_the_trade_site() -> None:
+    query = _query()
+    query["query"]["filters"] = {"req_filters": {"filters": {"lvl": {"max": 95}}}}
+    url = search_url("Conquerors of Wraeclast", "abc", query)
+    assert url == ("https://www.pathofexile.com/trade2/search/poe2/Conquerors%20of%20Wraeclast/abc")

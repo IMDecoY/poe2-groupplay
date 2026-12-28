@@ -296,12 +296,15 @@ def paper_doll(
     catalog: Any,
     step_marks: Mapping[str, list[int]],
     ideas: Mapping[str, list[dict[str, Any]]],
+    *,
+    uid_prefix: str = "doll",
 ) -> dict[str, Any]:
     """The current build's gear as tiles: ``main`` (paper-doll cells, empty ones as placeholders)
     and ``rows`` of weapon swap, charms, flasks, jewels and other slots.
 
     ``slot_names``: the snapshot's slot -> item name (used for slots the XML has no text for).
     ``ideas``: slot -> top suggestions that change it (marks the tile).
+    ``uid_prefix``: keeps the tooltip ids unique when a page shows two dolls.
     """
     texts = equipped_texts(pob_code)
     names = {**dict.fromkeys(texts, ""), **slot_names}
@@ -321,7 +324,7 @@ def paper_doll(
             card,
             step_marks.get(slot, []),
             ideas.get(slot, []),
-            f"doll-{len(tiles)}",
+            f"{uid_prefix}-{len(tiles)}",
         )
     main: list[dict[str, Any]] = []
     for slot, area in MAIN_SLOTS.items():
@@ -489,11 +492,21 @@ def tree_view(pob_code: str, variant: Mapping[str, Any]) -> dict[str, Any] | Non
 
     Works for every option or part with passive-node changes and for attribute switches
     (``changes["switched"]``, also part of ``focus``); a combination is its parts merged."""
+    added, removed, exact = tree_ids(variant)
+    return _changes_view(pob_code, added, removed, attribute_switches(variant), exact)
+
+
+def _changes_view(
+    pob_code: str,
+    added: list[int],
+    removed: list[int],
+    switches: Mapping[int, str],
+    exact: bool,
+) -> dict[str, Any] | None:
+    """The tree of ``pob_code`` with these changes marked, or None (see :func:`tree_view`)."""
     from poe2gp import build_view
     from poe2gp.research import pob as research_pob
 
-    added, removed, exact = tree_ids(variant)
-    switches = attribute_switches(variant)
     if not added and not removed and not switches:
         return None
     try:
@@ -537,4 +550,133 @@ def tree_view(pob_code: str, variant: Mapping[str, Any]) -> dict[str, Any] | Non
             "switched": switched,
             "exact": exact,
         },
+    }
+
+
+# --------------------------------------------------------------------------- goal build
+
+_GOAL_MARKS = {
+    "same": "You wear this",
+    "roll": "You wear it, other mods",
+    "new": "You don't wear this",
+}
+
+
+def _family(slot: str) -> str:
+    """Slots that hold the same kind of item: "Ring 1" and "Ring 2", all jewel sockets, ..."""
+    if slot.startswith("Weapon"):
+        return "Weapon"  # either hand, either weapon set
+    return re.sub(r"\s*\d+$", "", slot)
+
+
+def _card_lines(card: Mapping[str, Any]) -> tuple[Any, ...]:
+    """What makes two copies of an item equal: base and all lines (order does not matter)."""
+    keys = ("implicits", "runes", "explicits", "notes", "props")
+    return (card.get("base_type"), *(tuple(sorted(card.get(k) or ())) for k in keys))
+
+
+def _mark_goal_tiles(doll: dict[str, Any], own: dict[str, Any]) -> dict[str, int]:
+    """Set ``goal_state``/``goal_note`` on the goal's tiles; returns the number per state."""
+
+    def tiles(source: dict[str, Any]) -> list[dict[str, Any]]:
+        found = [*source["main"], *(t for row in source["rows"] for t in row["tiles"])]
+        return [t for t in found if t["filled"]]
+
+    worn: dict[tuple[str, str], list[dict[str, Any]]] = {}
+    for tile in tiles(own):
+        worn.setdefault((_family(tile["slot"]), tile["name"]), []).append(tile)
+    counts = dict.fromkeys(_GOAL_MARKS, 0)
+    for tile in tiles(doll):
+        copies = worn.get((_family(tile["slot"]), tile["name"]), [])
+        lines = _card_lines(tile["card"] or {})
+        if any(_card_lines(c["card"] or {}) == lines for c in copies):
+            state = "same"
+        elif copies and tile["rarity"] == "unique":
+            state = "roll"
+        else:
+            state = "new"
+        tile["goal_state"], tile["goal_note"] = state, _GOAL_MARKS[state]
+        counts[state] += 1
+    return counts
+
+
+def _goal_gems(goal: Mapping[str, Any], own: Mapping[str, Any]) -> list[dict[str, Any]]:
+    """The goal's gem groups, each skill and support marked when the current build lacks it."""
+    from poe2gp import build_view
+
+    mine = [g for g in build_view.ref_gem_groups(dict(own)) if g["enabled"]]
+    groups = build_view.ref_gem_groups(dict(goal))
+    for group in groups:
+        # Blasphemy, Cast on Block, ... may exist twice: compare with the closest group
+        same = [g for g in mine if g["skill"] == group["skill"]]
+        names = {s["name"] for s in group["supports"]}
+        have = max(
+            ({s["name"] for s in g["supports"]} for g in same),
+            key=lambda n: len(n & names),
+            default=set(),
+        )
+        group["missing"] = not same
+        for support in group["supports"]:
+            support["missing"] = support["name"] not in have
+        group["extra"] = sorted(have - names)
+    return groups
+
+
+def _goal_tree(goal_code: str, own_code: str, goal: Mapping[str, Any], own: Mapping[str, Any]):
+    """(tree to draw, whether it is marked with the changes from the current tree)."""
+    from poe2gp import build_view
+
+    plain = build_view.tree_context(dict(goal))
+    wanted, have = goal.get("tree_nodes") or [], own.get("tree_nodes") or []
+    # node ids are only comparable within one version of the tree
+    if not plain or not have or goal.get("tree_version") != own.get("tree_version"):
+        return plain, False
+    had, now = set(have), set(wanted)
+    mine = _current_attributes(own_code)
+    switches = {
+        node: attr
+        for node, attr in _current_attributes(goal_code).items()
+        if mine.get(node) != attr
+    }
+    added = [n for n in wanted if n not in had]
+    removed = [n for n in have if n not in now]
+    marked = _changes_view(own_code, added, removed, switches, True)
+    return (marked, True) if marked else (plain, False)
+
+
+def goal_view(
+    goal_code: str,
+    goal_slots: Mapping[str, str],
+    own_code: str,
+    own_slots: Mapping[str, str],
+    catalog: Any,
+) -> dict[str, Any]:
+    """The whole goal build for the plan page: ``doll``, ``counts``, ``gems``, ``tree`` and
+    ``tree_marked``. With a current build (``own_code``) everything is marked against it."""
+    from poe2gp.research import pob as research_pob
+
+    def ref(code: str) -> dict[str, Any]:
+        try:
+            return research_pob.decode(code).to_ref(None) if code else {}
+        except Exception:
+            logger.warning("planner visuals: a build could not be read", exc_info=True)
+            return {}
+
+    doll = paper_doll(goal_code, goal_slots, catalog, {}, {}, uid_prefix="goaldoll")
+    goal, own = ref(goal_code), ref(own_code)
+    compared = bool(own_code)
+    counts = (
+        _mark_goal_tiles(doll, paper_doll(own_code, own_slots, catalog, {}, {}))
+        if compared
+        else None
+    )
+    tree, marked = _goal_tree(goal_code, own_code, goal, own)
+    return {
+        "doll": doll,
+        "compared": compared,
+        "counts": counts,
+        "gems": _goal_gems(goal, own),
+        "gems_compared": bool(own.get("skill_groups")),
+        "tree": tree,
+        "tree_marked": marked,
     }

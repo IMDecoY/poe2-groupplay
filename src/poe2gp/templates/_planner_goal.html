@@ -1,0 +1,43 @@
+{#- The goal build itself: gear, skills and passive tree, marked against the current build.
+    Context: goal, goal_info, goal_build (planner_visuals.goal_view), stats tiles stay in "Stats". -#}
+{% from "_item_visual.html" import paper_doll %}
+{% from "_tree.html" import passive_tree %}
+{% set gb = goal_build %}
+{% set who = goal_info.get("ascendancy") or goal_info.get("class") %}
+<section class="panel pl-goalbuild" id="goal-build" aria-labelledby="gb-h">
+  <h2 id="gb-h">Goal build</h2>
+  <p class="pl-sub">
+    {% if goal.label %}<strong>{{ goal.label }}</strong>{% endif %}
+    {% if who %}<span>{{ who }}</span>{% endif %}
+    {% if goal_info.get("level") %}<span>level {{ goal_info.level }}</span>{% endif %}
+    {% if goal.pob_url %}<a href="{{ goal.pob_url|safe_href }}" target="_blank" rel="noopener noreferrer">Open the source<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}
+  </p>
+  <p class="pl-jump pl-goal-jump"><a href="#gb-gear">Gear</a>{% if gb.gems %}<a href="#gb-skills">Skills</a>{% endif %}{% if gb.tree %}<a href="#gb-tree">Passive tree</a>{% endif %}<a href="#stats">Stats compared with yours</a></p>
+
+  <h3 id="gb-gear">Gear</h3>
+  <p class="muted pl-legend-line">Hover, focus or tap an item for its modifiers.{% if gb.counts %} Of {{ gb.doll.count }} items you wear {{ gb.counts.same }} exactly like this{% if gb.counts.roll %}, {{ gb.counts.roll }} with other mods{% endif %}, and {{ gb.counts.new }} not at all.{% endif %}</p>
+  {{ paper_doll(gb.doll, "Items of the goal build") }}
+
+  {% if gb.gems %}
+  <h3 id="gb-skills">Skills</h3>
+  {% if gb.gems_compared %}<p class="muted pl-legend-line"><span class="pl-gem-new">+ Marked</span> gems are missing in your build.</p>{% endif %}
+  <ul class="pl-gems">
+    {% for g in gb.gems %}
+    <li class="pl-gem{% if not g.enabled %} pl-gem-off{% endif %}">
+      {% set new = gb.gems_compared and g.missing %}
+      <p class="pl-gem-skill"><a href="{{ g.skill_url|safe_href }}" target="_blank" rel="noopener noreferrer"{% if new %} class="pl-gem-new"{% endif %}>{% if new %}+ {% endif %}{{ g.skill }}</a>{% if g.swap %} <span class="muted">(weapon swap)</span>{% endif %}{% if not g.enabled %} <span class="muted">(off)</span>{% endif %}</p>
+      {% if g.supports %}<ul>{% for s in g.supports %}{% set snew = gb.gems_compared and s.missing %}<li><a href="{{ s.url|safe_href }}" target="_blank" rel="noopener noreferrer"{% if snew %} class="pl-gem-new"{% endif %}>{% if snew %}+ {% endif %}{{ s.name }}</a></li>{% endfor %}</ul>{% endif %}
+      {% if gb.gems_compared and g.extra %}<p class="muted pl-gem-extra">Only in yours: {{ g.extra | join(", ") }}</p>{% endif %}
+    </li>
+    {% endfor %}
+  </ul>
+  {% endif %}
+
+  {% if gb.tree %}
+  <h3 id="gb-tree">Passive tree</h3>
+  {% if gb.tree_marked %}<p class="muted pl-legend-line">Your tree with the way to the goal marked: green to allocate, red to remove. Your passives without a red mark are in the goal too.</p>{% endif %}
+  {% if gb.tree.note %}<p class="muted">{{ gb.tree.note }}</p>{% endif %}
+  {% if gb.tree_marked %}{{ passive_tree(gb.tree.version, gb.tree.nodes, gb.tree.ascendancy, gb.tree.class_name, gb.tree.notables, gb.tree.changes) }}
+  {% else %}{{ passive_tree(gb.tree.version, gb.tree.nodes, gb.tree.ascendancy, gb.tree.class_name, gb.tree.notables) }}{% endif %}
+  {% endif %}
+</section>

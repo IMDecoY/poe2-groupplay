@@ -57,7 +57,6 @@ button.danger { background: var(--red); color: #fff; }
 .pl-sub > span + span::before { content: "\00b7"; color: var(--muted); margin-right: 0.9rem; }
 .pl-owner { margin: 0.25rem 0 0; font-size: 0.9rem; }
 .pl-readonly { padding: 0 0.45rem; border: 1px solid var(--line-strong); border-radius: 999px; font-size: 0.78rem; }
-.pl-goal h2 { font-size: 1rem; margin: 0 0 0.2rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; }
 /* the choice list shows long pobb.in URLs: wrap them so the panel fits at 380 px */
 .pl-goal-choices { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 0.6rem; }
 .pl-goal-choices li { overflow-wrap: anywhere; }
@@ -86,7 +85,6 @@ button.danger { background: var(--red); color: #fff; }
   .pl-leftcol > .pl-cands { order: 1; } .pl-leftcol > .pl-advisor { order: 2; } .pl-leftcol > .pl-gear { order: 3; }
   .pl-paste { grid-column: 2; grid-row: 2; align-self: start; order: 0; }
   .pl-ro { grid-template-columns: minmax(0, 1fr); }
-  .pl-head { grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); }
   .pl-manage-body { grid-template-columns: repeat(auto-fit, minmax(18rem, 1fr)); }
 }
 
@@ -95,7 +93,6 @@ button.danger { background: var(--red); color: #fff; }
 @media (min-width: 760px) { .pl-board { grid-template-columns: repeat(2, minmax(0, 1fr)); } }
 .pl-board h3, .pl-result h3 { margin: 0 0 0.5rem; font-size: 0.95rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; }
 .pl-sub-h { margin-top: 1rem !important; }
-.pl-targets { display: flex; flex-wrap: wrap; gap: 0.3rem 0.4rem; align-items: center; margin: 0 0 1rem; }
 .pl-bar { margin-bottom: 0.9rem; }
 .pl-bar-top { display: flex; flex-wrap: wrap; align-items: baseline; gap: 0 0.6rem; }
 .pl-bar-label { font-weight: 600; }
@@ -273,9 +270,6 @@ button.danger { background: var(--red); color: #fff; }
 .pl-nonum { color: var(--muted); font-size: 0.88rem; }
 .pl-extra { margin: 0.25rem 0; }
 .pl-extra > summary { cursor: pointer; color: var(--accent); }
-.pl-targets-form .pl-row { margin-bottom: 0.4rem; }
-.pl-target-list { list-style: none; padding: 0; margin: 0 0 0.75rem; display: flex; flex-direction: column; gap: 0.3rem; }
-.pl-target-list li { display: flex; flex-wrap: wrap; gap: 0.4rem 0.75rem; align-items: center; justify-content: space-between; }
 
 /* ---------- upgrade advisor ---------- */
 .pl-advisor .pl-tabs { margin: 0.75rem 0; }
@@ -427,7 +421,6 @@ span.pl-mark.pl-line-add, span.pl-mark.pl-line-rem, span.pl-mark.pl-line-chg { b
 .pl-adv-conditions fieldset { border: 1px solid var(--line); border-radius: 6px; padding: 0.5rem 0.75rem; }
 .pl-adv-forced { font-size: 0.85rem; }
 /* the goal panel reads top to bottom ("paste it below"), never side by side */
-#goal .pl-manage-body { grid-template-columns: minmax(0, 1fr); }
 
 /* ---------- route to the goal, combinations, "You decide" (B5b) ---------- */
 .pl-d-up { color: var(--green); }
@@ -510,3 +503,34 @@ span.pl-mark.pl-line-add, span.pl-mark.pl-line-rem, span.pl-mark.pl-line-chg { b
   .pl-adv-result .pl-table .pl-chg > span[aria-hidden] { display: none; }
 }
 .pl-lose .pl-badge { display: inline-block; border-radius: 0.8rem; }
+
+/* ---------- goal build: gear, skills and tree of the build to reach ---------- */
+.pl-goalbuild { margin-top: 1rem; scroll-margin-top: 1rem; }
+.pl-goalbuild h3 { margin: 1.2rem 0 0.3rem; font-size: 0.95rem; color: var(--accent); text-transform: uppercase; letter-spacing: 0.05em; scroll-margin-top: 1rem; }
+.pl-goal-jump { margin: 0.5rem 0 0; }
+.pl-goal-note { font-size: 0.75rem; color: var(--muted); }
+.pl-goal-same .pl-goal-note { color: var(--green); }
+.pl-goal-new .pl-goal-note { color: var(--accent); font-weight: 600; }
+.pl-gems { list-style: none; margin: 0.4rem 0 0; padding: 0; display: grid; gap: 0.6rem; grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr)); }
+.pl-gem { padding: 0.5rem 0.7rem; border: 1px solid var(--line-strong); border-radius: 6px; background: #17160f; overflow-wrap: anywhere; }
+.pl-gem-off { opacity: 0.6; }
+.pl-gem p { margin: 0; }
+.pl-gem-skill { font-weight: 700; }
+.pl-gem ul { list-style: none; margin: 0.25rem 0 0; padding: 0 0 0 0.6rem; border-left: 1px solid var(--line-strong); font-size: 0.88rem; }
+.pl-gem a { color: var(--text); text-decoration: none; }
+.pl-gem a:hover { text-decoration: underline; }
+.pl-gem a.pl-gem-new, .pl-gem-new { color: var(--green); font-weight: 600; }
+.pl-gem .pl-gem-extra { margin-top: 0.3rem; font-size: 0.8rem; }
+
+/* ---------- top of the plan: details with an edit mode, current build, goal ---------- */
+.pl-head .pl-prose { margin: 0.6rem 0 0; }
+.pl-edit { display: grid; gap: 1.25rem; padding-top: 1rem; border-top: 1px solid var(--line-strong); grid-template-columns: repeat(auto-fit, minmax(min(18rem, 100%), 1fr)); }
+.pl-edit-danger { display: grid; gap: 1rem; align-content: start; }
+.pl-top { display: grid; gap: 0 1rem; align-items: stretch; grid-template-columns: repeat(auto-fit, minmax(min(20rem, 100%), 1fr)); }
+.pl-top-box h2 { margin: 0 0 0.5rem; font-size: 1.05rem; color: var(--accent); }
+.pl-top-box p { margin: 0 0 0.5rem; }
+.pl-goal-change > summary { cursor: pointer; color: var(--muted); }
+.pl-goal-change[open] > summary { margin-bottom: 0.5rem; }
+.pl-giveup { margin: 0.4rem 0; font-size: 0.9rem; }
+.pl-giveup p { margin: 0; }
+.pl-giveup ul { list-style: none; margin: 0.15rem 0 0; padding: 0 0 0 0.6rem; border-left: 2px solid var(--line-strong); }

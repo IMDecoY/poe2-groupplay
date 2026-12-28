@@ -7,9 +7,13 @@
 {% set plan_url = "/l/" ~ league.slug ~ "/planner/" ~ plan.id %}
 <p class="crumbs"><a href="/l/{{ league.slug }}/planner">&larr; All plans</a></p>
 
-<header class="panel pl-head">
+{% set editing = can_edit and form.edit %}
+<header class="panel pl-head" id="details">
   <div class="pl-head-main">
-    <h1>{{ plan.title }}</h1>
+    <div class="pl-sec-head">
+      <h1>{{ plan.title }}</h1>
+      {% if can_edit %}{% if editing %}<a class="pl-btn-sec" href="{{ plan_url }}">Close editing</a>{% else %}<a class="pl-btn-sec" href="{{ plan_url }}?edit=1#details">Edit plan</a>{% endif %}{% endif %}
+    </div>
     <p class="pl-sub">
       {% if plan.char_name %}<strong>{{ plan.char_name }}</strong>{% endif %}
       {% if info.get("ascendancy") or info.get("class") %}<span>{{ info.get("ascendancy") or info.get("class") }}</span>{% endif %}
@@ -17,20 +21,34 @@
       {% if info.get("main_skill") %}<span>{{ info.main_skill }}</span>{% endif %}
     </p>
     <p class="muted pl-owner">by {{ owner }}{% if not can_edit %} &middot; <span class="pl-readonly">read only</span>{% endif %}</p>
+    {% if plan.goal_text and not editing %}<p class="pl-prose">{{ plan.goal_text }}</p>{% endif %}
   </div>
-  {% if plan.goal_text or goal %}
-  <div class="pl-goal">
-    <h2>Goal</h2>
-    {% if plan.goal_text %}<p class="pl-prose">{{ plan.goal_text }}</p>{% endif %}
-    {% if goal %}
-    <p class="pl-sub">
-      {% if goal.label %}<strong>{{ goal.label }}</strong>{% endif %}
-      {% if goal_info.get("ascendancy") or goal_info.get("class") %}<span>{{ goal_info.get("ascendancy") or goal_info.get("class") }}</span>{% endif %}
-      {% if goal_info.get("level") %}<span>level {{ goal_info.level }}</span>{% endif %}
-      {% if goal_info.get("main_skill") %}<span>{{ goal_info.main_skill }}</span>{% endif %}
-    </p>
-    {% if goal.pob_url %}<p><a href="{{ goal.pob_url|safe_href }}" target="_blank" rel="noopener noreferrer">Open the goal's source<span class="visually-hidden"> (opens in a new tab)</span></a></p>{% endif %}
-    {% endif %}
+  {% if editing %}
+  <div class="pl-edit">
+    <form method="post" action="{{ plan_url }}/settings" class="stack pl-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>Title <input type="text" name="title" value="{{ plan.title }}" maxlength="200" required></label>
+      <label>Character name <input type="text" name="char_name" value="{{ plan.char_name }}" maxlength="200"></label>
+      <label>What the plan is for <textarea name="goal_text" rows="4" maxlength="10000">{{ plan.goal_text }}</textarea></label>
+      <label>Warn when a resistance is more than this many points over the cap <input type="number" name="overcap_warn" value="{{ plan.overcap_warn }}" min="0" max="100"></label>
+      <div class="pl-row"><button type="submit">Save</button><a class="pl-btn-sec" href="{{ plan_url }}">Cancel</a></div>
+    </form>
+    <div class="pl-edit-danger">
+      {% if goal %}
+      <form method="post" action="{{ plan_url }}/goal/clear" class="pl-delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <h3>Remove the goal build</h3>
+        <p class="muted">The plan stays; the comparison with the goal goes away.</p>
+        <button type="submit" class="secondary">Remove goal build</button>
+      </form>
+      {% endif %}
+      <form method="post" action="{{ plan_url }}/delete" class="pl-delete">
+        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+        <h3>Delete the plan</h3>
+        <p class="muted">Removes the plan with its history, steps and candidates. This cannot be undone.</p>
+        <button type="submit" class="danger">Delete plan</button>
+      </form>
+    </div>
   </div>
   {% endif %}
 </header>
@@ -45,13 +63,36 @@
 {% endif %}
 
 <nav class="pl-jump" aria-label="On this page">
-  <a href="#stats">Stats</a><a href="#next">Next up</a>{% if can_edit %}<a href="#goal">Goal</a><a href="#paste">Try an item</a>{% endif %}<a href="#candidates">Candidates</a><a href="#advisor">Advisor</a><a href="#gear">Gear</a><a href="#history">History</a>
+  <a href="#stats">Stats</a><a href="#next">Next up</a>{% if goal %}<a href="#goal-build">Goal build</a>{% endif %}{% if can_edit %}<a href="#paste">Try an item</a>{% endif %}<a href="#candidates">Candidates</a><a href="#advisor">Advisor</a><a href="#gear">Gear</a><a href="#history">History</a>
 </nav>
 
-{% if can_edit %}
-<details class="panel pl-manage" id="goal"{% if form.goal_open or not goal %} open{% endif %}>
-  <summary>Goal build</summary>
-  <div class="pl-manage-body">
+{% if can_edit or goal %}
+<div class="pl-top">
+  {% if can_edit %}
+  <section class="panel pl-top-box" aria-labelledby="cur-h">
+    <h2 id="cur-h">Update current build</h2>
+    <form method="post" action="{{ plan_url }}/import" class="stack pl-form">
+      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
+      <label>pobb.in link or PoB code
+        <textarea name="source" rows="2" class="pl-mono" required placeholder="https://pobb.in/..." maxlength="250000">{{ form.source or "" }}</textarea>
+      </label>
+      <div class="pl-row"><button type="submit">Import</button><span class="muted">The old build stays in the history.</span></div>
+    </form>
+  </section>
+  {% endif %}
+  <section class="panel pl-top-box" id="goal" aria-labelledby="goal-h">
+    <h2 id="goal-h">Goal</h2>
+    {% if goal %}
+    <p class="pl-sub">
+      {% if goal.label %}<strong>{{ goal.label }}</strong>{% endif %}
+      {% if goal_info.get("ascendancy") or goal_info.get("class") %}<span>{{ goal_info.get("ascendancy") or goal_info.get("class") }}</span>{% endif %}
+      {% if goal_info.get("level") %}<span>level {{ goal_info.level }}</span>{% endif %}
+      {% if goal_info.get("main_skill") %}<span>{{ goal_info.main_skill }}</span>{% endif %}
+    </p>
+    <p class="pl-row"><a class="pl-btn-sec" href="#goal-build">See the goal build</a>{% if goal.pob_url %} <a href="{{ goal.pob_url|safe_href }}" target="_blank" rel="noopener noreferrer">Open the goal's source<span class="visually-hidden"> (opens in a new tab)</span></a>{% endif %}</p>
+    {% endif %}
+    {% if can_edit %}
+    {% if goal %}<details class="pl-goal-change"{% if form.goal_open %} open{% endif %}><summary>Use another goal build</summary>{% endif %}
     {# the form jumps to this panel, so the page-top error would be off screen #}
     {% if error and form.goal_open %}<p class="pl-alert pl-alert-error">{{ error }}</p>{% endif %}
     {% if form.goal_choices %}
@@ -85,69 +126,15 @@
     <form method="post" action="{{ plan_url }}/goal#goal" class="stack pl-form">
       <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
       <label>pobb.in link, guide video, forum thread, player page or PoB code
-        <textarea name="source" rows="3" class="pl-mono" required maxlength="250000">{{ form.goal_source or "" }}</textarea>
+        <textarea name="source" rows="2" class="pl-mono" required maxlength="250000">{{ form.goal_source or "" }}</textarea>
       </label>
       {% if form.goal_link %}<input type="hidden" name="link" value="{{ form.goal_link }}">{% endif %}
-      <div class="pl-row"><button type="submit">Set goal</button></div>
+      <div class="pl-row"><button type="submit">{{ "Replace goal" if goal else "Set goal" }}</button></div>
     </form>
-    {% if goal %}
-    <form method="post" action="{{ plan_url }}/goal/clear#goal" class="stack pl-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <div class="pl-row"><button type="submit">Remove goal build</button></div>
-    </form>
+    {% if goal %}</details>{% endif %}
     {% endif %}
-  </div>
-</details>
-<details class="panel pl-manage">
-  <summary>Plan settings</summary>
-  <div class="pl-manage-body">
-    <form method="post" action="{{ plan_url }}/import" class="stack pl-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <h3>Update the current build</h3>
-      <label>pobb.in link or PoB code
-        <textarea name="source" rows="3" class="pl-mono" required placeholder="https://pobb.in/..." maxlength="250000">{{ form.source or "" }}</textarea>
-      </label>
-      <div class="pl-row"><button type="submit">Import</button><span class="muted">The old build stays in the history.</span></div>
-    </form>
-    <form method="post" action="{{ plan_url }}/settings" class="stack pl-form">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <h3>Details</h3>
-      <label>Title <input type="text" name="title" value="{{ plan.title }}" maxlength="200" required></label>
-      <label>Character name <input type="text" name="char_name" value="{{ plan.char_name }}" maxlength="200"></label>
-      <label>Goal <textarea name="goal_text" rows="4" maxlength="10000">{{ plan.goal_text }}</textarea></label>
-      <label>Warn when a resistance is more than this many points over the cap <input type="number" name="overcap_warn" value="{{ plan.overcap_warn }}" min="0" max="100"></label>
-      <div class="pl-row"><button type="submit">Save</button></div>
-    </form>
-    <div class="pl-targets-form">
-      <h3>Targets</h3>
-      <p class="muted">A target replaces the cap rule of that stat. For example Lightning resistance at most -200 for a build that wants it very negative.</p>
-      {% if target_rows %}
-      <ul class="pl-target-list">
-        {% for t in target_rows %}
-        <li><span>{{ t.text }}{% if t.label %} <span class="muted">({{ t.label }})</span>{% endif %}</span>
-          <form method="post" action="{{ plan_url }}/targets/{{ t.id }}/delete" class="pl-inline"><input type="hidden" name="csrf_token" value="{{ csrf_token }}"><button type="submit" class="secondary" aria-label="Remove target {{ t.text }}">Remove</button></form></li>
-        {% endfor %}
-      </ul>
-      {% endif %}
-      <form method="post" action="{{ plan_url }}/targets" class="stack pl-form">
-        <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-        <div class="pl-row">
-          <label>Stat <select name="stat" required>{% for key, name in target_stats %}<option value="{{ key }}"{% if key == "LightningResist" %} selected{% endif %}>{{ name }}</option>{% endfor %}</select></label>
-          <label>Goal <select name="op"><option value="&lt;=">at most</option><option value="&gt;=">at least</option></select></label>
-          <label>Value <input type="number" name="value" step="any" required placeholder="-200"></label>
-        </div>
-        <label>Note <span class="muted">(optional)</span> <input type="text" name="label" maxlength="200" placeholder="e.g. Doryani's Prototype"></label>
-        <div class="pl-row"><button type="submit">Save target</button></div>
-      </form>
-    </div>
-    <form method="post" action="{{ plan_url }}/delete" class="pl-delete">
-      <input type="hidden" name="csrf_token" value="{{ csrf_token }}">
-      <h3>Delete the plan</h3>
-      <p class="muted">Removes the plan with its history, steps and candidates. This cannot be undone.</p>
-      <button type="submit" class="danger">Delete plan</button>
-    </form>
-  </div>
-</details>
+  </section>
+</div>
 {% endif %}
 
 <div class="pl-layout{% if not can_edit %} pl-ro{% endif %}">
@@ -303,4 +290,5 @@
     </ol>
   </section>
 </div>
+{% if goal_build %}{% include "_planner_goal.html" %}{% endif %}
 {% endblock %}

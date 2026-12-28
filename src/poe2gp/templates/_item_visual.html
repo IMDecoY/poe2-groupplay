@@ -28,10 +28,11 @@
     hover or keyboard focus. -#}
 {% macro doll_tile(t, extra="") -%}
 {% if t.filled %}
-<li class="pl-doll-slot pl-r-{{ t.rarity }}{% if t.steps %} pl-slot-step{% endif %}{% if t.ideas %} pl-has-idea{% endif %}{% if t.area %} pl-s-{{ t.area }}{% endif %}" data-slot="{{ t.slot }}">
+<li class="pl-doll-slot pl-r-{{ t.rarity }}{% if t.steps %} pl-slot-step{% endif %}{% if t.ideas %} pl-has-idea{% endif %}{% if t.area %} pl-s-{{ t.area }}{% endif %}{% if t.goal_state %} pl-goal-{{ t.goal_state }}{% endif %}" data-slot="{{ t.slot }}">
   <span class="pl-doll-label">{{ t.label }}</span>
   {% if t.card %}<span class="item-tip pl-doll-tip" tabindex="0" aria-describedby="tip-{{ t.uid }}">{{ doll_face(t) }}{{ card_body(t.card, t.uid) }}</span>
   {% else %}<span class="pl-doll-tip">{{ doll_face(t) }}</span>{% endif %}
+  {% if t.goal_note %}<span class="pl-goal-note">{% if t.goal_state == "same" %}<span aria-hidden="true">&#10003;</span> {% endif %}{{ t.goal_note }}</span>{% endif %}
   {% if t.steps or t.ideas %}<span class="pl-doll-marks">
     {% for n in t.steps %}<span class="pl-slot-badge">step {{ n }}</span>{% endfor %}
     {% for i in t.ideas[:2] %}<a class="pl-idea" href="?tab=best#sug-{{ i.id }}" title="{{ i.title }}"><span aria-hidden="true">&#9650;</span> idea<span class="visually-hidden">: {{ i.title }}</span></a>{% endfor %}
@@ -50,8 +51,8 @@
 {%- endmacro %}
 
 {#- Whole paper doll. `doll` is planner_visuals.paper_doll(...). -#}
-{% macro paper_doll(doll) -%}
-<ul class="pl-doll" aria-label="Equipped items">
+{% macro paper_doll(doll, title="Equipped items") -%}
+<ul class="pl-doll" aria-label="{{ title }}">
   {% for t in doll.main %}{{ doll_tile(t) }}{% endfor %}
 </ul>
 {% for row in doll.rows %}

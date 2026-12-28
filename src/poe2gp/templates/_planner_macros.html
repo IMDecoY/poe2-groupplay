@@ -44,6 +44,16 @@
 {% endif %}
 {%- endmacro %}
 
+{#- Every line of the replaced item(s) that goes away, with what it does for this build. -#}
+{% macro gives_up_block(rows) -%}
+{% if rows %}
+<div class="pl-giveup">
+  <p><strong>You give up</strong></p>
+  <ul>{% for r in rows %}<li><span aria-hidden="true">&minus;</span> {{ r.line }}{% if r.effect %} <span class="muted">({{ r.effect }})</span>{% endif %}</li>{% endfor %}</ul>
+</div>
+{% endif %}
+{%- endmacro %}
+
 {#- One stat before -> after (a metric from planner_advisor_view.metric). The change shows an
     arrow and a word for screen readers as well as the colour. -#}
 {% macro stat_line(label, m, big=false) -%}

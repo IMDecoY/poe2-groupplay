@@ -129,6 +129,8 @@ def chips(delta: dict[str, Any], *, carry: bool) -> list[dict[str, str]]:
         ("EHP", delta.get("ehp")),
         ("Weakest hit", delta.get("hit")),
         ("Carry damage" if carry else "Damage", delta.get("dps")),
+        ("Curse strength", delta.get("curse")),
+        ("Curse area", delta.get("curse_area")),
     )
     for label, value in parts:
         if value is None or abs(float(value)) < 0.0005:
@@ -329,6 +331,16 @@ def needs_view(variant: dict[str, Any]) -> list[dict[str, Any]]:
     return out
 
 
+def gives_up_view(variant: Mapping[str, Any]) -> list[dict[str, str]]:
+    """The lines of the replaced items that go away, each with what it does for the build."""
+    rows = variant.get("gives_up")
+    return [
+        {k: str(r.get(k) or "") for k in ("slot", "line", "effect")}
+        for r in (rows if isinstance(rows, list) else [])
+        if isinstance(r, Mapping) and r.get("line")
+    ]
+
+
 def loses_view(variant: dict[str, Any]) -> list[str]:
     """What the change takes away (``loses`` of the stored variant, may be absent)."""
     return [str(x) for x in variant.get("loses") or [] if str(x).strip()]
@@ -488,6 +500,7 @@ def row_view(
         "needs": needs_view(sug.variant),
         "loses": loses_view(sug.variant),
         "worse": widened_gaps(sug, base),
+        "gives_up": gives_up_view(sug.variant),
         "parts": [part_view(p, catalog) for p in stored_parts(sug.variant)],
         "reason": sug.decide,
         "step_count": _step_count(sug),

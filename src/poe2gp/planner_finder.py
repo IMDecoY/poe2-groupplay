@@ -44,6 +44,7 @@ from typing import TYPE_CHECKING, Any
 from . import db, planner, planner_combos, planner_goal, planner_market, planner_patch
 from . import planner_conditions as conds
 from . import planner_costs as costs
+from . import planner_support as support
 from . import planner_value as pv
 from .planner_options import LEVERS, Near, Option, Variant
 from .pob_engine import variants as pv_variants
@@ -93,12 +94,18 @@ MAX_ACTIVE_RUNS = 2
 QUEUED_MAX_WAIT_S = 2 * 60 * 60  # a run that waited this long for a slot is failed
 ENGINE_ERRORS_MAX = 25
 NEEDS_EVALS = 90  # extra evaluations for the condition on/off values of the stored options
+EFFECT_EVALS = 80  # extra evaluations to measure what the given-up item lines do
 NEEDS_SECONDS = 90.0
 PRICED_UNIQUE_ROLLS = 4  # trade searches spent on roll prices (the run has 20 in total)
 
 # per-lever caps on engine calls, so one lever cannot starve the others
 LEVER_EVAL_CAPS = {"rolls": 250, "quality": 60, "catalyst": 120, "runes": 400, "tree": 300}
 RUNES_PER_SLOT = 3
+# respecs: end passives probed, notables tried, and the longest path (points) to one
+RESPEC_DROPS = 60
+RESPEC_TAKES = 60
+RESPEC_POINTS = 4
+RESPEC_TRIES = 3  # other passives to give back when one of them is on the way
 
 # fixed user-facing texts (never raw exception text)
 ERR_NO_CURRENT = "no current character imported"
@@ -491,7 +498,7 @@ def audit(conn: sqlite3.Connection, plan_id: int) -> list[planner_patch.StepAudi
         return []
     run = current_run(conn, plan_id)
     stored = _ranked_suggestions(conn, run.id) if run else []
-    targets = planner.get_targets(conn, plan_id=plan_id)
+    targets = planner.active_targets(conn, plan)
     return planner_patch.audit_steps(
         planner.get_steps(conn, plan_id),
         snap.stats,
@@ -889,11 +896,14 @@ class Context:
     goal_xml: str | None = None
     goal_items: dict[str, EquippedItem] = field(default_factory=dict)
     goal_stats: dict[str, float | None] = field(default_factory=dict)
-    # unspent passive points of the current build; read on first use by the combinations
-    unspent: int | None = None
     # the config every evaluation uses (default-ON options forced off, V-10) and what that did
     config: conds.ConfigPlan = field(default_factory=conds.ConfigPlan)
     assumed_off: list[dict[str, Any]] = field(default_factory=list)
+
+    @property
+    def support(self) -> bool:
+        """The build is played for its carry: what it does for the group comes before EHP."""
+        return self.carry_xml is not None
 
 
 def _gear_slots(items: dict[str, EquippedItem]) -> list[str]:
@@ -1120,6 +1130,11 @@ class Runner:
                     "removed": [int(i) for i in delta.get("removed", [])],
                 }
         found = pv.breaks(base_stats, result.stats, ctx.targets_norm)
+        variant.gives_up, group = self._given_up(variant)
+        if ctx.support and not variant.meta.get("decide"):
+            # the job first: no EHP makes up for weaker curses or a lost group effect
+            found += support.stat_breaks(base_stats, result.stats)
+            found += [f"gives up: {line}" for line in group]
         if found:
             if record_drops:
                 self.dropped.append((variant.key, found))
@@ -1144,6 +1159,7 @@ class Runner:
                             base_stats,
                             result.stats,
                             ctx.targets_norm,
+                            support=ctx.support,
                         ),
                         cost,
                         pv.gap_changes(base_stats, result.stats, ctx.targets_norm),
@@ -1165,13 +1181,72 @@ class Runner:
             if record_drops:
                 self.dropped.append((variant.key, [pv.T_DAMAGE_LOST]))
             return None
-        breakdown = pv.value(base, new_measure, base_stats, result.stats, ctx.targets_norm)
+        weaker = support.carry_break(base.dps, dps) if ctx.support else ""
+        if weaker and not variant.meta.get("decide"):
+            if record_drops:
+                self.dropped.append((variant.key, [weaker]))
+            return None
+        breakdown = pv.value(
+            base, new_measure, base_stats, result.stats, ctx.targets_norm, support=ctx.support
+        )
         gaps = pv.gap_changes(base_stats, result.stats, ctx.targets_norm)
         if cfg == ctx.config.overrides:  # not for a re-scoring under a flipped option
             variant.side_losses = pv.side_losses(
                 base, new_measure, base_stats, result.stats, carry=ctx.carry_xml is not None
             )
         return Option(variant, dict(result.stats), breakdown, cost, gaps), result
+
+    def _given_up(self, variant: Variant) -> tuple[list[dict[str, str]], list[str]]:
+        """(every line the swapped items lose, those that worked for the group)."""
+        rows: list[dict[str, str]] = []
+        group: list[str] = []
+        for swap in variant.swaps:
+            worn = self.ctx.items.get(swap.slot)
+            if worn is None:
+                continue
+            lines = support.given_up(worn.text, swap.item_text)
+            group += support.group_losses(lines)
+            rows += [{"slot": swap.slot, "line": support.shown(ln), "effect": ""} for ln in lines]
+        return rows[: support.MAX_LINES], group
+
+    def attach_effects(self, options: Sequence[Option]) -> None:
+        """Say for every line the stored options give up what it does for this build: the build
+        is measured once without that line. Lines PoB sees no effect for are named as such."""
+        cache: dict[tuple[str, str], str] = {}
+        for row_option in options:
+            for row in row_option.variant.gives_up:
+                key = (row["slot"], row["line"])
+                if key not in cache:
+                    try:
+                        cache[key] = self._line_effect(*key)
+                    except BudgetReached:
+                        log.info("advisor: budget reached before all given-up lines were measured")
+                        return
+                row["effect"] = cache[key]
+
+    def _line_effect(self, slot: str, shown: str) -> str:
+        ctx = self.ctx
+        worn = ctx.items[slot]
+        line = next((x for x in support.given_up(worn.text, "") if support.shown(x) == shown), None)
+        text = support.without_line(worn.text, line) if line is not None else None
+        if text is None:
+            return ""
+        probe = Variant("probe", slot, shown, f"probe:{slot}:{shown}", swaps=[Swap(slot, text)])
+        cfg = ctx.config.overrides
+        result = self._evaluate(probe, cfg)
+        if result is None:
+            return ""
+        try:
+            dps = self._dps(probe, result.stats, cfg, ctx.base, ctx.base_buffs)
+        except EngineUnavailable:
+            raise
+        except (EngineError, EngineInputError):
+            log.info("advisor: the effect of %r on the carry could not be measured", shown)
+            return ""
+        carry = "the carry's damage" if ctx.support else "your damage"
+        return pv.effect_text(
+            ctx.base, pv.measure(result.stats, dps), ctx.base_stats, result.stats, carry
+        )
 
     def attach_needs(self, option: Option) -> None:
         """Fill ``variant.needs`` (V-9): per condition the variant's new lines depend on, its
@@ -1636,13 +1711,11 @@ def _lever_tree(runner: Runner) -> None:
         raise
     except (EngineError, EngineInputError):
         return
-    unspent = int(info.get("points_budget", 0)) - int(info.get("points_used", 0))
     over = {
         key
         for key in ("FireResist", "ColdResist", "LightningResist", "ChaosResist")
         if (ctx.base_stats.get(key + "OverCap") or 0) > 0
     }
-    safe_removals: list[tuple[dict[str, Any], Option]] = []
     # (a) nodes that only feed an overcapped resistance
     for node in info.get("allocated", []):
         if (
@@ -1667,56 +1740,82 @@ def _lever_tree(runner: Runner) -> None:
             meta={"dealloc": [node["name"]], "points": 1},
         )
         option = runner.score(variant, costs.respec(1))
-        if option is not None:
-            safe_removals.append((node, option))
-            if option.value_u >= pv.MIN_VALUE:
-                runner.collect(option)
+        if option is not None and option.value_u >= pv.MIN_VALUE:
+            runner.collect(option)
     candidates = [
         c
         for c in info.get("candidates", [])
         if c.get("type") in ("Notable", "Keystone") and not c.get("ascendancy")
     ]
     candidates.sort(key=lambda c: (int(c.get("path_length", 99)), int(c["id"])))
-    # (b) notables within the unspent points
-    if unspent > 0:
-        for cand in [c for c in candidates if int(c["path_length"]) <= unspent][:60]:
-            if not runner.lever_room("tree"):
+    _respecs(runner, info, candidates)
+
+
+def _respecs(runner: Runner, info: dict[str, Any], candidates: list[dict[str, Any]]) -> None:
+    """(b) A notable in exchange for the passives the build misses least. Never "allocate this"
+    alone: an export does not say reliably how many points are unspent, so every passive to take
+    comes with the ones to give back."""
+    ends = [
+        n
+        for n in info.get("allocated", [])
+        if not n.get("ascendancy")
+        and not n.get("free")
+        and n.get("type") in ("Normal", "Notable")
+        and int(n.get("depends", 1) or 1) <= 1
+    ]
+    cheap: list[tuple[float, dict[str, Any]]] = []
+    for node in ends[:RESPEC_DROPS]:
+        if not runner.lever_room("tree"):
+            break
+        probe = Variant(
+            "tree",
+            "Passive tree",
+            f"Drop {node['name']}",
+            f"tree:probe:{node['id']}",
+            tree={"dealloc": [int(node["id"])]},
+        )
+        option = runner.score(probe, costs.respec(1))
+        if option is not None:  # None: a cap, a requirement, a curse, ... depends on it
+            cheap.append((option.value_u, node))
+    cheap.sort(key=lambda c: (-c[0], int(c[1]["id"])))
+    for cand in [c for c in candidates if int(c["path_length"]) <= RESPEC_POINTS][:RESPEC_TAKES]:
+        points = int(cand["path_length"])
+        usable = [node for _u, node in cheap]
+        for _try in range(RESPEC_TRIES):
+            drop = usable[:points]
+            if len(drop) < points or not runner.lever_room("tree"):
                 break
-            points = int(cand["path_length"])
-            variant = Variant(
-                "tree",
-                "Passive tree",
-                f"Allocate {cand['name']} ({points} point{'s' if points != 1 else ''})",
-                f"tree:add:{cand['id']}",
-                detail="; ".join(str(s) for s in cand.get("stats", [])),
-                tree={"alloc": [int(cand["id"])]},
-                meta={"alloc": [cand["name"]], "points": points},
-            )
-            option = runner.score(variant, costs.free_points(points, unspent))
-            if option is not None and option.value_u >= pv.MIN_VALUE:
+            variant = _respec_variant(cand, drop)
+            option = runner.score(variant, costs.respec(2 * points))
+            if option is None or option.value_u < pv.MIN_VALUE:
+                break
+            delta = variant.tree_delta or {}
+            removed = set(delta.get("removed", []))
+            if len(delta.get("added", [])) <= len(removed):
                 runner.collect(option)
-    # (c) pairs: a safe removal frees the one point a notable is missing. A notable that already
-    # fits the unspent points is offered as "Allocate" above: dropping the overcap node on top
-    # adds nothing, so a swap would only repeat it with a lost node.
-    if safe_removals:
-        pool = [c for c in candidates if int(c["path_length"]) == unspent + 1][:10]
-        for node, _rem in safe_removals:
-            for cand in pool:
-                points = int(cand["path_length"])
-                if not runner.lever_room("tree"):
-                    continue
-                variant = Variant(
-                    "tree",
-                    "Passive tree",
-                    f"Swap {node['name']} for {cand['name']}",
-                    f"tree:swap:{node['id']}:{cand['id']}",
-                    detail="; ".join(str(s) for s in cand.get("stats", [])),
-                    tree={"dealloc": [int(node["id"])], "alloc": [int(cand["id"])]},
-                    meta={"dealloc": [node["name"]], "alloc": [cand["name"]], "points": points + 1},
-                )
-                option = runner.score(variant, costs.respec(points + 1))
-                if option is not None and option.value_u >= pv.MIN_VALUE:
-                    runner.collect(option)
+                break
+            # a dropped passive is on the way to the notable, so PoB kept it: give back another
+            on_path = {int(n["id"]) for n in drop} - removed
+            if not on_path:  # PoB took a longer way instead
+                points = len(delta.get("added", []))
+            usable = [n for n in usable if int(n["id"]) not in on_path]
+
+
+def _respec_variant(cand: dict[str, Any], drop: list[dict[str, Any]]) -> Variant:
+    names = [str(n["name"]) for n in drop]
+    ids = [int(n["id"]) for n in drop]
+    points = len(drop)
+    return Variant(
+        "tree",
+        "Passive tree",
+        f"Swap {names[0]} for {cand['name']}"
+        if points == 1
+        else f"Take {cand['name']} ({points} points), drop {', '.join(names)}",
+        f"tree:swap:{'+'.join(map(str, ids))}:{cand['id']}",
+        detail="; ".join(str(s) for s in cand.get("stats", [])),
+        tree={"dealloc": ids, "alloc": [int(cand["id"])]},
+        meta={"dealloc": names, "alloc": [cand["name"]], "points": 2 * points},
+    )
 
 
 def _lever_goal(runner: Runner) -> None:
@@ -1796,7 +1895,7 @@ def _context(
         base_result = engine.evaluate(xml, **cfg_kw)
     items = engine.item_texts(xml)
     goal_xml, goal_items, goal_stats = _goal_of(engine, conn, plan)
-    targets = planner.get_targets(conn, plan_id=plan.id)
+    targets = planner.active_targets(conn, plan)
     targets_norm = [
         {"stat": t.stat, "op": t.op, "value": t.value, "label": t.label} for t in targets
     ]
@@ -2094,6 +2193,10 @@ def _store(conn: sqlite3.Connection, runner: Runner, run_id: int) -> None:
         for opt in chosen:
             if opt.variant.cond_vars:
                 runner.attach_needs(opt)
+    if any(o.variant.gives_up for o in chosen):
+        runner.env.max_evals += EFFECT_EVALS
+        runner.env.max_seconds += NEEDS_SECONDS
+        runner.attach_effects(chosen)
     # without a reason it could not be told apart from a ranked option: drop it before the cap
     decide = [o for o in runner.decide if o.variant.meta.get("decide")]
     if len(decide) < len(runner.decide):

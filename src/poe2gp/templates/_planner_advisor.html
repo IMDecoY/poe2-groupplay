@@ -1,5 +1,5 @@
 {#- Upgrade advisor panel. Served inside planner.html and alone by GET .../advisor (htmx polling). -#}
-{% from "_planner_macros.html" import csrf, needs_block, stat_line, goal_line, part_line %}
+{% from "_planner_macros.html" import csrf, needs_block, gives_up_block, stat_line, goal_line, part_line %}
 {% set plan_url = "/l/" ~ league.slug ~ "/planner/" ~ plan.id %}
 {% macro option_row(row, suffix="", with_actions=true, level="h3") %}
 {% set sug = row.sug %}
@@ -22,6 +22,7 @@
   </ul>
   {% endif %}
   {{ needs_block(row.needs, row.loses, row.worse) }}
+  {{ gives_up_block(row.gives_up) }}
   {% if row.fixes %}<p class="pl-adv-fixes"><span class="muted">Fixes:</span> {{ row.fixes|join(", ") }}</p>{% endif %}
   <p class="pl-adv-cost">
     <strong class="pl-price">{{ row.cost.text }}</strong>

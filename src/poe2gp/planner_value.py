@@ -5,6 +5,10 @@ RELATIVE change, so doubling EHP is worth the same as doubling damage::
 
     U = 0.30*ln(EHP'/EHP) + 0.20*ln(hit'/hit) + 0.50*ln(DPS'/DPS) + sum(0.05 * target progress)
 
+A support build (a plan with a linked carry) also gets 0.50*ln(curse strength'/curse strength)
++ 0.25*ln(curse area'/curse area); what weakens its curses is no option at all
+(``planner_support``).
+
 The constants are fixed (no user setting); changing them needs a spec change. This module is
 pure: no DB, no engine.
 """
@@ -23,6 +27,8 @@ W_EHP = 0.30
 W_HIT = 0.20
 W_DPS = 0.50
 W_TARGET = 0.05
+W_CURSE = 0.50  # support builds: strength of the own curses
+W_CURSE_AREA = 0.25  # support builds: how far they reach
 NOISE_FLOOR = 0.005  # a relative change under 0.5% counts as 0 (PoB rounding, config jitter)
 SIDE_LOSS_MIN = 0.0005  # smaller relative losses are float noise, not worth a line
 MIN_VALUE = 0.005  # "Best value" lists options with U >= this
@@ -74,6 +80,8 @@ class Breakdown:
     d_dps: float | None
     target_progress: float
     targets: tuple[tuple[str, float], ...] = ()
+    d_curse: float = 0.0
+    d_area: float = 0.0
 
     def as_dict(self) -> dict[str, Any]:
         return {
@@ -83,6 +91,8 @@ class Breakdown:
             "dps": self.d_dps,
             "target_progress": self.target_progress,
             "targets": [[label, p] for label, p in self.targets],
+            "curse": self.d_curse,
+            "curse_area": self.d_area,
         }
 
 
@@ -150,6 +160,8 @@ def value(
     base_stats: Mapping[str, float | None] | None = None,
     new_stats: Mapping[str, float | None] | None = None,
     targets: Sequence[Any] | None = None,
+    *,
+    support: bool = False,
 ) -> Breakdown:
     """U of ``new`` relative to ``base`` (see the module docstring)."""
     d_ehp = _rel(base.ehp, new.ehp)
@@ -166,13 +178,21 @@ def value(
         else []
     )
     total = sum(p for _label, p in progress)
+    d_curse = d_area = 0.0
+    if support and base_stats is not None and new_stats is not None:
+        d_curse, d_area = (
+            _rel(_finite(base_stats.get(key)), _finite(new_stats.get(key)))
+            for key in ("CurseMagnitudeMod", "CurseAreaMod")
+        )
     u = (
         W_EHP * _ln1p(d_ehp)
         + W_HIT * _ln1p(d_hit)
         + (W_DPS * _ln1p(d_dps) if d_dps is not None else 0.0)
         + W_TARGET * total
+        + W_CURSE * _ln1p(d_curse)
+        + W_CURSE_AREA * _ln1p(d_area)
     )
-    return Breakdown(u, d_ehp, d_hit, d_dps, total, tuple(progress))
+    return Breakdown(u, d_ehp, d_hit, d_dps, total, tuple(progress), d_curse, d_area)
 
 
 def damage_lost(base: Measure, new: Measure) -> bool:
@@ -205,6 +225,42 @@ def side_losses(
         if lost >= SIDE_LOSS_MIN:
             out.append(f"{lost:.1%} {label}")
     return out
+
+
+def effect_text(
+    base: Measure,
+    without: Measure,
+    base_stats: Mapping[str, float | None],
+    without_stats: Mapping[str, float | None],
+    damage: str,
+) -> str:
+    """What a modifier does for the build, from the build measured without it: "+2.6% curse
+    strength, +0.4% the carry's damage"; says so when PoB sees no effect at all."""
+    pairs = [
+        ("EHP", base.ehp, without.ehp),
+        (damage, base.dps, without.dps),
+        (
+            "curse strength",
+            *(_finite(x.get("CurseMagnitudeMod")) for x in (base_stats, without_stats)),
+        ),
+        ("curse area", *(_finite(x.get("CurseAreaMod")) for x in (base_stats, without_stats))),
+    ]
+    out: list[str] = []
+    for name, have, left in pairs:
+        if not have or not left:
+            continue
+        change = have / left - 1.0
+        if abs(change) >= SIDE_LOSS_MIN:
+            out.append(f"{change:+.1%} {name}")
+    flat = [
+        (planner_checks.stat_name(key), key)
+        for key in (*_CAPPED, "ChaosResist", "Str", "Dex", "Int", "Spirit")
+    ]
+    for name, key in flat:
+        have, left = _finite(base_stats.get(key)), _finite(without_stats.get(key))
+        if have is not None and left is not None and abs(have - left) >= 0.5:
+            out.append(f"{have - left:+g} {name}")
+    return ", ".join(out) if out else "PoB measures no effect"
 
 
 def _target_met(target: Mapping[str, Any], have: float) -> bool:

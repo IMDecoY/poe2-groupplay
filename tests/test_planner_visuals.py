@@ -567,3 +567,82 @@ def test_f10_a_node_is_listed_once_and_equal_lines_are_grouped() -> None:
     rows = [{"id": i, "name": "Attribute", "from": "str", "to": "int"} for i in (1, 2, 3)]
     grouped = str(macro(view["version"], [], "", "Monk", [], {**changes, "switched": rows}))
     assert grouped.count("pt-chg-sw") == 1 and "&times; 3" in grouped
+
+
+# --------------------------------------------------------------------------- goal build
+
+
+def _goal_plan(owner: TestClient, goal_xml: str, own_xml: str | None = None) -> planner.Plan:
+    plan = real_plan(owner, own_xml)
+    conn = _db(owner)
+    try:
+        user = _user(owner, "owner")
+        planner.import_snapshot(
+            conn, FakeEngine(), plan.id, user, code=xml_to_code(goal_xml), role="goal"
+        )
+        return planner.get_plan(conn, plan.id)
+    finally:
+        conn.close()
+
+
+def _goal_section(html: str) -> str:
+    return html[html.index('id="goal-build"') :]
+
+
+def test_goal_build_is_shown_with_gear_skills_and_tree(
+    owner: TestClient, engine: FakeEngine
+) -> None:
+    own_xml, alloc, notable, dropped = tree_ids()
+    nodes = [n for n in alloc if n != dropped] + [notable]
+    goal_xml = re.sub(r'nodes="[\d,]*"', f'nodes="{",".join(map(str, nodes))}"', own_xml, count=1)
+    assert "Doryani&apos;s Prototype" in goal_xml
+    goal_xml = goal_xml.replace("Doryani&apos;s Prototype", "Goal Only Chest")
+    html = owner.get(plan_url(_goal_plan(owner, goal_xml, own_xml))).text
+    assert 'href="#goal-build"' in html
+    section = _goal_section(html)
+    assert "Goal Only Chest" in section and "You wear this" in section
+    body = section[section.index('data-slot="Body Armour"') :]
+    assert "You don&#39;t wear this" in body[: body.index("</li>")]
+    assert 'class="pl-gems"' in section
+    assert f'data-added="{notable}"' in section and f'data-removed="{dropped}"' in section
+    ids = re.findall(r'\sid="([^"]+)"', html)
+    assert len(ids) == len(set(ids))  # two dolls on one page keep their tooltip ids apart
+
+
+def test_goal_build_equal_to_the_current_one_has_nothing_marked(
+    owner: TestClient, engine: FakeEngine
+) -> None:
+    xml = FIXTURE.read_text()
+    section = _goal_section(owner.get(plan_url(_goal_plan(owner, xml))).text)
+    assert "You don&#39;t wear this" not in section and "other mods" not in section
+    assert "data-added=" not in section  # the plain tree, no change view
+    assert "passive-tree" in section and "<a href=" in section
+    gems = section[section.index('class="pl-gems"') : section.index('id="gb-tree"')]
+    assert "pl-gem-new" not in gems
+
+
+def test_goal_build_without_a_current_build_is_shown_unmarked() -> None:
+    code = xml_to_code(FIXTURE.read_text())
+    view = pvis.goal_view(code, {}, "", {}, None)
+    assert view["doll"]["count"] > 0 and view["gems"] and view["tree"]
+    assert view["counts"] is None and not view["tree_marked"] and not view["gems_compared"]
+
+
+def test_goal_view_never_raises_on_an_unreadable_code() -> None:
+    view = pvis.goal_view("not a code", {"Helmet": "Some Hat"}, "also not", {}, None)
+    assert view["doll"]["count"] == 1 and view["gems"] == [] and view["tree"] is None
+
+
+def test_goal_tiles_same_unique_other_roll() -> None:
+    xml = FIXTURE.read_text()
+    code = xml_to_code(xml)
+    text = pvis.equipped_texts(code)["Body Armour"]
+    line = next(ln for ln in reversed(text.splitlines()) if re.search(r"\d", ln))
+    other = xml.replace(line, re.sub(r"\d+", "7", line, count=1))
+    if other == xml:  # XML-escaped line
+        from xml.sax.saxutils import escape
+
+        other = xml.replace(escape(line), escape(re.sub(r"\d+", "7", line, count=1)))
+    view = pvis.goal_view(xml_to_code(other), {}, code, {}, None)
+    body = next(t for t in view["doll"]["main"] if t["slot"] == "Body Armour")
+    assert body["goal_state"] == "roll"

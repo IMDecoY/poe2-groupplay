@@ -2,14 +2,12 @@
 <section class="panel pl-stats" id="stats" aria-labelledby="stats-h">
   <div class="pl-sec-head">
     <h2 id="stats-h">Stat board</h2>
-    {% if current %}<p class="muted pl-legend-line">Current build{% if goal %} against the goal build{% endif %}{% if targets %} and your targets{% endif %}.</p>{% endif %}
+    {% if current %}<p class="muted pl-legend-line">Current build{% if goal %} against the goal build{% endif %}.</p>{% endif %}
   </div>
 
   {% if not current %}
-  <p class="pl-empty">No build has been imported for this plan yet.{% if can_edit %} Use &ldquo;Update the current build&rdquo; above.{% endif %}</p>
+  <p class="pl-empty">No build has been imported for this plan yet.{% if can_edit %} Paste it under &ldquo;Update current build&rdquo; above.{% endif %}</p>
   {% else %}
-  {% if target_texts %}<p class="pl-targets"><span class="muted">Targets</span> {% for t in target_texts %}<span class="chip">{{ t }}</span>{% endfor %}</p>{% endif %}
-
   <div class="pl-board">
     <div class="pl-col">
       <h3>Defence</h3>

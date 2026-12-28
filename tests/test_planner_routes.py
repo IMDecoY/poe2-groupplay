@@ -261,7 +261,14 @@ def test_group_read_only(owner: TestClient, stranger: TestClient, engine: FakeEn
     assert seen.status_code == 200
     assert "Chrono tank" in seen.text
     assert "read only" in seen.text
-    for hidden in ('id="paste-form"', "Edit step", "/eval", "Delete this step", "Plan settings"):
+    for hidden in (
+        'id="paste-form"',
+        "Edit step",
+        "/eval",
+        "Delete this step",
+        "Edit plan",
+        "Update current build",
+    ):
         assert hidden not in seen.text
     # goal text is shown escaped, never as markup
     assert "<script>alert(1)</script>" not in seen.text
@@ -534,18 +541,8 @@ def test_csrf_required_on_every_post(owner: TestClient, engine: FakeEngine) -> N
     finally:
         conn.close()
     base = plan_url(plan)
-    conn = _db(owner)
-    try:
-        planner.set_targets(
-            conn, plan.id, _user(owner, "owner"), [{"stat": "FireResist", "op": ">=", "value": 75}]
-        )
-        tid = planner.get_targets(conn, plan_id=plan.id)[0].id
-    finally:
-        conn.close()
     urls = [
         f"/l/{SLUG}/planner",
-        base + "/targets",
-        base + f"/targets/{tid}/delete",
         base + "/settings",
         base + "/delete",
         base + "/import",
@@ -588,8 +585,6 @@ def test_non_owner_post_is_403(owner: TestClient, stranger: TestClient, engine: 
         user = _user(owner, "owner")
         planner.evaluate_candidate(conn, engine, plan.id, user, slot="Weapon 2", item_text=ITEM)
         cid = planner.list_candidates(conn, plan.id)[0].id
-        planner.set_targets(conn, plan.id, user, [{"stat": "FireResist", "op": ">=", "value": 75}])
-        tid = planner.get_targets(conn, plan_id=plan.id)[0].id
     finally:
         conn.close()
     edit = {"title": "Hijacked", "kind": "gear"}
@@ -598,8 +593,6 @@ def test_non_owner_post_is_403(owner: TestClient, stranger: TestClient, engine: 
         (base + f"/candidates/{cid}/discard", {}),
         (base + f"/candidates/{cid}/recalc", {}),
         (base + f"/steps/{sid}/edit", edit),
-        (base + "/targets", {"stat": "ColdResist", "op": ">=", "value": "75"}),
-        (base + f"/targets/{tid}/delete", {}),
         (base + "/eval", {"slot": "Weapon 2", "item_text": ITEM}),
         (base + "/buy", {"slot": "Weapon 2", "item_text": ITEM}),
         (base + "/settings", {"title": "Mine now"}),
@@ -619,7 +612,6 @@ def test_non_owner_post_is_403(owner: TestClient, stranger: TestClient, engine: 
         assert planner.get_plan(conn, plan.id).title == "Chrono tank"
         assert [s.title for s in planner.get_steps(conn, plan.id)][0] == "Nightfall"
         assert [c.status for c in planner.list_candidates(conn, plan.id)] == ["open"]
-        assert len(planner.get_targets(conn, plan_id=plan.id)) == 1
     finally:
         conn.close()
 
@@ -790,9 +782,7 @@ def test_stat_board_shows_targets_and_goal(owner: TestClient, engine: FakeEngine
     finally:
         conn.close()
     html = owner.get(plan_url(plan)).text
-    assert "Lightning resistance &lt;= -200%" in html  # the target chip
-    assert "30 points lower to go" in html  # reads as progress, not as an error
-    assert "pl-st-target" in html
+    assert "target reached" in html  # the goal wants it just as negative: not an error
     assert "pl-st-missing" in html or "pl-st-ok" in html
     assert "over" in html and "pl-over" in html  # fire at +16 over the cap
     assert "Matches the goal" in html or "Goal:" in html
@@ -934,7 +924,7 @@ def test_goal_errors(owner: TestClient, engine: FakeEngine) -> None:
     bad = "https://pobb.in.evil.example/abcdef1"
     r = post(owner, base + "/goal", {"source": bad})
     assert r.status_code == 400 and "That site is not supported" in r.text
-    assert 'id="goal" open' in r.text and _goal_box(r.text) == bad
+    assert 'class="pl-goal-change" open' not in r.text and _goal_box(r.text) == bad
     assert r.text.count(bad) == 1  # the current-build form stays empty
     # limits: 429, nothing stored, the input still echoed
     _fill_budget(owner, 0)
@@ -1112,68 +1102,61 @@ def test_history_hides_goals(owner: TestClient, engine: FakeEngine) -> None:  # 
         conn.close()
     page = owner.get(plan_url(plan)).text
     hist = page[page.index('id="history"') :]
+    hist = hist[: hist.index("</section>")]  # the goal build itself is shown below the history
     assert "GOALBUILD" not in hist and "Build import" in hist
 
 
-def test_targets_form_and_bars(
-    owner: TestClient, stranger: TestClient, engine: FakeEngine
-) -> None:  # U7
+def test_goal_build_sets_the_targets(owner: TestClient, engine: FakeEngine) -> None:
     plan = make_plan(owner)
     base = plan_url(plan)
     page = owner.get(base).text
-    assert "Plan settings" in page and f"{base}/targets" in page
-    # before any target the lightning bar reads against the cap
-    assert "245 short of the cap" in page
-    bad = post(owner, base + "/targets", {"stat": "Bogus", "op": "<=", "value": "-200"})
-    assert bad.status_code == 400
-    assert (
-        post(
-            owner, base + "/targets", {"stat": "LightningResist", "op": "<=", "value": "x"}
-        ).status_code
-        == 400
-    )
-    ok = post(
-        owner,
-        base + "/targets",
-        {"stat": "LightningResist", "op": "<=", "value": "-200", "label": "Doryani"},
-    )
-    assert ok.status_code == 303
+    assert "Targets" not in page and "/targets" not in page  # no targets form any more
+    assert "245 short of the cap" in page  # without a goal the bar reads against the cap
     conn = _db(owner)
     try:
-        targets = planner.get_targets(conn, plan_id=plan.id)
-        assert [(t.stat, t.op, t.value) for t in targets] == [("LightningResist", "<=", -200.0)]
-        tid = targets[0].id
+        user = _user(owner, "owner")
+        stored = [{"stat": "TotalEHP", "op": ">=", "value": 90_000}]
+        planner.set_targets(conn, plan.id, user, stored)
+        assert [t.stat for t in planner.active_targets(conn, plan)] == ["TotalEHP"]
+        planner.import_snapshot(conn, engine, plan.id, user, code=CODE, role="goal")
+        plan = planner.get_plan(conn, plan.id)
+        goal = planner.get_goal(conn, plan)
+        assert goal is not None and goal.stats["LightningResist"] == -170
+        # the goal's very negative resistance is wanted; stored targets no longer count
+        active = [(t.stat, t.op, t.value) for t in planner.active_targets(conn, plan)]
+        assert active == [("LightningResist", "<=", -170.0)]
+        page = owner.get(base).text
+        assert "target reached" in page and "245 short of the cap" not in page
+        # the campaign penalty alone (-60) is not a wish for a negative resistance
+        conn.execute(
+            "UPDATE planner_snapshots SET stats_json = ? WHERE id = ?",
+            ('{"FireResist": -60, "ColdResist": 75, "ChaosResist": -80}', goal.id),
+        )
+        assert planner.active_targets(conn, plan) == []
     finally:
         conn.close()
+
+
+def test_details_are_only_editable_in_edit_mode(
+    owner: TestClient, stranger: TestClient, engine: FakeEngine
+) -> None:
+    plan = make_plan(owner)
+    base = plan_url(plan)
     page = owner.get(base).text
-    assert "target &lt;= -200%" in page and "30 points lower to go" in page
-    assert "245 short of the cap" not in page
-    assert "Lightning resistance &lt;= -200%" in page  # the chip and the settings row
-    # replacing the same stat keeps one row; at least / at most both work
-    post(owner, base + "/targets", {"stat": "LightningResist", "op": "<=", "value": "-170"})
-    page = owner.get(base).text
-    assert "target reached" in page  # -170 meets "at most -170": green, not an error
-    conn = _db(owner)
-    try:
-        assert len(planner.get_targets(conn, plan_id=plan.id)) == 1
-        tid = planner.get_targets(conn, plan_id=plan.id)[0].id
-    finally:
-        conn.close()
-    # others can not change them; removal works for the owner
+    assert "Edit plan" in page and "Update current build" in page
+    for hidden in (f"{base}/settings", f"{base}/delete", 'name="char_name"'):
+        assert hidden not in page, hidden
+    # details and the import come before everything else
+    assert page.index("Update current build") < page.index('id="stats"')
+    editing = owner.get(base + "?edit=1").text
+    assert f"{base}/settings" in editing and f"{base}/delete" in editing
+    bad = post(owner, base + "/settings", {"title": "", "overcap_warn": "5"})
+    assert bad.status_code == 400 and f"{base}/settings" in bad.text  # stays in edit mode
+    # nobody else gets the forms, not even with the edit address
     use_engine(stranger, engine)
-    assert (
-        post(stranger, base + "/targets", {"stat": "Life", "op": ">=", "value": "1"}).status_code
-        == 403
-    )
-    assert post(stranger, base + f"/targets/{tid}/delete").status_code == 403
-    assert post(owner, base + f"/targets/{tid + 99}/delete").status_code == 404
-    assert post(owner, base + f"/targets/{tid}/delete").status_code == 303
-    conn = _db(owner)
-    try:
-        assert planner.get_targets(conn, plan_id=plan.id) == []
-    finally:
-        conn.close()
-    assert "Plan settings" not in stranger.get(base).text
+    other = stranger.get(base + "?edit=1").text
+    for hidden in ("Edit plan", f"{base}/settings", f"{base}/import", 'name="char_name"'):
+        assert hidden not in other, hidden
 
 
 def test_layout_css_aligns_to_start() -> None:  # U3
