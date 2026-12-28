@@ -8,6 +8,9 @@ import httpx
 
 from poe2gp.research._http import Throttle
 from poe2gp.research.fetch import (
+    _NINJA_RENDER_WAIT_MS,
+    MAX_NINJA_RENDER_ATTEMPTS,
+    MAX_REDDIT_RENDER_ATTEMPTS,
     Fetcher,
     _bilibili_date,
     _bilibili_video,
@@ -203,21 +206,225 @@ def test_vtt_dedupe(load_text: Callable[[str], str]) -> None:
     assert len(parse_vtt(load_text("youtube_auto.vtt"), max_chars=50)) <= 50
 
 
-def test_reddit_blocked_no_firecrawl() -> None:
-    hosts: list[str] = []
+def test_reddit_thread_falls_back_to_firecrawl(load_json: Callable[[str], Any]) -> None:
+    """old.reddit.com's login wall is answered by the rendering service (Public Content Policy)."""
+    body = load_json("firecrawl_scrape.json")
+    seen: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
-        hosts.append(req.url.host)
+        seen.append(f"{req.url.host}{req.url.path}")
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
         if req.url.host == "old.reddit.com":
             return httpx.Response(302, headers={"location": "https://old.reddit.com/login/"})
+        if req.url.host == "fc.test":
+            return httpx.Response(200, json=body)
+        raise AssertionError(f"unexpected request to {req.url}")
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://www.reddit.com/r/PathOfExile2/comments/1abc23/", snippet="snip"
+    )
+    assert doc.status == "ok" and doc.kind == "reddit"
+    assert "old.reddit.com/r/PathOfExile2/comments/1abc23.json" in seen  # JSON route tried first
+    assert "fc.test/v1/scrape" in seen  # then rendered
+
+
+def test_reddit_render_failure_keeps_snippet(load_json: Callable[[str], Any]) -> None:
+    body = load_json("firecrawl_scrape.json")
+    body["data"]["metadata"]["statusCode"] = 403
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "fc.test":
+            return httpx.Response(200, json=body)
+        return httpx.Response(302, headers={"location": "https://old.reddit.com/login/"})
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://www.reddit.com/r/PathOfExile2/comments/1abc23/", snippet="snip"
+    )
+    assert doc.status == "snippet" and doc.text == "snip"
+
+
+def test_reddit_edge_block_page_counts_as_block() -> None:
+    """Reddit's edge sometimes answers a render with its "blocked by network security" page."""
+    body = {
+        "success": True,
+        "data": {
+            "markdown": "You've been blocked by network security.  File a ticket below.",
+            "metadata": {"statusCode": 200, "url": "https://www.reddit.com/r/PathOfExile2/x/"},
+        },
+    }
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "fc.test":
+            return httpx.Response(200, json=body)
+        return httpx.Response(302, headers={"location": "https://old.reddit.com/login/"})
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://www.reddit.com/r/PathOfExile2/comments/1abc23/", snippet="snip"
+    )
+    assert doc.status == "snippet" and doc.text == "snip"
+    no_snip = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://www.reddit.com/r/PathOfExile2/comments/1abc24/"
+    )
+    assert no_snip.status == "blocked" and no_snip.text == ""
+
+
+def test_reddit_render_retries_past_the_block_page(load_json: Callable[[str], Any]) -> None:
+    """Reddit's edge answers most renders with a block page; retries eventually get through."""
+    good = load_json("firecrawl_scrape.json")
+    edge_page = {
+        "success": True,
+        "data": {
+            "markdown": "You've been blocked by network security.  File a ticket below.",
+            "metadata": {"statusCode": 200, "url": "https://www.reddit.com/r/PathOfExile2/x/"},
+        },
+    }
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "old.reddit.com":
+            return httpx.Response(302, headers={"location": "https://old.reddit.com/login/"})
+        if req.url.host == "fc.test":
+            calls["n"] += 1
+            return httpx.Response(200, json=good if calls["n"] >= 3 else edge_page)
+        raise AssertionError(f"unexpected request to {req.url}")
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://www.reddit.com/r/PathOfExile2/comments/1abc23/"
+    )
+    assert doc.status == "ok" and doc.kind == "reddit"
+    assert calls["n"] == 3  # two block pages, then the real thread
+
+
+def test_reddit_edge_blocks_do_not_cut_off_the_host() -> None:
+    """The edge block page is a flaky rate limit, not a refusal: later threads still render."""
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "old.reddit.com":
+            return httpx.Response(302, headers={"location": "https://old.reddit.com/login/"})
+        if req.url.host == "fc.test":
+            calls["n"] += 1
+            return httpx.Response(
+                200,
+                json={
+                    "success": True,
+                    "data": {
+                        "markdown": "You've been blocked by network security.",
+                        "metadata": {"statusCode": 200, "url": "https://www.reddit.com/x/"},
+                    },
+                },
+            )
         raise AssertionError(f"unexpected request to {req.url}")
 
     f = _fetcher(handler, firecrawl_url="http://fc.test")
-    with_snip = f.fetch("https://www.reddit.com/r/PathOfExile2/comments/1abc23/", snippet="snip")
-    no_snip = f.fetch("https://www.reddit.com/r/PathOfExile2/comments/1abc24/")
-    assert with_snip.status == "snippet" and with_snip.text == "snip"
-    assert no_snip.status == "blocked" and no_snip.text == ""
-    assert "fc.test" not in hosts  # Firecrawl never used to route around the block
+    for i in range(3):
+        doc = f.fetch(f"https://www.reddit.com/r/PathOfExile2/comments/1abc2{i}/")
+        assert doc.status == "blocked"
+    # No host cut-off: every thread got its full MAX_REDDIT_RENDER_ATTEMPTS renders.
+    assert calls["n"] == 3 * MAX_REDDIT_RENDER_ATTEMPTS
+
+
+# --- poe.ninja: the build list is hydrated client-side -------------------------------------------
+
+
+def test_ninja_pages_render_the_full_hydrated_page() -> None:
+    """The default render strips the hydrated build list; only the full page carries it."""
+    body = {
+        "success": True,
+        "data": {
+            "markdown": "Walker 7% | Deadeye 6% | Shaman 2% | individual builds follow",
+            "metadata": {
+                "statusCode": 200,
+                "url": "https://poe.ninja/poe2/builds/forbiddenrites",
+                "title": "Builds - Forbidden Rites - poe.ninja",
+            },
+        },
+    }
+    seen: list[httpx.Request] = []
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "fc.test":
+            seen.append(req)
+            return httpx.Response(200, json=body)
+        raise AssertionError(f"unexpected request to {req.url}")
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://poe.ninja/poe2/builds/forbiddenrites"
+    )
+    assert doc.status == "ok" and doc.kind == "ninja"
+    assert "Shaman" in doc.text
+    import json
+
+    payload = json.loads(seen[0].content)
+    assert payload["onlyMainContent"] is False
+    assert payload["waitFor"] == _NINJA_RENDER_WAIT_MS
+
+
+def test_ninja_render_retries_past_engine_failures() -> None:
+    """The rendering engines fail flakily on poe.ninja; retries eventually get the page."""
+    good = {
+        "success": True,
+        "data": {
+            "markdown": "Walker 7% | Deadeye 6%",
+            "metadata": {"statusCode": 200, "url": "https://poe.ninja/poe2/builds/fr"},
+        },
+    }
+    failed = {
+        "success": False,
+        "code": 500,
+        "error": "All scraping engines failed to retrieve content from this URL.",
+    }
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "fc.test":
+            calls["n"] += 1
+            if calls["n"] >= 3:
+                return httpx.Response(200, json=good)
+            return httpx.Response(500, json=failed)
+        raise AssertionError(f"unexpected request to {req.url}")
+
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(
+        "https://poe.ninja/poe2/builds/forbiddenrites"
+    )
+    assert doc.status == "ok"
+    assert calls["n"] == 3  # two engine failures, then the full page
+
+
+def test_ninja_engine_failures_do_not_cut_off_the_host() -> None:
+    """A flaky engine is a rate limit, not a refusal: later poe.ninja pages still render."""
+    calls = {"n": 0}
+
+    def handler(req: httpx.Request) -> httpx.Response:
+        if req.url.path == "/robots.txt":
+            return httpx.Response(404)
+        if req.url.host == "fc.test":
+            calls["n"] += 1
+            return httpx.Response(
+                500, json={"success": False, "error": "All scraping engines failed to retrieve."}
+            )
+        raise AssertionError(f"unexpected request to {req.url}")
+
+    f = _fetcher(handler, firecrawl_url="http://fc.test")
+    for i in range(2):
+        doc = f.fetch(f"https://poe.ninja/poe2/builds/league{i}")
+        assert doc.status == "blocked"
+        assert doc.error == f"ninja render failed after {MAX_NINJA_RENDER_ATTEMPTS} attempts"
+    # No host cut-off: both pages got their full MAX_NINJA_RENDER_ATTEMPTS renders.
+    assert calls["n"] == 2 * MAX_NINJA_RENDER_ATTEMPTS
 
 
 def test_robots_checked_before_firecrawl(load_json: Callable[[str], Any]) -> None:

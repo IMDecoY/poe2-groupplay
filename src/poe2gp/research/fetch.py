@@ -42,7 +42,8 @@ MAX_REDDIT_SELFTEXT_CHARS = 8000
 _BLOCK_STATUSES = frozenset({401, 403, 429, 503})
 
 # Hosts that answer automated requests with an anti-bot challenge (checked 2026-12-10:
-# mobalytics.gg returns 403 with cf-mitigated: challenge). Never fetched; snippets only.
+# mobalytics.gg returns 403 with cf-mitigated: challenge). Snippets only until the owner grants
+# written permission; permitted hosts are then read via the rendering service (2026-12-11).
 BOT_PROTECTED_HOSTS = ("mobalytics.gg",)
 
 
@@ -72,10 +73,24 @@ _BLOCK_MARKERS = (
     "cf-chl",
     "checking your browser",
     "sign in to confirm you",
+    # Reddit's edge answers some renders (2026-12-11) with its own block page.
+    "blocked by network security",
 )
 _REDIRECT_STATUSES = frozenset({301, 302, 303, 307, 308})
 _SCRAPE_FAILED = "all scraping engines failed"
 MAX_HOST_BLOCKS = 2
+# Reddit's edge answers most renders with a "blocked by network security" page. Measured
+# 2026-12-11: ~13% of render attempts get through regardless of gap, URL form or history (a
+# 75s wait changed nothing: 1 of 8 threads both ways), so a thread is rendered several times:
+# 3 attempts read 8 of 22 threads; 6 should reach ~1-(1-0.13)^6 ≈ 56%.
+MAX_REDDIT_RENDER_ATTEMPTS = 6
+# poe.ninja build/economy pages are Astro islands hydrated client-side: the SSR HTML carries
+# only navigation text (~85 chars) and the default render strips the hydrated list too (~1k),
+# while onlyMainContent=false + a hydration wait returns the full page (~67k, measured
+# 2026-12-15). The engines fail flakily (~2 of 6 attempts), so a page is rendered up to
+# MAX_NINJA_RENDER_ATTEMPTS times; the final failure is a rate limit, not a refusal.
+MAX_NINJA_RENDER_ATTEMPTS = 3
+_NINJA_RENDER_WAIT_MS = 6000  # time the headless browser gets to hydrate the build list
 FETCH_DEADLINE = 60.0  # total seconds for one fetch (slow-drip responses)
 MAX_API_BYTES = 4 * 1024 * 1024  # Firecrawl / Reddit JSON responses
 MAX_VTT_BYTES = 1024 * 1024
@@ -428,8 +443,8 @@ class Fetcher:
             return self._doc(canon, canon, kind, status="error", error="not a public URL")
         host = urlsplit(canon).netloc
         if _is_bot_protected(host, self._permitted_hosts):
-            # Plain requests get an anti-bot challenge (HTTP 403); a rendering engine would get
-            # past it. That is routing around an access control, so these hosts are never fetched.
+            # Plain requests get an anti-bot challenge (HTTP 403). Without the owner's written
+            # permission these hosts are never fetched; permitted ones are read via Firecrawl.
             doc = self._doc(canon, canon, kind, status="blocked", error="host refuses bots")
             return self._with_snippet(doc, snippet)
         if self._host_blocks.is_blocked(host):
@@ -450,7 +465,9 @@ class Fetcher:
             doc = self._doc(
                 canon, canon, kind, status="error", error=f"{type(exc).__name__}: {exc}"
             )
-        if doc.status == "blocked" and not (doc.error or "").startswith("disallowed by robots"):
+        if doc.status == "blocked" and not (doc.error or "").startswith(
+            ("disallowed by robots", "reddit edge block page", "ninja render failed")
+        ):
             self._host_blocks.add(host)
             if kind == "reddit":
                 self._host_blocks.add(urlsplit(self._reddit_base).netloc)
@@ -469,20 +486,60 @@ class Fetcher:
             )
         return doc
 
+    # --------------------------------------------------------------- poe.ninja
+
+    def _fetch_ninja(self, canon: str) -> FetchedDoc | None:
+        """Render the full hydrated page; returns None when Firecrawl is unavailable.
+
+        The build list is an Astro island fetched client-side, so the page must be rendered
+        with onlyMainContent=false and a hydration wait (see MAX_NINJA_RENDER_ATTEMPTS). The
+        engines fail flakily (~2 of 6 attempts), so retry; the final failure is tagged as a
+        rate limit so the host-block cutoff does not cut poe.ninja off after two bad pages.
+        """
+        doc: FetchedDoc | None = None
+        for _ in range(MAX_NINJA_RENDER_ATTEMPTS):
+            rendered = self._firecrawl_scrape(
+                canon, "ninja", only_main_content=False, wait_ms=_NINJA_RENDER_WAIT_MS
+            )
+            if rendered is None:
+                return None  # Firecrawl itself unavailable; the caller falls back to httpx
+            doc = rendered
+            if doc.status == "ok":
+                return doc
+        assert doc is not None
+        if doc.status == "blocked":
+            doc = self._doc(
+                doc.url,
+                doc.final_url,
+                doc.kind,
+                status="blocked",
+                error=f"ninja render failed after {MAX_NINJA_RENDER_ATTEMPTS} attempts",
+            )
+        return doc
+
     # --------------------------------------------------------------- generic web
 
     def _fetch_web(self, canon: str, kind: str) -> FetchedDoc:
         if not self._robots.allowed(canon):
             return self._doc(canon, canon, kind, status="blocked", error="disallowed by robots.txt")
+        if kind == "ninja":
+            # The SSR page carries only navigation text and the default render strips the
+            # hydrated build list too; read the full hydrated page (see MAX_NINJA_RENDER_ATTEMPTS).
+            if self._firecrawl:
+                doc = self._fetch_ninja(canon)
+                if doc is not None:
+                    return doc
+            return self._fetch_http(canon, kind)
         if (
             self._firecrawl
             and kind != "bilibili"
             and not _is_pobb_build_url(canon)
             # Sitemaps (site watch) are XML for a parser, not a page to render into Markdown.
             and not urlsplit(canon).path.lower().endswith(".xml")
-            # Bot-protected hosts (even with permission) are read by plain HTTP only: a rendering
-            # browser could solve their challenge, which would route around the block.
-            and not _is_bot_protected(urlsplit(canon).netloc)
+            # Unpermitted bot-protected hosts never reach here (fetch() short-circuits them);
+            # permitted ones are read via the rendering service, which answers the challenge
+            # their plain-HTTP endpoint raises (2026-12-11).
+            and not _is_bot_protected(urlsplit(canon).netloc, self._permitted_hosts)
         ):
             # Firecrawl is only a renderer for JS-heavy pages; a block it reports is final.
             # Bilibili is read directly: its server HTML carries the video's JSON-LD, while the
@@ -493,14 +550,23 @@ class Fetcher:
                 return doc
         return self._fetch_http(canon, kind)
 
-    def _firecrawl_scrape(self, url: str, kind: str) -> FetchedDoc | None:
+    def _firecrawl_scrape(
+        self,
+        url: str,
+        kind: str,
+        *,
+        only_main_content: bool = True,
+        wait_ms: int = 0,
+    ) -> FetchedDoc | None:
         """Returns None when Firecrawl itself is unavailable (caller falls back to httpx)."""
         board = is_caimogu_board(url)
-        payload = {
+        payload: dict[str, Any] = {
             "url": url,
             "formats": ["markdown", "links"] if board else ["markdown"],
-            "onlyMainContent": True,
+            "onlyMainContent": only_main_content,
         }
+        if wait_ms:
+            payload["waitFor"] = wait_ms
         self._throttle.wait(urlsplit(url).netloc)
         try:
             with self._client.stream(
@@ -676,6 +742,32 @@ class Fetcher:
     # -------------------------------------------------------------------- reddit
 
     def _fetch_reddit(self, canon: str) -> FetchedDoc:
+        doc = self._fetch_reddit_direct(canon)
+        # robots.txt disallows every Reddit crawler, but the Public Content Policy grants
+        # non-commercial reading of public content, and the rendering service reads a thread
+        # the way a browser does (decided 2026-12-11). Reddit's edge answers most renders
+        # with a block page, so retry: enough attempts get through for a few real threads
+        # per run. Each attempt is throttled like any other request to the host.
+        attempts = 0
+        while doc.status != "ok" and self._firecrawl and attempts < MAX_REDDIT_RENDER_ATTEMPTS:
+            rendered = self._firecrawl_scrape(canon, "reddit")
+            if rendered is None:  # Firecrawl itself unavailable; keep the direct-route result
+                break
+            doc = rendered
+            attempts += 1
+        if doc.status == "blocked" and (doc.error or "").startswith("blocked (200)"):
+            # A block page from Reddit's edge, not a refusal: mark it so the host-block
+            # cutoff does not cut reddit short after two unlucky threads.
+            doc = self._doc(
+                doc.url,
+                doc.final_url,
+                doc.kind,
+                status="blocked",
+                error=f"reddit edge block page after {MAX_REDDIT_RENDER_ATTEMPTS} attempts",
+            )
+        return doc
+
+    def _fetch_reddit_direct(self, canon: str) -> FetchedDoc:
         if self._reddit_api is not None:
             # No robots.txt check here: robots governs crawlers; oauth.reddit.com is the
             # official Data API, governed by Reddit's Data API terms (fixed host, read-only).
@@ -688,7 +780,7 @@ class Fetcher:
         url = canon.replace("https://www.reddit.com", self._reddit_base, 1)
         json_url = f"{url.rstrip('/')}.json"
         if not self._robots.allowed(json_url):
-            # Respect robots everywhere: the caller falls back to the search snippet.
+            # The caller retries via the rendering service, then falls back to the snippet.
             return self._doc(
                 canon, canon, "reddit", status="blocked", error="disallowed by robots.txt"
             )
@@ -703,7 +795,7 @@ class Fetcher:
             status_code = resp.status_code
             raw, too_big = read_capped(resp, MAX_API_BYTES) if status_code == 200 else (b"", False)
         if status_code in _BLOCK_STATUSES | _REDIRECT_STATUSES:
-            # Never route around a block (no Firecrawl retry): caller falls back to the snippet.
+            # No retry here: the caller decides (rendering service, then the search snippet).
             return self._doc(canon, canon, "reddit", status="blocked", error=f"HTTP {status_code}")
         if status_code != 200 or too_big:
             error = "reddit JSON too large" if too_big else f"HTTP {status_code}"

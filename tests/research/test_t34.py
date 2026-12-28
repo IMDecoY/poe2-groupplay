@@ -108,7 +108,7 @@ def test_mobalytics_not_fetched_by_default_but_fetched_when_permitted() -> None:
     assert seen == [url] and doc.status == "snippet"  # asked; its 403 is still respected
 
 
-def test_bot_protected_hosts_never_go_through_firecrawl() -> None:
+def test_bot_protected_hosts_read_via_firecrawl_only_when_permitted() -> None:
     seen: list[str] = []
 
     def handler(req: httpx.Request) -> httpx.Response:
@@ -120,13 +120,18 @@ def test_bot_protected_hosts_never_go_through_firecrawl() -> None:
         return httpx.Response(403, headers=HTML, text="<html>challenge</html>")
 
     url = "https://mobalytics.gg/poe-2/builds/x"
-    fetcher = _fetcher(
-        handler, firecrawl_url="http://fc.test", permitted_hosts=frozenset({"mobalytics.gg"})
-    )
-    doc = fetcher.fetch(url, snippet="snip")
-    assert seen == [url] and doc.status == "snippet"  # plain HTTP only, 403 respected
+    # Not permitted: never requested, even with Firecrawl available.
+    doc = _fetcher(handler, firecrawl_url="http://fc.test").fetch(url, snippet="snip")
+    assert doc.status == "snippet" and seen == []
+    # Permitted: the rendering service reads it — plain HTTP would only get the challenge.
     seen.clear()
-    other = fetcher.fetch("https://example.com/guide")  # other hosts still use Firecrawl
+    doc = _fetcher(
+        handler, firecrawl_url="http://fc.test", permitted_hosts=frozenset({"mobalytics.gg"})
+    ).fetch(url, snippet="snip")
+    assert seen == ["http://fc.test/v1/scrape"] and doc.status == "ok"
+    # Other hosts keep going through Firecrawl as before.
+    seen.clear()
+    other = _fetcher(handler, firecrawl_url="http://fc.test").fetch("https://example.com/guide")
     assert any("fc.test" in u for u in seen) and other.status == "ok"
 
 
@@ -337,12 +342,23 @@ def test_role_queries_capped_by_fetch_budget(env: Env) -> None:
 def test_sources_defaults() -> None:
     by_id = {s["id"]: s for s in list_sources(settings())}
     assert set(by_id["reddit"]) >= {"id", "label", "mode", "available", "reason"}
-    assert by_id["reddit"]["mode"] == "snippets"
-    assert by_id["reddit"]["reason"] == "awaiting Reddit approval"
+    assert by_id["reddit"]["mode"] == "full"
+    assert "rendering service" in by_id["reddit"]["reason"]
     assert by_id["mobalytics"]["mode"] == "snippets"
     assert by_id["youtube"]["mode"] == "transcripts"
+    assert by_id["poe.ninja"]["mode"] == "full"
+    assert "rendering service" in by_id["poe.ninja"]["reason"]
     assert all(by_id[k]["available"] for k in ("forum", "pobb", "maxroll", "caimogu", "searxng"))
-    assert {"bilibili", "tieba", "caimogu", "forum", "pobb", "maxroll", "searxng"} <= set(by_id)
+    assert {
+        "bilibili",
+        "tieba",
+        "caimogu",
+        "forum",
+        "pobb",
+        "maxroll",
+        "poe.ninja",
+        "searxng",
+    } <= set(by_id)
 
 
 def test_sources_with_credentials_permission_and_chinese_off() -> None:
